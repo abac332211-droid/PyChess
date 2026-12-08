@@ -37,6 +37,11 @@ PIECE_AR = {
 }
 
 
+def validate_bind_host(host: str):
+    if host not in ("127.0.0.1", "localhost"):
+        raise ValueError("For safety, the MVP server only binds to localhost")
+
+
 def parse_depth(payload: dict, default: int) -> int:
     """Strictly distinguish an omitted depth from every invalid supplied value."""
     if "depth" not in payload:
@@ -46,7 +51,7 @@ def parse_depth(payload: dict, default: int) -> int:
         raise ValueError("Depth must be an integer, not a boolean")
     if isinstance(value, int):
         parsed = value
-    elif isinstance(value, str) and re.fullmatch(r"[+-]?\\d+", value.strip()):
+    elif isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
         parsed = int(value.strip())
     else:
         raise ValueError("Depth must be an integer from 1 to 8")
@@ -890,7 +895,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(415, {"error": "Content-Type must be application/json"})
             return
         for parameter in pieces[1:]:
-            if not re.fullmatch(r"(?i)charset\\s*=\\s*utf-8", parameter):
+            if not re.fullmatch(r"(?i)charset\s*=\s*utf-8", parameter):
                 self._json(415, {"error": "Only charset=utf-8 is supported"})
                 return
         raw_length = self.headers.get("Content-Length")
@@ -957,8 +962,10 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-    if args.host not in ("127.0.0.1", "localhost"):
-        parser.error("For safety, the MVP server only binds to localhost")
+    try:
+        validate_bind_host(args.host)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True

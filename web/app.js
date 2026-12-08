@@ -8,7 +8,11 @@ const PIECES = {
 const state = {
   fen: START_FEN, mode: "teach", selected: null, moves: [], legalMoves: [],
   selectedMove: null, arrowsVisible: true, requestId: 0, busy: false,
-  lastMove: null, analysisController: null
+  lastMove: null, analysisController: null,
+  clientSessionId: (window.crypto && window.crypto.randomUUID)
+    ? window.crypto.randomUUID()
+    : "pychess-" + Date.now().toString(36) + "-" + Math.trunc(performance.now()).toString(36),
+  apiRequestId: 0, activeAnalysisRequestId: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -139,20 +143,37 @@ function clearAnalysis(message) {
   drawArrows();
 }
 
-async function postJson(url, payload, signal) {
+async function postJson(url, payload, signal, requestId = null) {
+  const id = requestId === null ? ++state.apiRequestId : requestId;
+  state.apiRequestId = Math.max(state.apiRequestId, id);
+  const requestBody = {
+    ...payload,
+    clientSessionId: state.clientSessionId,
+    requestId: id
+  };
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify(requestBody),
     signal
   });
   const data = await response.json();
-  if (!response.ok) {
+  if (!response.ok && !data.stale) {
     const error = new Error(data.error || "تعذر إكمال الطلب");
     error.status = response.status;
+    error.stale = Boolean(data.stale);
     throw error;
   }
   return data;
+}
+
+function cancelActiveAnalysis() {
+  if (state.analysisController) state.analysisController.abort();
+  const targetRequestId = state.activeAnalysisRequestId;
+  state.activeAnalysisRequestId = null;
+  if (targetRequestId === null) return;
+  const cancelRequestId = ++state.apiRequestId;
+  postJson("/api/cancel", { targetRequestId }, undefined, cancelRequestId).catch(() => {});
 }
 
 async function analyzeSelected() {
@@ -171,10 +192,12 @@ async function analyzeSelected() {
   drawArrows();
   const controller = new AbortController();
   state.analysisController = controller;
+  const apiRequestId = ++state.apiRequestId;
+  state.activeAnalysisRequestId = apiRequestId;
   try {
     const result = await postJson("/api/analyze", {
       fen: fenAtStart, from: squareAtStart, depth: Number($("depth").value)
-    }, controller.signal);
+    }, controller.signal, apiRequestId);
     if (request !== state.requestId || fenAtStart !== state.fen || squareAtStart !== state.selected) return;
     if (result.stale) return;
     state.moves = result.moves || [];
@@ -199,13 +222,14 @@ async function analyzeSelected() {
       drawArrows();
     }
   } catch (error) {
-    if (error.name === "AbortError") return;
+    if (error.name === "AbortError" || error.stale) return;
     if (request !== state.requestId) return;
     $("move-list").className = "move-list empty";
     $("move-list").textContent = error.message;
     $("analysis-depth").textContent = "تعذر التحليل";
     $("status").textContent = error.message;
   } finally {
+    if (state.activeAnalysisRequestId === apiRequestId) state.activeAnalysisRequestId = null;
     if (request === state.requestId) setBusy(false);
   }
 }
@@ -268,7 +292,7 @@ async function selectEducationalPiece(square) {
   if (!isOwnPiece(piece)) {
     state.requestId += 1;
     if (state.analysisController) state.analysisController.abort();
-    postJson("/api/cancel", {}).catch(() => {});
+    cancelActiveAnalysis();
     setBusy(false);
     state.selected = null;
     clearAnalysis("اختر قطعة من صاحب الدور لبدء التحليل");
@@ -301,8 +325,12 @@ async function selectPlayPiece(square) {
   state.selected = square;
   clearAnalysis("اختر مربعًا مضاءً لإتمام النقلة");
   try {
-    const data = await postJson("/api/legal", { fen: state.fen, from: square });
-    if (square !== state.selected) return;
+    const request = state.requestId;
+    const fenAtStart = state.fen;
+    const modeAtStart = state.mode;
+    const data = await postJson("/api/legal", { fen: fenAtStart, from: square });
+    if (data.stale || request !== state.requestId || fenAtStart !== state.fen ||
+        modeAtStart !== state.mode || square !== state.selected) return;
     state.legalMoves = data.moves || [];
     $("move-count").textContent = String(state.legalMoves.length);
     $("move-list").className = "move-list empty";
@@ -334,7 +362,7 @@ async function playMove(uci) {
     const result = await postJson("/api/play", {
       fen: oldFen, move: uci, depth: Math.max(3, Number($("depth").value))
     });
-    if (request !== state.requestId || oldFen !== state.fen) return;
+    if (result.stale || request !== state.requestId || oldFen !== state.fen) return;
     state.fen = result.fen;
     state.lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
     if (result.engineMove) {
@@ -345,7 +373,7 @@ async function playMove(uci) {
     }
     renderBoard();
   } catch (error) {
-    if (request === state.requestId) $("status").textContent = error.message;
+    if (request === state.requestId && !error.stale) $("status").textContent = error.message;
   } finally {
     if (request === state.requestId) setBusy(false);
   }
@@ -354,7 +382,7 @@ async function playMove(uci) {
 function setMode(mode) {
   state.requestId += 1;
   if (state.analysisController) state.analysisController.abort();
-  postJson("/api/cancel", {}).catch(() => {});
+  cancelActiveAnalysis();
   setBusy(false);
   state.mode = mode;
   state.selected = null;
@@ -384,7 +412,7 @@ $("toggle-arrows").addEventListener("click", () => {
 $("reset-board").addEventListener("click", () => {
   state.requestId += 1;
   if (state.analysisController) state.analysisController.abort();
-  postJson("/api/cancel", {}).catch(() => {});
+  cancelActiveAnalysis();
   setBusy(false);
   state.fen = START_FEN;
   state.lastMove = null;

@@ -1,4 +1,7 @@
 import unittest
+import http.client
+import json
+from http.server import ThreadingHTTPServer
 import queue
 import threading
 
@@ -8,6 +11,9 @@ from educational_arrows.server import (
     legal_moves_for_square,
     parse_info_line,
     score_text,
+    parse_depth,
+    validate_bind_host,
+    Handler,
 )
 from pychess_engine.position import move_to_uci
 
@@ -53,6 +59,112 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(old_queue.get_nowait(), "old-session-line")
         self.assertIsNone(old_queue.get_nowait())
         self.assertTrue(new_queue.empty())
+
+
+    def test_depth_validation_distinguishes_omitted_and_invalid_values(self):
+        self.assertEqual(parse_depth({}, 3), 3)
+        self.assertEqual(parse_depth({"depth": 4}, 3), 4)
+        self.assertEqual(parse_depth({"depth": "5"}, 3), 5)
+        invalid = [None, True, False, 2.5, [], {}, 0, 9, "2.5", "depth"]
+        for value in invalid:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_depth({"depth": value}, 3)
+
+    def test_bind_host_is_localhost_only(self):
+        for host in ("127.0.0.1", "localhost"):
+            validate_bind_host(host)
+        for host in ("0.0.0.0", "::", "192.168.1.10", "*"):
+            with self.subTest(host=host):
+                with self.assertRaises(ValueError):
+                    validate_bind_host(host)
+
+    def test_http_handler_valid_json_and_security_headers(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_port
+            body = json.dumps({
+                "clientSessionId": "http-test-session-0001",
+                "requestId": 1,
+                "fen": START,
+                "from": "e2",
+            }).encode("utf-8")
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/legal", body=body, headers={
+                "Host": f"127.0.0.1:{port}",
+                "Origin": f"http://127.0.0.1:{port}",
+                "Content-Type": "application/json; charset=utf-8",
+            })
+            response = conn.getresponse()
+            data = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(response.status, 200)
+            self.assertEqual({m["uci"] for m in data["moves"]}, {"e2e3", "e2e4"})
+            self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_http_rejects_malformed_empty_wrong_type_origin_and_host(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_port
+        def send(body, headers):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/legal", body=body, headers=headers)
+            response = conn.getresponse()
+            response.read()
+            status = response.status
+            conn.close()
+            return status
+        base = {"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"}
+        try:
+            self.assertEqual(send(b"{", base), 400)
+            self.assertEqual(send(b"", base), 400)
+            self.assertEqual(send(b"{}", {**base, "Content-Type": "text/plain"}), 415)
+            self.assertEqual(send(b"{}", {**base, "Origin": "http://evil.example"}), 403)
+            self.assertEqual(send(b"{}", {**base, "Host": f"evil.example:{port}"}), 403)
+            self.assertEqual(send(b"{}", {**base, "Transfer-Encoding": "chunked"}), 501)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_http_rejects_oversized_body_and_unknown_path(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_port
+        headers = {
+            "Host": f"127.0.0.1:{port}",
+            "Origin": f"http://127.0.0.1:{port}",
+            "Content-Type": "application/json",
+        }
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/legal", body=b" " * 32769, headers=headers)
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 413)
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/missing", body=b"{}", headers=headers)
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 404)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")
