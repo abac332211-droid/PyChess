@@ -54,9 +54,15 @@
 
 - [x] v5.4.2 patch snapshot and its listed test files are present on the review branch.
 - [x] Missing baseline files are documented in `V5.4.2_BASELINE_GAPS.md`.
-- [ ] Exact baseline files restored.
-- [ ] Test suite executed successfully.
+- [x] Static source review completed and recorded in `docs/STATIC_SOURCE_REVIEW_V5.4.2.md` (findings only; fixes not claimed).
+- [x] Reproducible validation instructions and a hash-pinned test dependency are documented.
+- [x] CI source-completeness gate added and accepted by GitHub Actions.
+- [x] CI run #7 checked out commit `7ca69c70a73032d7afae072e724c9ea20935ae3f`, used Python 3.12.16, and failed the explicit source gate with exit code 1 after listing all eight missing paths. See `docs/EXECUTION_EVIDENCE_2026-12-08.md`.
+- [ ] Exact baseline files restored from the original v5.4.1 source.
+- [ ] Invalid FEN/evaluation assertion corrected against the original test semantics.
+- [ ] Full unittest/selftest/verify/perft suite executed and passed.
+- [ ] Full UCI protocol and repeated concurrency stress suite executed and passed.
 - [ ] Expert review approved.
 - [ ] Merge/release authorized.
 
-**Current status: NOT READY TO MERGE OR RELEASE.** This checklist records acceptance requirements; it does not certify a test run.
+**Current status: BLOCKED — NOT READY TO MERGE OR RELEASE.** CI has proved the source-completeness blocker, but the dependent test matrix was skipped. This checklist does not certify engine correctness or a passing test run.
