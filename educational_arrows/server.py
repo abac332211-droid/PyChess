@@ -482,22 +482,29 @@ class EngineBridge:
                 # updated line from depth d with another line from depth d-1.
                 by_depth = {}
                 last_completed_best = {}
+                best_completed_depth = 0
                 bestmove = None
                 search_deadline = time.monotonic() + self.SEARCH_TIMEOUT
                 while bestmove is None:
                     now = time.monotonic()
                     with self.state_lock:
                         cancelled = expected_token != self.generation
-                    stop_deadline = self._cancel_deadlines.get(expected_token)
-                    deadline = min(search_deadline, stop_deadline) if stop_deadline else search_deadline
+                        stop_deadline = self._cancel_deadlines.get(expected_token)
+                    deadline = stop_deadline if stop_deadline is not None else search_deadline
                     remaining = deadline - now
                     if remaining <= 0:
-                        if stop_deadline and now >= stop_deadline:
+                        if stop_deadline is not None and now >= stop_deadline:
                             self._shutdown_session(session)
+                            if cancelled:
+                                return expected_token, {}, "0000"
                             raise TimeoutError("UCI engine did not return bestmove after stop")
-                        self._send_stop_if_active(expected_token)
-                        stop_deadline = time.monotonic() + self.STOP_TIMEOUT
-                        self._cancel_deadlines[expected_token] = stop_deadline
+                        if self._send_stop_if_active(expected_token):
+                            with self.state_lock:
+                                stop_deadline = self._cancel_deadlines.get(expected_token)
+                        else:
+                            stop_deadline = time.monotonic() + self.STOP_TIMEOUT
+                            with self.state_lock:
+                                self._cancel_deadlines[expected_token] = stop_deadline
                         continue
                     line = self._next_line(session, remaining)
                     if line.startswith("info "):
@@ -508,7 +515,8 @@ class EngineBridge:
                             if previous is None or parsed["depth"] >= previous["depth"]:
                                 depth_lines[parsed["multipv"]] = parsed
                             required = set(range(1, effective_mpv + 1))
-                            if set(depth_lines) == required:
+                            if set(depth_lines) == required and parsed["depth"] > best_completed_depth:
+                                best_completed_depth = parsed["depth"]
                                 last_completed_best = dict(depth_lines)
                     elif line.startswith("bestmove "):
                         parts = line.split()
@@ -585,12 +593,16 @@ class EngineBridge:
                 "pv": info["pv"],
                 "reason": move_facts(pos, move),
             })
-        candidates = classify_candidates(candidates)
         complete = (
             len(infos) == len(moves)
             and sorted(infos) == list(range(1, len(moves) + 1))
             and len(candidates) == len(moves)
+            and len(seen) == len(moves)
         )
+        # Never color/rank an incomplete or duplicate-root subset as a final
+        # MultiPV comparison. The independent UCI bestmove remains available
+        # to play mode when it is legal.
+        candidates = classify_candidates(candidates) if complete else []
         selected_best = bestmove if bestmove in allowed else (candidates[0]["uci"] if candidates else None)
         return {
             "stale": False,
@@ -645,6 +657,8 @@ ENGINE = EngineBridge()
 
 
 def legal_payload(fen: str, square: str) -> dict:
+    if not isinstance(fen, str) or not isinstance(square, str):
+        raise ValueError("fen and from must be strings")
     pos, moves = legal_moves_for_square(fen, square)
     return {
         "fen": fen,
@@ -683,8 +697,10 @@ def request_identity(payload: dict):
 
 
 def analyze_payload(payload: dict) -> dict:
-    fen = str(payload.get("fen", START_FEN))
-    square = str(payload.get("from", ""))
+    fen = payload.get("fen", START_FEN)
+    square = payload.get("from", "")
+    if not isinstance(fen, str) or not isinstance(square, str):
+        raise ValueError("fen and from must be strings")
     depth = parse_request_depth(payload, DEFAULT_DEPTH)
     client_id, request_id = request_identity(payload)
     pos, moves = legal_moves_for_square(fen, square)
@@ -699,8 +715,10 @@ def analyze_payload(payload: dict) -> dict:
 
 
 def play_payload(payload: dict) -> dict:
-    fen = str(payload.get("fen", START_FEN))
-    uci = str(payload.get("move", ""))
+    fen = payload.get("fen", START_FEN)
+    uci = payload.get("move", "")
+    if not isinstance(fen, str) or not isinstance(uci, str):
+        raise ValueError("fen and move must be strings")
     depth = parse_request_depth(payload, 4)
     client_id, request_id = request_identity(payload)
     pos = Position(fen, strict_fen=True)
@@ -812,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json(200, ENGINE.cancel_request(client_id, request_id))
             elif path == "/api/legal":
-                self._json(200, legal_payload(str(payload.get("fen", START_FEN)), str(payload.get("from", ""))))
+                self._json(200, legal_payload(payload.get("fen", START_FEN), payload.get("from", "")))
             elif path == "/api/analyze":
                 result = analyze_payload(payload)
                 self._json(409 if result.get("stale") else 200, result)
