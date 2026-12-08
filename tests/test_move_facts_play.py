@@ -38,6 +38,14 @@ class TestMoveFacts(unittest.TestCase):
         facts = self.facts_for("4k3/8/8/8/8/8/8/3RK3 w - - 0 1", "d1d8")
         self.assertIn("إعطاء كش", facts)
 
+    def test_terminal_facts_distinguish_checkmate_from_check_and_stalemate(self):
+        mate = self.facts_for("7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1", "g6g7")
+        self.assertIn("كش مات", mate)
+        self.assertNotIn("إعطاء كش", mate)
+
+        stalemate = self.facts_for("k7/8/2K5/1Q6/8/8/8/8 w - - 0 1", "b5b6")
+        self.assertIn("التسبب في جمود", stalemate)
+
     def test_exception_during_facts_restores_position(self):
         pos = Position("4k3/8/8/8/8/8/p7/R3K3 w - - 0 1", strict_fen=True)
         move = uci_to_move(pos, "a1a2")

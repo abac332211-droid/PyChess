@@ -9,6 +9,30 @@ class TestTranspositionTable(unittest.TestCase):
         expected = array("Q").itemsize + array("i").itemsize * 2 + array("h").itemsize + array("b").itemsize
         self.assertEqual(ENTRY_BYTES, expected)
 
+    def test_alloc_arrays_zero_initializes_every_slot(self):
+        arrays = TranspositionTable._alloc_arrays(12)
+        hash_array, move_array, score_array, depth_array, flag_array = arrays
+        self.assertEqual(
+            tuple(len(a) for a in arrays),
+            (12, 12, 12, 12, 12),
+        )
+        self.assertEqual(list(hash_array), [0] * 12)
+        self.assertEqual(list(move_array), [-1] * 12)
+        self.assertEqual(list(score_array), [0] * 12)
+        self.assertEqual(list(depth_array), [0] * 12)
+        self.assertEqual(list(flag_array), [0] * 12)
+
+    def test_clear_invalidates_entries_without_changing_array_lengths(self):
+        tt = TranspositionTable(1)
+        size = tt.size
+        tt.store(0xABCD, 3, 123, TT_EXACT, (12, 28, None), 0)
+        tt.clear()
+        self.assertEqual(tt.probe(0xABCD, 1, -1000, 1000, 0), (None, None))
+        self.assertEqual(
+            (len(tt.hash), len(tt.move), len(tt.score), len(tt.depth), len(tt.flag)),
+            (size,) * 5,
+        )
+
     def test_resize_small_and_large_clears_entries(self):
         tt = TranspositionTable(1)
         old_n = tt.size

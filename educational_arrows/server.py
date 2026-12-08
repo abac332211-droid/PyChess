@@ -157,6 +157,7 @@ def move_facts(pos: Position, move: tuple) -> str:
     undo = pos.make_move(move)
     try:
         gives_check = pos.in_check()
+        has_legal_reply = pos.has_legal_move()
     finally:
         pos.unmake_move(move, undo)
 
@@ -168,7 +169,9 @@ def move_facts(pos: Position, move: tuple) -> str:
     if castle:
         facts.append("تنفيذ التبييت")
     if gives_check:
-        facts.append("إعطاء كش")
+        facts.append("كش مات" if not has_legal_reply else "إعطاء كش")
+    elif not has_legal_reply:
+        facts.append("التسبب في جمود")
     return "؛ ".join(facts) if facts else "لا توجد سمة تكتيكية مباشرة ضمن هذه الوقائع؛ الأفضلية هنا مستندة إلى تقييم المحرك وخطّه الرئيسي."
 
 def parse_info_line(line: str) -> dict | None:

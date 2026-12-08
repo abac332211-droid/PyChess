@@ -33,12 +33,14 @@ class TranspositionTable:
 
     @staticmethod
     def _alloc_arrays(n):
+        # Repeating one-element arrays avoids a second, equally large temporary
+        # bytes object for every zero-filled backing array.
         return (
-            array("Q", bytes(array("Q").itemsize * n)),
+            array("Q", [0]) * n,
             array("i", [-1]) * n,
-            array("i", bytes(array("i").itemsize * n)),
-            array("h", bytes(array("h").itemsize * n)),
-            array("b", bytes(array("b").itemsize * n)),
+            array("i", [0]) * n,
+            array("h", [0]) * n,
+            array("b", [0]) * n,
         )
 
     def resize(self, mb):
@@ -76,11 +78,11 @@ class TranspositionTable:
 
     def clear(self):
         n = self.size
-        self.hash[:] = array("Q", bytes(array("Q").itemsize * n))
+        self.hash[:] = array("Q", [0]) * n
         self.move[:] = array("i", [-1]) * n
-        self.score[:] = array("i", bytes(array("i").itemsize * n))
-        self.depth[:] = array("h", bytes(array("h").itemsize * n))
-        self.flag[:] = array("b", bytes(array("b").itemsize * n))
+        self.score[:] = array("i", [0]) * n
+        self.depth[:] = array("h", [0]) * n
+        self.flag[:] = array("b", [0]) * n
 
     def probe(self, h, depth, alpha, beta, ply):
         idx = h & self.mask
