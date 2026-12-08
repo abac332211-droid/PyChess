@@ -152,8 +152,8 @@ function drawArrows() {
 
     const sx = a.x + ux * 18 + px * lane;
     const sy = a.y + uy * 18 + py * lane;
-    const ex = b.x - ux * 22 + px * lane;
-    const ey = b.y - uy * 22 + py * lane;
+    const ex = b.x - ux * 8 + px * lane;
+    const ey = b.y - uy * 8 + py * lane;
     const cx = (sx + ex) / 2 + px * lane * 0.9;
     const cy = (sy + ey) / 2 + py * lane * 0.9;
     const d = "M " + sx.toFixed(1) + " " + sy.toFixed(1) +
