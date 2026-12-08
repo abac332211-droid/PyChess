@@ -133,3 +133,13 @@ button, select { font: inherit; }
   .piece { font-size: clamp(31px, 10vw, 52px); }
   .side-panel { padding: 12px; }
 }
+
+.promotion-dialog { width: min(420px, calc(100vw - 28px)); border: 1px solid var(--line); border-radius: 14px; padding: 20px; color: var(--ink); box-shadow: 0 20px 60px rgba(0,0,0,.28); }
+.promotion-dialog::backdrop { background: rgba(11, 24, 19, .58); }
+.promotion-dialog h2 { margin: 0 0 8px; font-size: 18px; }
+.promotion-dialog p { color: var(--muted); font-size: 13px; line-height: 1.7; }
+.promotion-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 16px 0; }
+.promotion-options button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; min-height: 88px; border: 1px solid var(--line); border-radius: 10px; background: #f7faf7; color: #263b33; font-size: 29px; cursor: pointer; }
+.promotion-options button span { font-size: 12px; font-weight: 700; }
+.promotion-options button:hover, .promotion-options button:focus-visible { outline: 3px solid #b8d4c2; border-color: #43845f; }
+@media (max-width: 420px) { .promotion-dialog { padding: 14px; } .promotion-options { gap: 5px; } .promotion-options button { min-height: 78px; font-size: 25px; } }

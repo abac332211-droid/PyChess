@@ -865,7 +865,7 @@ class Handler(BaseHTTPRequestHandler):
             "/style.css": ("style.css", "text/css; charset=utf-8"),
         }
         if path == "/api/health":
-            self._json(200, {"ok": True, "engine": "PyChess UCI", "source": "repository snapshot v5.4.5"})
+            self._json(200, {"ok": True, "engine": "PyChess UCI", "source": "repository snapshot v5.4.5", "testMode": TEST_MODE})
             return
         if path not in static:
             self._json(404, {"error": "Not found"})
@@ -961,7 +961,10 @@ def main():
     parser = argparse.ArgumentParser(description="PyChess Educational Arrows MVP")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--test-mode", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    global TEST_MODE
+    TEST_MODE = bool(args.test_mode)
     try:
         validate_bind_host(args.host)
     except ValueError as exc:

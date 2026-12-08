@@ -104,6 +104,17 @@
       <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>
     </aside>
   </main>
+  <dialog id="promotion-dialog" class="promotion-dialog" aria-labelledby="promotion-title">
+    <h2 id="promotion-title">اختر قطعة الترقية</h2>
+    <p>لم تُنفّذ النقلة بعد. اختر نوع القطعة التي سيترقى إليها البيدق.</p>
+    <div class="promotion-options" role="group" aria-label="نوع قطعة الترقية">
+      <button type="button" data-promotion="q" aria-label="وزير">♕ <span>وزير</span></button>
+      <button type="button" data-promotion="r" aria-label="قلعة">♖ <span>قلعة</span></button>
+      <button type="button" data-promotion="b" aria-label="فيل">♗ <span>فيل</span></button>
+      <button type="button" data-promotion="n" aria-label="حصان">♘ <span>حصان</span></button>
+    </div>
+    <button id="promotion-cancel" class="button secondary" type="button">إلغاء</button>
+  </dialog>
   <script src="/app.js" defer></script>
 </body>
 </html>

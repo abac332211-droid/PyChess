@@ -12,7 +12,7 @@ const state = {
   clientSessionId: (window.crypto && window.crypto.randomUUID)
     ? window.crypto.randomUUID()
     : "pychess-" + Date.now().toString(36) + "-" + Math.trunc(performance.now()).toString(36),
-  apiRequestId: 0, activeAnalysisRequestId: null
+  apiRequestId: 0, activeAnalysisRequestId: null, pendingPromotionMoves: []
 };
 
 const $ = (id) => document.getElementById(id);
@@ -396,11 +396,45 @@ async function selectEducationalPiece(square) {
   await analyzeSelected();
 }
 
+function openPromotionChoice(moves) {
+  state.pendingPromotionMoves = moves.slice();
+  const dialog = $("promotion-dialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    throw new Error("متصفحك لا يدعم نافذة اختيار الترقية");
+  }
+  dialog.showModal();
+  const first = dialog.querySelector("[data-promotion]");
+  if (first) first.focus();
+}
+
+function closePromotionChoice() {
+  state.pendingPromotionMoves = [];
+  const dialog = $("promotion-dialog");
+  if (dialog && dialog.open) dialog.close();
+}
+
+$("promotion-dialog").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-promotion]");
+  if (!button) return;
+  const promotion = button.dataset.promotion;
+  const candidate = state.pendingPromotionMoves.find(move => move.uci.endsWith(promotion));
+  closePromotionChoice();
+  if (candidate) await playMove(candidate.uci);
+});
+$("promotion-cancel").addEventListener("click", closePromotionChoice);
+$("promotion-dialog").addEventListener("cancel", () => {
+  state.pendingPromotionMoves = [];
+});
+
 async function selectPlayPiece(square) {
   const piece = fenPieces(state.fen)[squareIndex(square)];
   if (state.selected) {
-    const matching = state.legalMoves.find(move => move.to === square);
-    if (matching) { await playMove(matching.uci); return; }
+    const matching = state.legalMoves.filter(move => move.to === square);
+    if (matching.length > 1 && matching.every(move => move.uci.length === 5)) {
+      openPromotionChoice(matching);
+      return;
+    }
+    if (matching.length === 1) { await playMove(matching[0].uci); return; }
   }
   if (!isOwnPiece(piece)) {
     state.selected = null;
@@ -453,7 +487,8 @@ async function playMove(uci) {
     state.fen = result.fen;
     state.lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
     if (result.engineMove) {
-      $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove;
+      $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove +
+        (result.message ? "؛ " + result.message : "");
       state.lastMove = { from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4) };
     } else {
       $("status").textContent = result.message || "لا توجد نقلة رد قانونية";
@@ -470,6 +505,7 @@ function setMode(mode) {
   state.requestId += 1;
   if (state.analysisController) state.analysisController.abort();
   cancelActiveAnalysis();
+  closePromotionChoice();
   setBusy(false);
   state.mode = mode;
   state.selected = null;
@@ -500,6 +536,7 @@ $("reset-board").addEventListener("click", () => {
   state.requestId += 1;
   if (state.analysisController) state.analysisController.abort();
   cancelActiveAnalysis();
+  closePromotionChoice();
   setBusy(false);
   state.fen = START_FEN;
   state.lastMove = null;
@@ -521,6 +558,22 @@ $("depth").addEventListener("change", () => {
 renderBoard();
 fetch("/api/health").then(r => r.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
+  if (data.testMode === true) {
+    window.__pychessTestSetPosition = (fen) => {
+      state.requestId += 1;
+      cancelActiveAnalysis();
+      closePromotionChoice();
+      state.fen = String(fen);
+      state.lastMove = null;
+      state.selected = null;
+      state.moves = [];
+      state.legalMoves = [];
+      state.selectedMove = null;
+      clearAnalysis("وضعية اختبار مخصصة");
+      $("status").textContent = "وضعية اختبار";
+      renderBoard();
+    };
+  }
 }).catch(() => {
   $("status").textContent = "تعذر الوصول إلى خادم PyChess المحلي";
 });
