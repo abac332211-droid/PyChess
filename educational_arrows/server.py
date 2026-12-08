@@ -2,16 +2,18 @@
 """Local PyChess Educational Arrows MVP (standard-library HTTP server)."""
 from __future__ import annotations
 
+import atexit
 import json
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = ROOT / "web"
@@ -26,10 +28,97 @@ MAX_REQUEST_BYTES = 32768
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
 
+REQUEST_LOCK = threading.Lock()
+CLIENT_REQUESTS = {}
+
 PIECE_AR = {
     "P": "بيدق", "N": "حصان", "B": "فيل", "R": "قلعة", "Q": "وزير", "K": "ملك",
     "p": "بيدق", "n": "حصان", "b": "فيل", "r": "قلعة", "q": "وزير", "k": "ملك",
 }
+
+
+def parse_depth(payload: dict, default: int) -> int:
+    """Strictly distinguish an omitted depth from every invalid supplied value."""
+    if "depth" not in payload:
+        return default
+    value = payload["depth"]
+    if isinstance(value, bool):
+        raise ValueError("Depth must be an integer, not a boolean")
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str) and re.fullmatch(r"[+-]?\\d+", value.strip()):
+        parsed = int(value.strip())
+    else:
+        raise ValueError("Depth must be an integer from 1 to 8")
+    if parsed < 1 or parsed > MAX_DEPTH:
+        raise ValueError(f"Depth must be between 1 and {MAX_DEPTH}")
+    return parsed
+
+
+def request_identity(payload: dict) -> tuple[str, int]:
+    session_id = payload.get("clientSessionId")
+    request_id = payload.get("requestId")
+    if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", session_id):
+        raise ValueError("Invalid clientSessionId")
+    if isinstance(request_id, bool) or not isinstance(request_id, int) or request_id < 1:
+        raise ValueError("requestId must be a positive integer")
+    return session_id, request_id
+
+
+def accept_client_request(payload: dict, action: str) -> dict:
+    """Serialize client request acceptance before reserving an engine generation."""
+    session_id, request_id = request_identity(payload)
+    with REQUEST_LOCK:
+        state = CLIENT_REQUESTS.setdefault(
+            session_id,
+            {"last": 0, "active_request_id": None, "active_engine_token": None},
+        )
+        if request_id <= state["last"]:
+            return {"stale": True, "requestId": request_id, "reason": "out_of_order"}
+
+        state["last"] = request_id
+        if action == "cancel":
+            target = payload.get("targetRequestId")
+            if isinstance(target, bool) or not isinstance(target, int):
+                raise ValueError("targetRequestId must be an integer")
+            if state["active_request_id"] != target or state["active_engine_token"] is None:
+                return {"stale": True, "cancelled": False, "requestId": request_id}
+            token = state["active_engine_token"]
+            cancelled = ENGINE.cancel_token(token)
+            state["active_request_id"] = None
+            state["active_engine_token"] = None
+            return {
+                "stale": not cancelled,
+                "cancelled": cancelled,
+                "requestId": request_id,
+                "targetRequestId": target,
+            }
+
+        token = ENGINE._begin_request()
+        if action in ("analyze", "play"):
+            state["active_request_id"] = request_id
+            state["active_engine_token"] = token
+        else:
+            state["active_request_id"] = None
+            state["active_engine_token"] = None
+        return {
+            "stale": False,
+            "clientSessionId": session_id,
+            "requestId": request_id,
+            "engineToken": token,
+        }
+
+
+def finish_client_request(session_id: str, request_id: int, token: int):
+    with REQUEST_LOCK:
+        state = CLIENT_REQUESTS.get(session_id)
+        if (
+            state is not None
+            and state["active_request_id"] == request_id
+            and state["active_engine_token"] == token
+        ):
+            state["active_request_id"] = None
+            state["active_engine_token"] = None
 
 
 def square_index(square: str) -> int:
@@ -403,6 +492,18 @@ class EngineBridge:
     def _begin_request(self) -> int:
         return self.invalidate()
 
+    def cancel_token(self, token: int) -> bool:
+        with self.state_lock:
+            if token != self.generation:
+                return False
+            self.generation += 1
+            search_id = self.active_search_id
+            active_token = self.active_token
+        if search_id is not None and active_token == token:
+            return self._send_stop_if_current(search_id, token)
+        # This also invalidates requests that were queued but had not sent go.
+        return True
+
     def token_is_current(self, token: int) -> bool:
         with self.state_lock:
             return token == self.generation
@@ -528,8 +629,8 @@ class EngineBridge:
             return depth, ordered
         return None, []
 
-    def analyze_moves(self, fen: str, moves: list[tuple], depth: int) -> dict:
-        token = self._begin_request()
+    def analyze_moves(self, fen: str, moves: list[tuple], depth: int, request_token=None) -> dict:
+        token = self._begin_request() if request_token is None else request_token
         uci_moves = [move_to_uci(move) for move in moves]
         effective_mpv = min(64, len(uci_moves))
         search_token, by_depth, bestmove = self._run_search(
@@ -596,8 +697,8 @@ class EngineBridge:
             return f"M{value:+d}" if value else "M0"
         return f"{value / 100:+.2f}"
 
-    def best_move(self, fen: str, depth: int = 4) -> str | None:
-        token = self._begin_request()
+    def best_move(self, fen: str, depth: int = 4, request_token=None) -> str | None:
+        token = self._begin_request() if request_token is None else request_token
         search_token, by_depth, bestmove = self._run_search(fen, depth, None, 1, token)
         if search_token != token or not self.token_is_current(token):
             return None
@@ -638,30 +739,25 @@ def legal_payload(fen: str, square: str) -> dict:
     }
 
 
-def analyze_payload(payload: dict) -> dict:
+def analyze_payload(payload: dict, request_token=None) -> dict:
     fen = str(payload.get("fen", START_FEN))
     square = str(payload.get("from", ""))
-    depth = int(payload.get("depth", DEFAULT_DEPTH))
-    if depth < 1 or depth > MAX_DEPTH:
-        raise ValueError(f"Depth must be between 1 and {MAX_DEPTH}")
+    depth = parse_depth(payload, DEFAULT_DEPTH)
     pos, moves = legal_moves_for_square(fen, square)
     if not moves:
         return {
             "stale": False, "fen": fen, "from": square, "depth": depth,
             "complete": True, "legalMoveCount": 0, "moves": [], "warning": None,
         }
-    result = ENGINE.analyze_moves(fen, moves, depth)
+    result = ENGINE.analyze_moves(fen, moves, depth, request_token=request_token)
     result["from"] = square
     return result
 
 
-def play_payload(payload: dict) -> dict:
+def play_payload(payload: dict, request_token=None) -> dict:
     fen = str(payload.get("fen", START_FEN))
     uci = str(payload.get("move", ""))
-    depth = int(payload.get("depth", 4))
-    if depth < 1 or depth > MAX_DEPTH:
-        raise ValueError(f"Depth must be between 1 and {MAX_DEPTH}")
-    ENGINE.invalidate()
+    depth = parse_depth(payload, 4)
     pos = Position(fen, strict_fen=True)
     if pos.turn != "w":
         raise ValueError("وضع اللعب الحالي مخصص للاعب الأبيض ضد المحرك الأسود")
@@ -676,7 +772,9 @@ def play_payload(payload: dict) -> dict:
     if not legal:
         status = "checkmate" if pos.in_check() else "stalemate"
     else:
-        engine_move = ENGINE.best_move(human_fen, depth=depth)
+        engine_move = ENGINE.best_move(human_fen, depth=depth, request_token=request_token)
+        if engine_move is None:
+            raise RuntimeError("PyChess did not complete a legal engine reply; the position was not committed")
         if engine_move:
             reply = uci_to_move(pos, engine_move)
             if reply is None:
@@ -697,6 +795,45 @@ def play_payload(payload: dict) -> dict:
 class Handler(BaseHTTPRequestHandler):
     server_version = "PyChessEducationalArrows/0.1"
 
+    def _valid_host(self):
+        raw = self.headers.get("Host", "")
+        try:
+            parsed = urlsplit("//" + raw)
+            return (
+                parsed.hostname in ("127.0.0.1", "localhost")
+                and parsed.port == self.server.server_port
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.path == ""
+                and parsed.query == ""
+                and parsed.fragment == ""
+            )
+        except ValueError:
+            return False
+
+    def _valid_origin(self):
+        raw = self.headers.get("Origin")
+        if raw is None:
+            # An absent Origin is allowed only after the strict Host check passes.
+            return True
+        try:
+            parsed = urlsplit(raw)
+            return (
+                parsed.scheme == "http"
+                and parsed.hostname in ("127.0.0.1", "localhost")
+                and parsed.port == self.server.server_port
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.path in ("", "/")
+                and parsed.query == ""
+                and parsed.fragment == ""
+            )
+        except ValueError:
+            return False
+
+    def _request_origin_ok(self):
+        return self._valid_host() and self._valid_origin()
+
     def log_message(self, fmt, *args):
         sys.stderr.write("[PyChess MVP] " + (fmt % args) + "\n")
 
@@ -705,6 +842,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -712,6 +850,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
     def do_GET(self):
+        if not self._request_origin_ok():
+            self._json(403, {"error": "Host or Origin is not allowed"})
+            return
         path = urlparse(self.path).path
         static = {
             "/": ("index.html", "text/html; charset=utf-8"),
@@ -736,23 +877,72 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/cancel"):
             self._json(404, {"error": "Not found"})
             return
+        if not self._request_origin_ok():
+            self._json(403, {"error": "Host or Origin is not allowed"})
+            return
+        if self.headers.get("Transfer-Encoding") is not None:
+            self.close_connection = True
+            self._json(501, {"error": "Transfer-Encoding is not supported"})
+            return
+        content_type = self.headers.get("Content-Type", "")
+        pieces = [item.strip() for item in content_type.split(";")]
+        if not pieces or pieces[0].lower() != "application/json":
+            self._json(415, {"error": "Content-Type must be application/json"})
+            return
+        for parameter in pieces[1:]:
+            if not re.fullmatch(r"(?i)charset\\s*=\\s*utf-8", parameter):
+                self._json(415, {"error": "Only charset=utf-8 is supported"})
+                return
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None or not re.fullmatch(r"[0-9]+", raw_length.strip()):
+            self._json(400, {"error": "A valid Content-Length is required"})
+            return
+        length = int(raw_length)
+        if length == 0:
+            self._json(400, {"error": "Request body must not be empty"})
+            return
+        if length > MAX_REQUEST_BYTES:
+            self.close_connection = True
+            self._json(413, {"error": "Request body exceeds 32 KB"})
+            return
+
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length < 1 or length > MAX_REQUEST_BYTES:
-                raise ValueError("Invalid request size")
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            raw_body = self.rfile.read(length)
+            if len(raw_body) != length:
+                raise ValueError("Request body ended before Content-Length bytes were read")
+            payload = json.loads(raw_body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("JSON body must be an object")
+
             if path == "/api/cancel":
-                self._json(200, {"cancelled": True, "generation": ENGINE.invalidate()})
-            elif path == "/api/legal":
-                ENGINE.invalidate()
-                self._json(200, legal_payload(str(payload.get("fen", START_FEN)), str(payload.get("from", ""))))
-            elif path == "/api/analyze":
-                result = analyze_payload(payload)
-                self._json(409 if result.get("stale") else 200, result)
-            else:
-                self._json(200, play_payload(payload))
+                context = accept_client_request(payload, "cancel")
+                self._json(200, context)
+                return
+
+            action = "legal" if path == "/api/legal" else "analyze" if path == "/api/analyze" else "play"
+            context = accept_client_request(payload, action)
+            if context.get("stale"):
+                self._json(409, context)
+                return
+
+            session_id = context["clientSessionId"]
+            request_id = context["requestId"]
+            token = context["engineToken"]
+            try:
+                if path == "/api/legal":
+                    data = legal_payload(str(payload.get("fen", START_FEN)), str(payload.get("from", "")))
+                    data.update({"stale": False, "requestId": request_id})
+                    self._json(200, data)
+                elif path == "/api/analyze":
+                    result = analyze_payload(payload, request_token=token)
+                    result["requestId"] = request_id
+                    self._json(409 if result.get("stale") else 200, result)
+                else:
+                    result = play_payload(payload, request_token=token)
+                    result["requestId"] = request_id
+                    self._json(200, result)
+            finally:
+                finish_client_request(session_id, request_id, token)
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
         except TimeoutError as exc:
@@ -769,15 +959,25 @@ def main():
     args = parser.parse_args()
     if args.host not in ("127.0.0.1", "localhost"):
         parser.error("For safety, the MVP server only binds to localhost")
+
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    httpd.daemon_threads = True
     print(f"PyChess Educational Arrows: http://{args.host}:{args.port}", flush=True)
+
+    def request_shutdown(_signum=None, _frame=None):
+        threading.Thread(target=httpd.shutdown, name="PyChess-HTTP-shutdown", daemon=True).start()
+
+    atexit.register(ENGINE.close)
+    previous_sigterm = signal.signal(signal.SIGTERM, request_shutdown)
     try:
-        httpd.serve_forever()
+        httpd.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
         ENGINE.close()
+        signal.signal(signal.SIGTERM, previous_sigterm)
+        atexit.unregister(ENGINE.close)
 
 
 if __name__ == "__main__":
