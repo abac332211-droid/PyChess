@@ -23,7 +23,7 @@ starts_path = os.environ["PCHESS_MOCK_STARTS"]
 
 def log(message):
     with open(log_path, "a", encoding="utf-8") as output:
-        output.write(message + "\\n")
+        output.write(message + "\n")
         output.flush()
 
 
@@ -184,6 +184,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             errors.append(exc)
 
     def test_stop_waits_for_bestmove_before_isready(self):
+        self.set_mode("slow")
         token = self.bridge._begin_request()
         output, errors = [], []
         thread = threading.Thread(target=self.run_search_thread, args=(token, output, errors))
