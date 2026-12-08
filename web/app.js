@@ -267,6 +267,8 @@ async function selectEducationalPiece(square) {
   if (!isOwnPiece(piece)) {
     state.requestId += 1;
     if (state.analysisController) state.analysisController.abort();
+    postJson("/api/cancel", {}).catch(() => {});
+    setBusy(false);
     state.selected = null;
     clearAnalysis("اختر قطعة من صاحب الدور لبدء التحليل");
     $("status").textContent = "اختر قطعة من صاحب الدور الحالي";
