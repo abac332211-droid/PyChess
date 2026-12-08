@@ -1,5 +1,6 @@
 plugins {
     id "com.android.application"
+    id "org.jetbrains.kotlin.android"
     id "com.chaquo.python"
 }
 
@@ -67,11 +68,13 @@ tasks.register("syncPyChessPythonSources", Sync) {
     from(rootProject.projectDir.parentFile) {
         include "pychess_engine/**"
         include "educational_arrows/**"
+        exclude "**/__pycache__/**"
+        exclude "**/*.pyc"
     }
     into("$buildDir/generated/pychess-python")
 }
 tasks.configureEach { task ->
-    if (task.name.endsWith("PythonSources")) {
+    if (task.name.startsWith("merge") && task.name.endsWith("PythonSources")) {
         task.dependsOn("syncPyChessPythonSources")
     }
 }

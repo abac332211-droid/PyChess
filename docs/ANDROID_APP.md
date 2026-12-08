@@ -25,6 +25,7 @@ The Android application is a native APK/AAB shell around the existing PyChess in
 | Embedded Python | CPython 3.12 |
 | Chaquopy | 17.2.0 |
 | Android Gradle Plugin | 8.13.2 |
+| Kotlin Gradle Plugin | 2.3.10 |
 | Gradle | 8.13 |
 | Packaged ABIs | `arm64-v8a`, `x86_64` |
 
