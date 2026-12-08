@@ -1,5 +1,7 @@
+import io
 import os
 import tempfile
+from contextlib import redirect_stdout
 import unittest
 from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
 from pychess_engine.eval import load_eval_file, reset_eval_defaults
@@ -124,3 +126,94 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(tt.get_move(pos_it.hash), best)
         pos_it.make_move(best_pv[0])
         self.assertIn(best_pv[1], pos_it.legal_moves())
+
+    def test_interrupted_multipv_depth_one_is_not_published_as_complete(self):
+        pos = Position()
+
+        class InterruptedSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.calls = 0
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                self.calls += 1
+                candidates = [m for m in self.pos.legal_moves() if m not in self.root_excluded]
+                self.best = candidates[0] if candidates else None
+                if self.calls == 2:
+                    self.stop = True
+                return 20 - self.calls
+
+            def extract_pv(self, max_len=20, first_move=None):
+                return [first_move] if first_move is not None else []
+
+        searcher = InterruptedSearcher(
+            pos, TranspositionTable(1), multipv=2,
+            config=SearchConfig(use_aspiration=False),
+        )
+        output = io.StringIO()
+        with redirect_stdout(output):
+            best, pv = searcher.search_with_pv(1)
+        self.assertEqual(best, pos.legal_moves()[0])
+        self.assertEqual(pv, [best])
+        self.assertEqual(output.getvalue(), "")
+
+    def test_partial_later_multipv_depth_keeps_last_completed_group_sorted(self):
+        pos = Position()
+
+        class LaterDepthStopSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.calls = 0
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                self.calls += 1
+                candidates = [m for m in self.pos.legal_moves() if m not in self.root_excluded]
+                self.best = candidates[0] if candidates else None
+                if self.calls == 4:
+                    self.stop = True
+                return (10, 30, 40, 0)[self.calls - 1]
+
+            def extract_pv(self, max_len=20, first_move=None):
+                return [first_move] if first_move is not None else []
+
+        searcher = LaterDepthStopSearcher(
+            pos, TranspositionTable(1), multipv=2,
+            config=SearchConfig(use_aspiration=False),
+        )
+        output = io.StringIO()
+        with redirect_stdout(output):
+            best, pv = searcher.search_with_pv(2)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all(line.startswith("info depth 1 ") for line in lines))
+        self.assertIn("multipv 1", lines[0])
+        self.assertIn(move_to_uci(best), lines[0])
+        self.assertEqual(pv, [best])
+        self.assertNotEqual(best, pos.legal_moves()[0])
+
+    def test_root_lmr_indices_are_assigned_after_excluded_moves(self):
+        pos = Position()
+
+        class RecordingSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.root_child_depths = []
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if ply == 1:
+                    self.root_child_depths.append(depth)
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=True, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = RecordingSearcher(pos, TranspositionTable(1), config=config)
+        searcher._score_move = lambda move, ply, tt_move: 0
+        searcher.root_excluded = set(pos.legal_moves()[:3])
+        searcher.negamax(3, -10**9, 10**9, 0)
+        self.assertGreaterEqual(len(searcher.root_child_depths), 4)
+        self.assertEqual(searcher.root_child_depths[:3], [2, 2, 2])
+        self.assertEqual(searcher.root_child_depths[3], 1)
+
