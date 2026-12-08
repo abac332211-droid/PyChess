@@ -424,6 +424,7 @@ def main():
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__terminalPayload = null;
+              window.__originalFetchForTerminal = originalFetch;
               window.fetch = (input, init = {}) => {
                 const url = typeof input === 'string' ? input : input.url;
                 if (url === '/api/play' && window.__terminalPayload) {
@@ -468,6 +469,16 @@ def main():
                     "message": page.locator("#status").inner_text(),
                     "terminal_message_preceded_normal_reply": True,
                 }
+
+            # Restore normal network behavior before the independent natural
+            # checkmate/stalemate UI scenarios below.
+            page.evaluate("""() => {
+              window.__terminalPayload = null;
+              if (window.__originalFetchForTerminal) {
+                window.fetch = window.__originalFetchForTerminal;
+                delete window.__originalFetchForTerminal;
+              }
+            }""")
 
             # Actual checkmate and stalemate results must be visible even without engineMove.
             page.evaluate(
