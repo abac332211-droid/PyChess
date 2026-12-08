@@ -255,16 +255,19 @@ class Searcher:
             if s >= beta:
                 return beta
 
-        if ply == 0 and self.searchmoves is not None:
-            moves = [m for m in moves if m in self.searchmoves]
+        if ply == 0:
+            if self.searchmoves is not None:
+                moves = [m for m in moves if m in self.searchmoves]
+            if self.root_excluded:
+                moves = [m for m in moves if m not in self.root_excluded]
             if not moves:
                 return 0
 
         moves.sort(key=lambda m: self._score_move(m, ply, tt_move), reverse=True)
         best_score, best_move, orig_alpha = -INF, None, alpha
+        # Root exclusions and searchmoves are filtered before indexing so LMR
+        # reductions use the actual position in the remaining move list.
         for i, m in enumerate(moves):
-            if ply == 0 and m in self.root_excluded:
-                continue
             b = self.pos.board
             is_quiet = b[m[1]] == "." and m[2] is None and not (b[m[0]].upper() == "P" and m[1] == self.pos.ep)
             undo = self.pos.make_move(m)
@@ -387,42 +390,70 @@ class Searcher:
 
         effective_mpv = min(self.multipv, len(legal_root))
         best, best_pv, self.prev_score = None, [], 0
+        last_partial_best = None
         for d in range(1, max_depth + 1):
             iter_start = time.monotonic()
             pvs = []
+            iteration_complete = False
+
             if effective_mpv == 1:
+                self.root_excluded = set()
                 self.best = None
                 score = self._aspiration(d) if (self.config.use_aspiration and d >= 4) else self.negamax(d, -INF, INF, 0)
+                if self.best is not None and last_partial_best is None:
+                    last_partial_best = self.best
                 if self.stop:
-                    if best is None and self.best is not None:
-                        best, best_pv = self.best, [self.best]
                     break
                 self.prev_score = score
-                if self.best:
+                if self.best is not None:
                     best = self.best
                 pv = self.extract_pv(first_move=best) if self.config.use_tt else ([best] if best else [])
                 best_pv = pv
-                pvs.append((score, pv))
+                pvs = [(score, pv)]
+                iteration_complete = bool(best is not None and pv)
             else:
                 self.root_excluded = set()
+                iteration_pvs = []
+                first_move_seen = set()
                 for pv_idx in range(effective_mpv):
                     if self.stop:
                         break
                     self.best = None
                     score = self._aspiration(d) if (self.config.use_aspiration and d >= 4 and pv_idx == 0) else self.negamax(d, -INF, INF, 0)
-                    if self.stop or self.best is None:
+                    candidate = self.best
+                    if self.stop or candidate is None:
                         break
-                    pv = self.extract_pv(first_move=self.best) if self.config.use_tt else [self.best]
-                    pvs.append((score, pv))
+                    pv = self.extract_pv(first_move=candidate) if self.config.use_tt else [candidate]
+                    if not pv or pv[0] in first_move_seen:
+                        break
+                    first_move_seen.add(pv[0])
+                    iteration_pvs.append((score, pv))
                     if pv_idx == 0:
                         self.prev_score = score
-                    self.root_excluded.add(self.best)
-                self.root_excluded = set()
-                if pvs and pvs[0][1]:
-                    best, best_pv = pvs[0][1][0], pvs[0][1]
+                    self.root_excluded.add(candidate)
 
-            if pvs and not silent:
+                self.root_excluded = set()
+                if iteration_pvs and last_partial_best is None:
+                    last_partial_best = iteration_pvs[0][1][0]
+                if (
+                    len(iteration_pvs) == effective_mpv
+                    and len(first_move_seen) == effective_mpv
+                    and not self.stop
+                ):
+                    # The whole MultiPV depth is now complete. Publish it as a
+                    # unit, ordered by score, with distinct root moves.
+                    pvs = sorted(iteration_pvs, key=lambda item: item[0], reverse=True)
+                    best, best_pv = pvs[0][1][0], pvs[0][1]
+                    iteration_complete = True
+                else:
+                    # Keep the prior complete depth. A partial line may be
+                    # retained only as a legal fallback if no depth completed.
+                    break
+
+            if iteration_complete and pvs and not silent:
                 self._print_info(d, pvs)
+            if not iteration_complete:
+                break
             if self.mate_limit is not None and pvs:
                 top_score = pvs[0][0]
                 if top_score > MATE_THRESHOLD and (MATE - top_score + 1) // 2 <= self.mate_limit:
@@ -431,13 +462,15 @@ class Searcher:
             if time.monotonic() - self.start + iter_time * 2 > self.limit:
                 break
 
+        self.root_excluded = set()
         if best is None:
-            best = self.best if self.best is not None else legal_root[0]
+            best = last_partial_best if last_partial_best is not None else self.best
+            if best is None:
+                best = legal_root[0]
             best_pv = [best] if best is not None else []
         elif not best_pv:
             best_pv = [best]
         return best, best_pv
-
     def search(self, max_depth=MAX_PLY, silent=False):
         best, _ = self.search_with_pv(max_depth=max_depth, silent=silent)
         return best
