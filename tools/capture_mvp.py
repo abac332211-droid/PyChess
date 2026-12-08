@@ -62,7 +62,7 @@ def main():
         stderr=subprocess.STDOUT,
     )
     errors = []
-    evidence = {}
+    evidence = {"commit_sha": os.environ.get("GITHUB_SHA")}
     try:
         wait_for_server(base_url + "/api/health", server)
         with sync_playwright() as playwright:
@@ -82,7 +82,7 @@ def main():
 
             # Real PyChess UCI search for e2 pawn moves.
             page.locator("#sq-e2").click()
-            page.locator("#move-list .move-option").first.wait_for(timeout=120000)
+            page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
             wait_analysis(page)
             assert page.locator("#arrows .arrow-path").count() == 2
             assert page.locator("#move-list .move-option").count() == 2
@@ -98,7 +98,7 @@ def main():
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
-            await arrow.click()  # No force=True: this is the real pointer path.
+            await arrow.click()  # Use the native pointer action without bypassing hit testing.
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1

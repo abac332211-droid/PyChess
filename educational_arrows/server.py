@@ -506,7 +506,11 @@ class EngineBridge:
                             with self.state_lock:
                                 self._cancel_deadlines[expected_token] = stop_deadline
                         continue
-                    line = self._next_line(session, remaining)
+                    try:
+                        # Wake periodically so a STOP_TIMEOUT is not masked by a prior long queue wait.
+                        line = self._next_line(session, min(remaining, 0.10))
+                    except TimeoutError:
+                        continue
                     if line.startswith("info "):
                         parsed = parse_info_line(line)
                         if parsed is not None and parsed["depth"] > 0 and 1 <= parsed["multipv"] <= effective_mpv:
@@ -535,6 +539,10 @@ class EngineBridge:
             except Exception:
                 if self.session is session:
                     self._shutdown_session(session)
+                with self.state_lock:
+                    cancelled = expected_token != self.generation
+                if cancelled:
+                    return expected_token, {}, "0000"
                 raise
             finally:
                 if started:

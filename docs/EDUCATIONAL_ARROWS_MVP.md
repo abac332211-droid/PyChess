@@ -10,8 +10,11 @@ It does not add accounts, cloud services, profiles, mobile packaging, coaching c
 
 - pychess_engine/position.py is the source of truth for legal moves. The server filters Position.legal_moves() by the selected source square before any engine command is built.
 - educational_arrows/server.py hosts a Python standard-library HTTP server on 127.0.0.1:8765.
-- EngineBridge starts one engine.py UCI process, negotiates uci/isready, disables OwnBook, sets MultiPV to the number of selected-piece legal moves, and issues position fen followed by go depth N searchmoves.
-- Search requests are serialized by a lock. Each request receives a generation token. A newer request invalidates the older token and sends UCI stop; queued stale requests are discarded before search. The browser independently checks its request id, FEN, and selected square before rendering a response.
+- EngineBridge gives every UCI process its own stdout queue, reader thread and process-session ID. Output from an old process is never consumed by a replacement process.
+- Search requests are serialized by the lifecycle lock. The lock order is lifecycle/search lock, then write lock, then state lock; the state lock is not held while waiting on output or process exit. Search and client-request IDs bind cancellation to the exact request rather than a generic busy flag.
+- Cancellation sends stop only while its target ID remains active, waits for that search's bestmove, then sends isready and waits for readyok. A stop timeout terminates/kills and reaps the old process before the next request starts a new session. An intentional cancellation is stale (HTTP 409); a genuine engine error remains HTTP 502; an engine timeout is HTTP 504.
+- MultiPV is buffered by depth and a depth is complete only when exactly line numbers 1..effective_mpv are present at that depth. Only the highest complete depth is classified; partial groups are not final arrow rankings. UCI bestmove is independent for play-mode execution.
+- The browser checks requestId, FEN, mode and selected square after asynchronous requests. Cancellation carries client and request IDs, so an old cancellation cannot stop a newer search.
 - The UI uses plain HTML, CSS, and JavaScript; no frontend package manager is required.
 
 ## Evaluation, scope, and colors
@@ -37,7 +40,7 @@ A candidate arrow is drawn only when its root move belongs to the selected piece
 
 ## Run locally
 
-Python 3.10+:
+CI-tested Python versions: 3.10, 3.11 and 3.12. No support is claimed for versions not included in CI.
 
 ~~~bash
 python -m educational_arrows.server
@@ -45,7 +48,7 @@ python -m educational_arrows.server
 
 Open http://127.0.0.1:8765.
 
-The MVP runtime uses the Python standard library. The optional pinned chess==2.0.0 test dependency supports the engine's reference-evaluation checks; it is not required by the web server.
+The MVP runtime uses the Python standard library. The pinned chess==2.0.0 dependency in requirements-test.txt is required for full python engine.py verify reference-evaluation comparisons. The --partial option skips that comparison and is not equivalent to full verification.
 
 ## Validate
 
@@ -62,13 +65,14 @@ python tools/capture_mvp.py
 The educational-arrows-mvp GitHub Actions workflow runs these checks and uses Playwright to:
 1. start the local server and actual PyChess UCI process;
 2. select e2 in the initial position and assert that the two legal pawn moves receive arrows and PVs;
-3. click an SVG arrow path itself and verify the selected move, PV, depth, score, and alternative;
+3. use a normal pointer click on an SVG CSS-pixel hit target (no forced click), then verify the selected UCI move, PV, depth, score, and alternative;
 4. select d2 and assert that the arrow set now contains only d2 moves;
 5. hold a completed real-UCI response, switch to play mode, release the response, and assert that no stale arrows or move data return;
-6. exercise a normal white move and a real engine reply;
-7. save a current screenshot plus evidence JSON as the educational-arrows-mvp-evidence artifact.
+6. validate square parity, row/column/diagonal paths, shared-ray separation, Q/R/B/N promotion choices, CSS-pixel touch target dimensions, toggle/reset consistency, checkmate/stalemate messages and absence of JavaScript page errors;
+7. exercise a normal white move and a real engine reply;
+8. save teaching/play screenshots, evidence JSON, tested commit SHA and SHA256SUMS in a commit-named educational-arrows-mvp-evidence artifact.
 
-A green CI run and its artifact are required before describing the screenshot as runtime evidence.
+The workflow runs compileall, unittest, selftest, full verify and perft on Python 3.10, 3.11 and 3.12. The browser evidence job runs on Python 3.12 only after the matrix succeeds. Browser dependencies are version-pinned in requirements-browser.txt. A successful Actions run for the exact tested commit and its commit-named artifact are required before screenshots can be described as verified runtime evidence.
 
 ## Source provenance
 
@@ -77,8 +81,9 @@ The repository's committed file "شطرنج PyChess v5.4.2.txt" contains the eng
 ## Current MVP limitations
 
 - Play mode is a simple human-white vs engine-black flow.
-- Search depth is configurable from 2 to 5 in the UI (server accepts 1–8).
+- Search depth is configurable from 2 to 5 in the UI (server accepts 1–8). Play mode honours the selected value without a hidden minimum.
 - MultiPV is limited to the selected piece's legal root moves and to the engine's supported maximum of 64.
 - Score bands are a clear comparison heuristic; a deeper search can reorder moves.
 - The current explanatory layer reports only observable tactical facts and the engine PV. It is not yet a full natural-language chess tutor.
+- At the ply cap, _eval_best_evasion_leaf deliberately keeps a neutral value when the opponent has legal replies but remains in check; static evaluation of a checked side at this boundary is avoided. Mate, draw and ordinary non-check cases are handled separately.
 - No executable package or mobile app is created.

@@ -273,6 +273,24 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertEqual(self.lines().count("START:2"), 1)
         self.assertNotEqual(result[0], token)
 
+    def test_cancel_timeout_returns_stale_and_reaps_process_not_504(self):
+        self.set_mode("first_ignore_then_success")
+        token = self.bridge._begin_request()
+        output, errors = [], []
+        thread = threading.Thread(target=self.run_search_thread, args=(token, output, errors))
+        thread.start()
+        self.wait_for_log("CMD:go depth 1")
+        old_process = self.bridge.process
+        self.bridge.invalidate(token)
+        thread.join(timeout=3.0)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(errors, errors)
+        self.assertIsNotNone(old_process.poll())
+        self.assertIsNone(self.bridge.session)
+        self.assertEqual(output[0][0], token)
+        self.assertEqual(output[0][1], {})
+        self.assertEqual(output[0][2], "0000")
+
     def test_old_stdout_queue_is_isolated_after_process_restart(self):
         first = self.bridge._ensure_started()
         old_queue = first["output_queue"]

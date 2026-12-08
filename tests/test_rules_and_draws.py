@@ -14,6 +14,7 @@ class TestRulesAndDraws(unittest.TestCase):
             "4k3/8/8/8/8/8/8/4K3 w - e3 0 1", "4k3/8/8/8/8/8/8/4K3 w - e6 0 1",
             "4k3/8/8/3pP3/8/8/8/4K3 w - d6 3 10", "4k3/4K3/8/8/8/8/8/8 w - - 0 1",
             "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1", "rnbqkbnr/pppppppp/44/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "rnbqkbnr/pppppppp/٧/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
         ]
         for fen in bad_fens:
             with self.subTest(fen=fen):
@@ -61,4 +62,13 @@ class TestRulesAndDraws(unittest.TestCase):
         pos = Position()
         for value in (None, 1, True, [], {}, object()):
             self.assertIsNone(uci_to_move(pos, value))
+
+    def test_fen_board_digits_are_ascii_only(self):
+        for digit in ("٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩", "１"):
+            fen = f"4k3/8/8/8/8/8/{digit}7/4K3 w - - 0 1"
+            with self.subTest(digit=digit):
+                with self.assertRaises(ValueError):
+                    Position(fen, strict_fen=True)
+        valid = Position("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+        self.assertEqual(valid.board[0], ".")
 

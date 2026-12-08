@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/educational-arrows-mvp
+      - fix/engineering-remediation
   pull_request:
     branches:
       - main
@@ -13,39 +14,70 @@ permissions:
   contents: read
 
 jobs:
-  validate-and-capture:
+  validate:
+    name: Validate Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned reference test dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Compile all Python sources
+        run: python -m compileall -q engine.py pychess_engine educational_arrows tests
+      - name: Run unittest suite
+        run: python -m unittest discover -v
+      - name: Run engine selftest
+        run: python engine.py selftest
+      - name: Run full evaluation and Zobrist verification
+        run: python engine.py verify
+      - name: Run perft suite
+        run: python engine.py perft
+
+  browser-evidence:
+    name: Browser integration and evidence (Python 3.12)
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-test.txt
-      - name: Install pinned test dependency
-        run: python -m pip install --require-hashes -r requirements-test.txt
-      - name: Install browser test runner
+          cache-dependency-path: |
+            requirements-test.txt
+            requirements-browser.txt
+      - name: Install pinned test and browser dependencies
         run: |
-          python -m pip install playwright==1.49.1
-          python -m playwright install --with-deps chromium
+          python -m pip install --require-hashes -r requirements-test.txt
+          python -m pip install -r requirements-browser.txt
+      - name: Install pinned Playwright Chromium browser
+        run: python -m playwright install --with-deps chromium
       - name: Compile all Python sources
-        run: python -m compileall -q engine.py pychess_engine educational_arrows tests
-      - name: Run unit tests
-        run: python -m unittest discover -v
-      - name: Run engine selftest
-        run: python engine.py selftest
-      - name: Verify evaluation and Zobrist
-        run: python engine.py verify
-      - name: Verify legal move generation
-        run: python engine.py perft
-      - name: Browser end-to-end test and screenshot
+        run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
+      - name: Run real UCI, HTTP and Playwright browser integration
+        env:
+          GITHUB_SHA: ${{ github.sha }}
         run: python tools/capture_mvp.py
-      - name: Upload real-engine browser evidence
+      - name: Create evidence SHA-256 manifest
+        if: success()
+        run: |
+          sha256sum artifacts/educational-arrows-mvp.png artifacts/educational-arrows-play.png artifacts/educational-arrows-evidence.json > artifacts/SHA256SUMS
+          cat artifacts/SHA256SUMS
+      - name: Upload evidence bound to tested commit
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: educational-arrows-mvp-evidence
+          name: educational-arrows-mvp-evidence-${{ github.sha }}
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14
