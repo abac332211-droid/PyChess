@@ -27,7 +27,7 @@ python tools/capture_mvp.py
 
 The full python engine.py verify run requires the pinned chess==2.0.0 dependency in requirements-test.txt. Running python engine.py verify --partial can skip that reference comparison when the dependency is absent; PARTIAL is not equivalent to full verification and must not be reported as PASS.
 
-The browser runner is pinned in requirements-browser.txt. CI tests Python 3.11 and 3.12; only those versions are declared validated. The Chromium evidence job runs on Python 3.12 after the complete matrix passes.
+The browser runner's dependencies are pinned and hash-locked in requirements-browser.txt for the Ubuntu x86_64 / CPython 3.12 CI evidence job. The CI installs verified wheels with --require-hashes --only-binary=:all:; Chromium is installed separately by Playwright. CI tests Python 3.11 and 3.12; only those versions are declared validated. The Chromium evidence job runs on Python 3.12 after the complete matrix passes.
 
 ## What is included
 

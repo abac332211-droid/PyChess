@@ -73,7 +73,7 @@ The educational-arrows-mvp GitHub Actions workflow runs these checks and uses Pl
 7. exercise a normal white move and a real engine reply;
 8. save teaching/play/mobile screenshots, evidence JSON, tested commit SHA and SHA256SUMS in a commit-named educational-arrows-mvp-evidence artifact.
 
-The workflow runs compileall, unittest, selftest, full verify and perft on Python 3.11 and 3.12. The browser evidence job runs on Python 3.12 only after the matrix succeeds. Browser dependencies are version-pinned in requirements-browser.txt. A successful Actions run for the exact tested commit and its commit-named artifact are required before screenshots can be described as verified runtime evidence.
+The workflow runs compileall, unittest, selftest, full verify and perft on Python 3.11 and 3.12. The browser evidence job runs on Python 3.12 only after the matrix succeeds. Browser dependencies are version-pinned and hash-locked in requirements-browser.txt for the Ubuntu x86_64 / CPython 3.12 evidence runner; Chromium remains a separately installed Playwright browser payload. CI installs only verified wheels with --require-hashes --only-binary=:all:. A successful Actions run for the exact tested commit and its commit-named artifact are required before screenshots can be described as verified runtime evidence.
 
 ## Source provenance
 
