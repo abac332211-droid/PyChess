@@ -5,7 +5,7 @@ import time
 
 from .book import OpeningBook
 from .constants import MAX_PLY, START_FEN
-from .eval import load_eval_file
+from .eval import load_eval_file, reset_eval_defaults
 from .position import Position, clone_position, move_to_uci, uci_to_move
 from .search import Searcher, SearchConfig
 from .syzygy import SyzygyManager
@@ -208,6 +208,8 @@ def handle_go(engine, pos, go_info):
         engine.active_searcher = searcher
 
     def run():
+        best = None
+        best_pv = []
         try:
             best, best_pv = searcher.search_with_pv(max_depth=go_info["depth"])
             searcher.search_completed_event.set()
@@ -220,6 +222,13 @@ def handle_go(engine, pos, go_info):
             pm = f" ponder {move_to_uci(best_pv[1])}" if (engine.ponder and best and len(best_pv) > 1) else ""
             print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}")
             sys.stdout.flush()
+        except Exception as exc:
+            # UCI clients must receive a terminal response even if evaluation
+            # or search raises unexpectedly; never publish a fabricated score.
+            print(f"info string search failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            if not searcher.superseded:
+                print("bestmove 0000")
+                sys.stdout.flush()
         finally:
             searcher.search_completed_event.set()
             with engine.lock:
@@ -242,7 +251,7 @@ def handle_setoption(engine, tokens):
         return
     name = " ".join(tokens[2:value_idx]).lower().strip()
     value = " ".join(tokens[value_idx + 1:]).strip()
-    if not name or not value:
+    if not name or (not value and name != "evalfile"):
         return
 
     if name in ("hash", "syzygypath", "evalfile"):
@@ -293,7 +302,10 @@ def handle_setoption(engine, tokens):
         except ValueError:
             pass
     elif name == "evalfile":
-        if value and value != "<empty>":
+        if not value or value == "<empty>":
+            reset_eval_defaults()
+            print("info string evaluation defaults restored", file=sys.stderr)
+        else:
             load_eval_file(value)
 
 
