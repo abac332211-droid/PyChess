@@ -56,9 +56,23 @@ chaquopy {
     }
     sourceSets {
         getByName("main") {
-            // The repository root contains engine.py and both existing packages.
-            srcDir("../..")
+            // A curated staging folder prevents generated Gradle files from entering
+            // Chaquopy's Python source scan.
+            srcDir("$buildDir/generated/pychess-python")
         }
+    }
+}
+
+tasks.register("syncPyChessPythonSources", Sync) {
+    from(rootProject.projectDir.parentFile) {
+        include "pychess_engine/**"
+        include "educational_arrows/**"
+    }
+    into("$buildDir/generated/pychess-python")
+}
+tasks.configureEach { task ->
+    if (task.name.endsWith("PythonSources")) {
+        task.dependsOn("syncPyChessPythonSources")
     }
 }
 
