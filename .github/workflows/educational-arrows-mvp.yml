@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/educational-arrows-mvp
+      - fix/educational-arrows-reliability
   pull_request:
     branches:
       - main

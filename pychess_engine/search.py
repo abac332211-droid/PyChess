@@ -79,6 +79,8 @@ class Searcher:
         self.history = [[0] * 64 for _ in range(64)]
         self.root_excluded = set()
         self.prev_score = 0
+        self.last_completed_depth = 0
+        self.last_completed_pvs = []
 
     def request_stop(self, superseded=False):
         if superseded:
@@ -255,8 +257,11 @@ class Searcher:
             if s >= beta:
                 return beta
 
-        if ply == 0 and self.searchmoves is not None:
-            moves = [m for m in moves if m in self.searchmoves]
+        if ply == 0:
+            if self.searchmoves is not None:
+                moves = [m for m in moves if m in self.searchmoves]
+            if self.root_excluded:
+                moves = [m for m in moves if m not in self.root_excluded]
             if not moves:
                 return 0
 
@@ -360,8 +365,9 @@ class Searcher:
         max_depth = max(1, max_depth)
         if self.node_limit is not None and self.node_limit <= 0:
             legal = self.pos.legal_moves()
-            m0 = legal[0] if legal else None
-            return m0, ([m0] if m0 else [])
+            fallback = legal[0] if legal else None
+            return fallback, ([fallback] if fallback else [])
+
         legal_root = self.pos.legal_moves()
         if not legal_root:
             return None, []
@@ -369,6 +375,7 @@ class Searcher:
             legal_root = [m for m in legal_root if m in self.searchmoves]
             if not legal_root:
                 return None, []
+
         if self.syzygy is not None and self.multipv == 1 and self.searchmoves is None:
             tb_move, tb_score = self.syzygy.probe_root(self.pos, stop_check=lambda: self._abort)
             if tb_move is not None:
@@ -386,57 +393,104 @@ class Searcher:
             max_depth = min(max_depth, 2 * self.mate_limit)
 
         effective_mpv = min(self.multipv, len(legal_root))
-        best, best_pv, self.prev_score = None, [], 0
+        completed_best = None
+        completed_pv = []
+        completed_score = 0
+
         for d in range(1, max_depth + 1):
             iter_start = time.monotonic()
             pvs = []
+            depth_complete = False
+
             if effective_mpv == 1:
+                self.root_excluded = set()
                 self.best = None
-                score = self._aspiration(d) if (self.config.use_aspiration and d >= 4) else self.negamax(d, -INF, INF, 0)
-                if self.stop:
-                    if best is None and self.best is not None:
-                        best, best_pv = self.best, [self.best]
-                    break
-                self.prev_score = score
-                if self.best:
-                    best = self.best
-                pv = self.extract_pv(first_move=best) if self.config.use_tt else ([best] if best else [])
-                best_pv = pv
-                pvs.append((score, pv))
+                score = (
+                    self._aspiration(d)
+                    if self.config.use_aspiration and d >= 4
+                    else self.negamax(d, -INF, INF, 0)
+                )
+                if not self.stop and self.best is not None:
+                    candidate = self.best
+                    pv = (
+                        self.extract_pv(first_move=candidate)
+                        if self.config.use_tt else [candidate]
+                    )
+                    pvs = [(score, pv or [candidate])]
+                    depth_complete = True
             else:
                 self.root_excluded = set()
-                for pv_idx in range(effective_mpv):
-                    if self.stop:
-                        break
-                    self.best = None
-                    score = self._aspiration(d) if (self.config.use_aspiration and d >= 4 and pv_idx == 0) else self.negamax(d, -INF, INF, 0)
-                    if self.stop or self.best is None:
-                        break
-                    pv = self.extract_pv(first_move=self.best) if self.config.use_tt else [self.best]
-                    pvs.append((score, pv))
-                    if pv_idx == 0:
-                        self.prev_score = score
-                    self.root_excluded.add(self.best)
-                self.root_excluded = set()
-                if pvs and pvs[0][1]:
-                    best, best_pv = pvs[0][1][0], pvs[0][1]
+                first_moves = set()
+                first_line_score = None
+                try:
+                    for pv_idx in range(effective_mpv):
+                        if self.stop:
+                            break
+                        self.best = None
+                        score = (
+                            self._aspiration(d)
+                            if self.config.use_aspiration and d >= 4 and pv_idx == 0
+                            else self.negamax(d, -INF, INF, 0)
+                        )
+                        if self.stop or self.best is None:
+                            break
+                        first_move = self.best
+                        if first_move not in legal_root or first_move in first_moves:
+                            break
+                        pv = (
+                            self.extract_pv(first_move=first_move)
+                            if self.config.use_tt else [first_move]
+                        )
+                        if not pv or pv[0] != first_move:
+                            break
+                        pvs.append((score, pv))
+                        first_moves.add(first_move)
+                        if pv_idx == 0:
+                            first_line_score = score
+                        self.root_excluded.add(first_move)
+                finally:
+                    self.root_excluded = set()
 
-            if pvs and not silent:
+                depth_complete = (
+                    not self.stop
+                    and len(pvs) == effective_mpv
+                    and len(first_moves) == effective_mpv
+                )
+                if depth_complete:
+                    pvs.sort(key=lambda item: item[0], reverse=True)
+
+            if not depth_complete:
+                # Never publish or retain a partially searched iteration.
+                self.best = completed_best
+                break
+
+            # Promote only a complete, validated depth to the public best line.
+            if not pvs or not pvs[0][1]:
+                self.best = completed_best
+                break
+            completed_score, completed_pv = pvs[0]
+            completed_best = completed_pv[0]
+            self.best = completed_best
+            self.prev_score = completed_score
+            self.last_completed_depth = d
+            self.last_completed_pvs = list(pvs)
+            if not silent:
                 self._print_info(d, pvs)
-            if self.mate_limit is not None and pvs:
-                top_score = pvs[0][0]
-                if top_score > MATE_THRESHOLD and (MATE - top_score + 1) // 2 <= self.mate_limit:
+
+            if self.mate_limit is not None and completed_score > MATE_THRESHOLD:
+                if (MATE - completed_score + 1) // 2 <= self.mate_limit:
                     break
+
             iter_time = time.monotonic() - iter_start
             if time.monotonic() - self.start + iter_time * 2 > self.limit:
                 break
 
-        if best is None:
-            best = self.best if self.best is not None else legal_root[0]
-            best_pv = [best] if best is not None else []
-        elif not best_pv:
-            best_pv = [best]
-        return best, best_pv
+        # If no iteration completed, return a legal fallback without claiming it
+        # came from a completed search depth.
+        if completed_best is None:
+            completed_best = legal_root[0]
+            completed_pv = [completed_best]
+        return completed_best, completed_pv
 
     def search(self, max_depth=MAX_PLY, silent=False):
         best, _ = self.search_with_pv(max_depth=max_depth, silent=silent)

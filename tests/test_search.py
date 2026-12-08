@@ -9,6 +9,81 @@ from pychess_engine.tt import TT_EXACT, TranspositionTable
 
 
 class TestSearch(unittest.TestCase):
+
+    def test_root_excluded_moves_are_removed_before_lmr_indexing(self):
+        pos = Position()
+        legal = pos.legal_moves()
+        excluded = set(legal[:4])
+        s = Searcher(
+            pos, TranspositionTable(1), movetime=5.0, multipv=2,
+            config=SearchConfig(use_tt=False, use_quiesce=False, use_null_move=False,
+                                use_lmr=True, use_pvs=True, use_aspiration=False),
+        )
+        s.root_excluded = set(excluded)
+        seen = []
+        original_score = s._score_move
+
+        def record_score(move, ply, tt_move):
+            if ply == 0:
+                seen.append(move)
+            return original_score(move, ply, tt_move)
+
+        s._score_move = record_score
+        s.negamax(3, -10**9, 10**9, 0)
+        self.assertTrue(seen)
+        self.assertFalse(any(move in excluded for move in seen))
+        self.assertEqual(len(seen), len(set(seen)))
+
+    def test_multipv_publishes_only_complete_unique_depth_lines(self):
+        pos = Position()
+        s = Searcher(pos, TranspositionTable(1), multipv=3, movetime=5.0)
+        best, pv = s.search_with_pv(max_depth=2, silent=True)
+        self.assertEqual(pv[0], best)
+        self.assertEqual(len(pv), len(set(pv)))
+        self.assertEqual(len(s.last_completed_pvs), 3)
+        roots = [line[1][0] for line in s.last_completed_pvs]
+        self.assertEqual(len(roots), len(set(roots)))
+        self.assertEqual(s.last_completed_depth, 2)
+
+    def test_interrupted_multipv_depth_does_not_replace_last_complete_result(self):
+        pos = Position()
+        s = Searcher(pos, TranspositionTable(1), multipv=3, movetime=5.0)
+        legal = pos.legal_moves()
+        s.last_completed_depth = 1
+        s.last_completed_pvs = [(30, [legal[0]]), (20, [legal[1]]), (10, [legal[2]])]
+        s.best = legal[0]
+        calls = {"count": 0}
+
+        def interrupted_negamax(depth, alpha, beta, ply, can_null=True):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                s.best = legal[3]
+                return 99
+            s.stop = True
+            s.best = legal[4]
+            return 98
+
+        s.negamax = interrupted_negamax
+        output = __import__("io").StringIO()
+        from contextlib import redirect_stdout
+        with redirect_stdout(output):
+            best, pv = s.search_with_pv(max_depth=2, silent=False)
+        self.assertEqual(best, legal[0])
+        self.assertEqual(pv, [legal[0]])
+        self.assertNotIn("info depth 2", output.getvalue())
+        self.assertEqual(s.last_completed_depth, 1)
+        self.assertEqual(s.last_completed_pvs[0][1][0], legal[0])
+
+    def test_no_completed_multipv_depth_uses_legal_fallback(self):
+        pos = Position()
+        legal = pos.legal_moves()
+        s = Searcher(pos, TranspositionTable(1), multipv=3, movetime=5.0)
+        s.stop = True
+        best, pv = s.search_with_pv(max_depth=2, silent=True)
+        self.assertIn(best, legal)
+        self.assertEqual(pv, [best])
+        self.assertEqual(s.last_completed_depth, 0)
+
     def tearDown(self):
         reset_eval_defaults()
 
