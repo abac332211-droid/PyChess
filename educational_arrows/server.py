@@ -480,7 +480,7 @@ class EngineBridge:
                     return True
                 self.active_state = "stopping"
                 session["stop_requested_at"] = time.monotonic()
-                session["process"].stdin.write("stop\\n")
+                session["process"].stdin.write("stop\n")
                 session["process"].stdin.flush()
                 return True
 

@@ -247,7 +247,7 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertFalse(bridge._send_stop_if_current("1:1", 11))
         self.assertEqual(proc.stdin.commands, [])
         self.assertTrue(bridge._send_stop_if_current("1:2", 22))
-        self.assertEqual(proc.stdin.commands, ["stop\\n"])
+        self.assertEqual(proc.stdin.commands, ["stop\n"])
 
 
     def test_real_uci_engine_analyzes_all_four_promotion_choices(self):
@@ -445,7 +445,13 @@ for raw in sys.stdin:
             bridge = EngineBridge(engine_path)
             bridge.SEARCH_TIMEOUT = 10.0
             results = []
-            worker = threading.Thread(target=lambda: results.append(bridge.best_move(START, depth=1)))
+            worker_errors = []
+            def run_search():
+                try:
+                    results.append(bridge.best_move(START, depth=1))
+                except Exception as exc:
+                    worker_errors.append(exc)
+            worker = threading.Thread(target=run_search)
             worker.start()
             deadline = time.monotonic() + 4.0
             while not marker.exists() and time.monotonic() < deadline:
@@ -458,6 +464,7 @@ for raw in sys.stdin:
             worker.join(timeout=4.0)
             try:
                 self.assertFalse(worker.is_alive(), "search did not finish after stop/bestmove")
+                self.assertEqual(worker_errors, [], f"cancelled search raised: {worker_errors!r}")
                 self.assertEqual(results, [None], "cancelled search should not publish a best move")
                 self.assertIsNotNone(bridge.session)
                 self.assertTrue(bridge.session["ready"], "isready/readyok should run after bestmove")
