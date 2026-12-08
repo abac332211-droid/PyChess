@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PyChess — الأسهم التعليمية</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-mark" aria-hidden="true">♞</div>
+    <div class="brand-copy">
+      <h1>PyChess <span>الأسهم التعليمية</span></h1>
+      <p>حلّل نقلات القطعة المحددة من المحرك نفسه</p>
+    </div>
+    <div class="engine-state"><span class="online-dot"></span> محرك PyChess عبر UCI</div>
+  </header>
+
+  <main class="layout">
+    <section class="board-section">
+      <div class="board-heading">
+        <div>
+          <h2 id="board-title">الوضع التعليمي</h2>
+          <p id="status" role="status">اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها</p>
+        </div>
+        <div class="board-actions">
+          <button id="toggle-arrows" class="button secondary" type="button" disabled>إخفاء الأسهم</button>
+          <button id="reset-board" class="button secondary" type="button">إعادة الوضع</button>
+        </div>
+      </div>
+
+      <div class="board-wrap">
+        <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
+        <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
+          <defs>
+            <marker id="head-green" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
+            <marker id="head-blue" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
+            <marker id="head-yellow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
+            <marker id="head-red" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
+          </defs>
+          <g id="arrows"></g>
+        </svg>
+      </div>
+      <div class="board-footer">
+        <span>الأبيض في الأسفل</span>
+        <span id="position-label">الدور: الأبيض</span>
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="mode-switch" role="group" aria-label="وضع التشغيل">
+        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">تعلم وتحليل</button>
+        <button id="mode-play" class="mode" type="button" aria-pressed="false">لعب عادي</button>
+      </div>
+
+      <div class="settings-row">
+        <label for="depth">عمق التحليل</label>
+        <select id="depth">
+          <option value="2">2 — سريع</option>
+          <option value="3" selected>3 — متوازن</option>
+          <option value="4">4 — أعمق</option>
+          <option value="5">5 — أبطأ</option>
+        </select>
+      </div>
+
+      <section class="panel-block">
+        <div class="panel-title">
+          <h2>دليل الألوان</h2>
+          <span id="analysis-depth" class="depth-pill">لم يبدأ التحليل</span>
+        </div>
+        <div class="legend">
+          <div><i class="swatch green"></i><span>الأفضل في هذا البحث</span></div>
+          <div><i class="swatch blue"></i><span>قريب من الأفضل</span></div>
+          <div><i class="swatch yellow"></i><span>أضعف بفارق ملحوظ</span></div>
+          <div><i class="swatch red"></i><span>أضعف بفارق كبير</span></div>
+        </div>
+        <p class="hint">الألوان تقارن نتائج النقلات في البحث نفسه، ولا تعني أن كل بديل غير أول هو نقلة سيئة.</p>
+      </section>
+
+      <section class="panel-block">
+        <div class="panel-title">
+          <h2>نقلات القطعة</h2>
+          <span id="move-count" class="count-pill">0</span>
+        </div>
+        <div id="move-list" class="move-list empty">اختر قطعة من الرقعة لبدء التحليل</div>
+        <p id="analysis-warning" class="warning" hidden></p>
+      </section>
+
+      <section id="move-detail" class="panel-block detail-block">
+        <div class="panel-title"><h2>تفاصيل النقلة</h2></div>
+        <p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>
+      </section>
+
+      <section id="play-help" class="panel-block play-help" hidden>
+        <h2>طريقة اللعب</h2>
+        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
+      </section>
+      <div id="busy" class="busy" hidden><span class="spinner"></span> يجري التحليل...</div>
+      <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>
+    </aside>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

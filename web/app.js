@@ -1,0 +1,408 @@
+"use strict";
+
+const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const PIECES = {
+  K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
+  k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟"
+};
+const state = {
+  fen: START_FEN, mode: "teach", selected: null, moves: [], legalMoves: [],
+  selectedMove: null, arrowsVisible: true, requestId: 0, busy: false,
+  lastMove: null, analysisController: null
+};
+
+const $ = (id) => document.getElementById(id);
+const boardEl = $("board");
+const arrowsEl = $("arrows");
+const arrowLayer = $("arrow-layer");
+
+function fenPieces(fen) {
+  const rows = fen.split(" ")[0].split("/");
+  const pieces = Array(64).fill(".");
+  rows.forEach((row, r) => {
+    let file = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) file += Number(ch);
+      else { pieces[r * 8 + file] = ch; file += 1; }
+    }
+  });
+  return pieces;
+}
+function sideToMove() { return (state.fen.split(" ")[1] || "w") === "w" ? "الأبيض" : "الأسود"; }
+function squareIndex(square) { return (8 - Number(square[1])) * 8 + square.charCodeAt(0) - 97; }
+function squareName(index) { return String.fromCharCode(97 + index % 8) + String(8 - Math.floor(index / 8)); }
+function currentTurnIsWhite() { return state.fen.split(" ")[1] === "w"; }
+function isOwnPiece(piece) { return piece !== "." && (piece === piece.toUpperCase()) === currentTurnIsWhite(); }
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
+
+function renderBoard() {
+  const pieces = fenPieces(state.fen);
+  const legalTargets = new Set(state.mode === "play" ? state.legalMoves.map(m => m.to) : []);
+  boardEl.innerHTML = "";
+  pieces.forEach((piece, index) => {
+    const row = Math.floor(index / 8);
+    const file = index % 8;
+    const square = squareName(index);
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "square " + ((row + file) % 2 === 0 ? "dark" : "light");
+    cell.dataset.square = square;
+    cell.id = "sq-" + square;
+    cell.setAttribute("role", "gridcell");
+    cell.setAttribute("aria-label", square + (piece === "." ? " empty" : " " + piece));
+    if (state.selected === square) cell.classList.add("selected");
+    if (state.lastMove && state.lastMove.from === square) cell.classList.add("last-from");
+    if (state.lastMove && state.lastMove.to === square) cell.classList.add("last-to");
+    if (piece !== ".") {
+      const span = document.createElement("span");
+      span.className = "piece " + (piece === piece.toUpperCase() ? "white" : "black");
+      span.textContent = PIECES[piece] || piece;
+      cell.appendChild(span);
+    }
+    if (legalTargets.has(square)) {
+      const dot = document.createElement("span");
+      dot.className = "legal-dot";
+      cell.appendChild(dot);
+    }
+    if (row === 7) {
+      const coord = document.createElement("span");
+      coord.className = "coord file";
+      coord.textContent = String.fromCharCode(97 + file);
+      cell.appendChild(coord);
+    }
+    if (file === 0) {
+      const coord = document.createElement("span");
+      coord.className = "coord rank";
+      coord.textContent = String(8 - row);
+      cell.appendChild(coord);
+    }
+    cell.addEventListener("click", () => onSquareClick(square));
+    boardEl.appendChild(cell);
+  });
+  $("position-label").textContent = "الدور: " + sideToMove();
+  drawArrows();
+}
+
+function coord(square) {
+  const file = square.charCodeAt(0) - 97;
+  const row = 8 - Number(square[1]);
+  return { x: file * 100 + 50, y: row * 100 + 50 };
+}
+function drawArrows() {
+  arrowsEl.innerHTML = "";
+  arrowLayer.style.display = state.arrowsVisible && state.mode === "teach" ? "block" : "none";
+  if (!state.arrowsVisible || state.mode !== "teach" || !state.moves.length || !state.selected) return;
+  const ns = "http://www.w3.org/2000/svg";
+  state.moves.forEach((move) => {
+    const a = coord(move.from);
+    const b = coord(move.to);
+    const line = document.createElementNS(ns, "path");
+    line.setAttribute("d", "M " + a.x + " " + a.y + " L " + b.x + " " + b.y);
+    line.setAttribute("class", "arrow-path " + move.color + (state.selectedMove === move.uci ? " active" : ""));
+    line.setAttribute("marker-end", "url(#head-" + move.color + ")");
+    line.dataset.uci = move.uci;
+    line.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showMove(move.uci);
+    });
+    arrowsEl.appendChild(line);
+
+    const label = document.createElementNS(ns, "text");
+    label.setAttribute("x", b.x);
+    label.setAttribute("y", b.y - 15);
+    label.setAttribute("class", "arrow-label");
+    label.textContent = move.scoreText;
+    arrowsEl.appendChild(label);
+  });
+}
+
+function setBusy(value) {
+  state.busy = value;
+  $("busy").hidden = !value;
+  $("toggle-arrows").disabled = value && !state.moves.length;
+}
+function clearAnalysis(message) {
+  state.moves = [];
+  state.selectedMove = null;
+  state.legalMoves = [];
+  $("move-count").textContent = "0";
+  $("move-list").className = "move-list empty";
+  $("move-list").textContent = message || "اختر قطعة من الرقعة لبدء التحليل";
+  $("analysis-depth").textContent = "لم يبدأ التحليل";
+  $("analysis-warning").hidden = true;
+  $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>';
+  $("toggle-arrows").disabled = true;
+  drawArrows();
+}
+
+async function postJson(url, payload, signal) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.error || "تعذر إكمال الطلب");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+async function analyzeSelected() {
+  if (!state.selected || state.mode !== "teach") return;
+  const request = ++state.requestId;
+  const fenAtStart = state.fen;
+  const squareAtStart = state.selected;
+  state.moves = [];
+  state.selectedMove = null;
+  $("move-list").className = "move-list empty";
+  $("move-list").textContent = "يحلل المحرك النقلات القانونية...";
+  $("move-count").textContent = "…";
+  $("analysis-warning").hidden = true;
+  $("analysis-depth").textContent = "قيد التحليل";
+  setBusy(true);
+  drawArrows();
+  const controller = new AbortController();
+  state.analysisController = controller;
+  try {
+    const result = await postJson("/api/analyze", {
+      fen: fenAtStart, from: squareAtStart, depth: Number($("depth").value)
+    }, controller.signal);
+    if (request !== state.requestId || fenAtStart !== state.fen || squareAtStart !== state.selected) return;
+    if (result.stale) return;
+    state.moves = result.moves || [];
+    $("move-count").textContent = String(state.moves.length);
+    $("analysis-depth").textContent = "عمق " + result.depth;
+    $("toggle-arrows").disabled = state.moves.length === 0;
+    if (result.warning) {
+      $("analysis-warning").textContent = result.warning;
+      $("analysis-warning").hidden = false;
+    }
+    if (state.moves.length) {
+      state.moves.sort((a, b) => scoreNumber(b.score) - scoreNumber(a.score));
+      renderMoveList();
+      showMove(state.moves[0].uci);
+      $("status").textContent = result.complete
+        ? "عُثر على " + result.legalMoveCount + " نقلة قانونية لهذه القطعة"
+        : "ظهرت النقلات التي قيّمها المحرك فقط؛ بعض النقلات لم تحصل على تقييم.";
+    } else {
+      $("move-list").className = "move-list empty";
+      $("move-list").textContent = "لا توجد نقلات قانونية لهذه القطعة في هذا الوضع";
+      $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">لا توجد نقلة لعرضها</p>';
+      drawArrows();
+    }
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (request !== state.requestId) return;
+    $("move-list").className = "move-list empty";
+    $("move-list").textContent = error.message;
+    $("analysis-depth").textContent = "تعذر التحليل";
+    $("status").textContent = error.message;
+  } finally {
+    if (request === state.requestId) setBusy(false);
+  }
+}
+
+function scoreNumber(score) {
+  if (!score) return 0;
+  if (score.kind === "mate") return score.value > 0 ? 100000 - Math.abs(score.value) * 100 : -100000 + Math.abs(score.value) * 100;
+  return Number(score.value || 0);
+}
+function colorDot(color) { return '<i class="swatch ' + escapeHtml(color) + '"></i>'; }
+
+function renderMoveList() {
+  const list = $("move-list");
+  list.className = "move-list";
+  list.innerHTML = "";
+  state.moves.forEach((move, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "move-option" + (state.selectedMove === move.uci ? " active" : "");
+    button.dataset.uci = move.uci;
+    const difference = index === 0 ? "الأفضل" : "−" + (move.gapCp / 100).toFixed(2);
+    button.innerHTML = colorDot(move.color) + "<strong>" + escapeHtml(move.uci) +
+      "</strong><span class=\"move-score\">" + escapeHtml(move.scoreText) +
+      "</span><small>" + difference + "</small>";
+    button.addEventListener("click", () => showMove(move.uci));
+    list.appendChild(button);
+  });
+}
+
+function showMove(uci) {
+  const move = state.moves.find(item => item.uci === uci);
+  if (!move) return;
+  state.selectedMove = uci;
+  renderMoveList();
+  drawArrows();
+  const alternative = state.moves.find(item => item.uci !== uci);
+  const diffText = move.gapCp === 0 ? "هذه أعلى نتيجة في البحث الحالي." :
+    "نتيجتها أقل من أفضل نتيجة بفارق " + (move.gapCp / 100).toFixed(2) + " بيدق تقريبًا وفق مقياس التقييم المئوي للمحرك.";
+  const pv = (move.pv || []).join("  →  ");
+  let altHtml;
+  if (alternative) {
+    altHtml = '<div class="alternative"><strong>أفضل بديل للمقارنة</strong><span dir="ltr">' +
+      escapeHtml(alternative.uci) + " · " + escapeHtml(alternative.scoreText) +
+      '</span><p class="detail-copy">' + escapeHtml(alternative.reason) + "</p></div>";
+  } else {
+    altHtml = '<div class="alternative"><strong>المقارنة</strong><span>لا يوجد بديل قانوني آخر لهذه القطعة.</span></div>';
+  }
+  $("move-detail").innerHTML =
+    '<div class="panel-title"><h2>' + escapeHtml(move.uci) +
+    '</h2><span class="depth-pill">عمق ' + move.depth + '</span></div>' +
+    '<div class="detail-score">' + escapeHtml(move.scoreText) + '</div>' +
+    '<p class="detail-copy">' + escapeHtml(diffText) + '</p>' +
+    '<div class="detail-line">' + escapeHtml(pv || "لم يُرجع المحرك خطًا رئيسيًا") + '</div>' +
+    '<p class="detail-copy"><strong>وقائع النقلة:</strong> ' + escapeHtml(move.reason) + '</p>' + altHtml;
+}
+
+async function selectEducationalPiece(square) {
+  const piece = fenPieces(state.fen)[squareIndex(square)];
+  if (!isOwnPiece(piece)) {
+    state.requestId += 1;
+    if (state.analysisController) state.analysisController.abort();
+    state.selected = null;
+    clearAnalysis("اختر قطعة من صاحب الدور لبدء التحليل");
+    $("status").textContent = "اختر قطعة من صاحب الدور الحالي";
+    renderBoard();
+    return;
+  }
+  state.requestId += 1;
+  if (state.analysisController) state.analysisController.abort();
+  state.selected = square;
+  clearAnalysis("يستعد المحرك لتحليل هذه القطعة...");
+  $("status").textContent = "تم تحديد " + square + "؛ يجري استخراج النقلات القانونية وتحليلها";
+  renderBoard();
+  await analyzeSelected();
+}
+
+async function selectPlayPiece(square) {
+  const piece = fenPieces(state.fen)[squareIndex(square)];
+  if (state.selected) {
+    const matching = state.legalMoves.find(move => move.to === square);
+    if (matching) { await playMove(matching.uci); return; }
+  }
+  if (!isOwnPiece(piece)) {
+    state.selected = null;
+    state.legalMoves = [];
+    renderBoard();
+    return;
+  }
+  state.requestId += 1;
+  state.selected = square;
+  clearAnalysis("اختر مربعًا مضاءً لإتمام النقلة");
+  try {
+    const data = await postJson("/api/legal", { fen: state.fen, from: square });
+    if (square !== state.selected) return;
+    state.legalMoves = data.moves || [];
+    $("move-count").textContent = String(state.legalMoves.length);
+    $("move-list").className = "move-list empty";
+    $("move-list").textContent = state.legalMoves.length ? "اختر أحد المربعات المعلّمة على الرقعة" : "لا توجد نقلات قانونية";
+    $("analysis-depth").textContent = "قانونية فقط";
+    renderBoard();
+  } catch (error) {
+    $("status").textContent = error.message;
+  }
+}
+
+async function onSquareClick(square) {
+  if (state.mode === "teach") await selectEducationalPiece(square);
+  else await selectPlayPiece(square);
+}
+
+async function playMove(uci) {
+  const request = ++state.requestId;
+  const oldFen = state.fen;
+  state.selected = null;
+  state.legalMoves = [];
+  state.moves = [];
+  state.selectedMove = null;
+  setBusy(true);
+  clearAnalysis("تم إرسال النقلة إلى المحرك...");
+  $("status").textContent = "ينفّذ المحرك النقلة ويرد بالأسود...";
+  renderBoard();
+  try {
+    const result = await postJson("/api/play", {
+      fen: oldFen, move: uci, depth: Math.max(3, Number($("depth").value))
+    });
+    if (request !== state.requestId || oldFen !== state.fen) return;
+    state.fen = result.fen;
+    state.lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
+    if (result.engineMove) {
+      $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove;
+      state.lastMove = { from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4) };
+    } else {
+      $("status").textContent = result.message || "لا توجد نقلة رد قانونية";
+    }
+    renderBoard();
+  } catch (error) {
+    if (request === state.requestId) $("status").textContent = error.message;
+  } finally {
+    if (request === state.requestId) setBusy(false);
+  }
+}
+
+function setMode(mode) {
+  state.requestId += 1;
+  if (state.analysisController) state.analysisController.abort();
+  postJson("/api/cancel", {}).catch(() => {});
+  setBusy(false);
+  state.mode = mode;
+  state.selected = null;
+  state.moves = [];
+  state.legalMoves = [];
+  state.selectedMove = null;
+  state.arrowsVisible = true;
+  clearAnalysis(mode === "teach" ? "اختر قطعة من الرقعة لبدء التحليل" : "اختر قطعة بيضاء ثم مربعًا قانونيًا");
+  $("mode-teach").classList.toggle("active", mode === "teach");
+  $("mode-play").classList.toggle("active", mode === "play");
+  $("mode-teach").setAttribute("aria-pressed", String(mode === "teach"));
+  $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
+  $("board-title").textContent = mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
+  $("play-help").hidden = mode !== "play";
+  $("toggle-arrows").hidden = mode === "play";
+  $("status").textContent = mode === "teach" ? "اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها" : "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
+  renderBoard();
+}
+
+$("mode-teach").addEventListener("click", () => setMode("teach"));
+$("mode-play").addEventListener("click", () => setMode("play"));
+$("toggle-arrows").addEventListener("click", () => {
+  state.arrowsVisible = !state.arrowsVisible;
+  $("toggle-arrows").textContent = state.arrowsVisible ? "إخفاء الأسهم" : "إظهار الأسهم";
+  drawArrows();
+});
+$("reset-board").addEventListener("click", () => {
+  state.requestId += 1;
+  if (state.analysisController) state.analysisController.abort();
+  postJson("/api/cancel", {}).catch(() => {});
+  setBusy(false);
+  state.fen = START_FEN;
+  state.lastMove = null;
+  state.selected = null;
+  state.moves = [];
+  state.legalMoves = [];
+  state.selectedMove = null;
+  clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  $("status").textContent = state.mode === "teach" ? "اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها" : "مباراة جديدة؛ أنت تلعب بالأبيض";
+  renderBoard();
+});
+$("depth").addEventListener("change", () => {
+  if (state.mode === "teach" && state.selected) {
+    if (state.analysisController) state.analysisController.abort();
+    analyzeSelected();
+  }
+});
+
+renderBoard();
+fetch("/api/health").then(r => r.json()).then(data => {
+  if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
+}).catch(() => {
+  $("status").textContent = "تعذر الوصول إلى خادم PyChess المحلي";
+});

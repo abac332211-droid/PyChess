@@ -1,0 +1,1 @@
+chess==2.0.0 --hash=sha256:9380ec671a1a3234cbbded1605381f5e7ff3a975fdf276b28bff1faa73c65033

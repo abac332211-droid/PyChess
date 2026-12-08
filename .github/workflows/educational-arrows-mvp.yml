@@ -1,0 +1,50 @@
+name: educational-arrows-mvp
+
+on:
+  push:
+    branches:
+      - feature/educational-arrows-mvp
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install pinned test dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Install browser test runner
+        run: |
+          python -m pip install playwright==1.49.1
+          python -m playwright install --with-deps chromium
+      - name: Compile all Python sources
+        run: python -m compileall -q engine.py pychess_engine educational_arrows tests
+      - name: Run unit tests
+        run: python -m unittest discover -v
+      - name: Run engine selftest
+        run: python engine.py selftest
+      - name: Verify evaluation and Zobrist
+        run: python engine.py verify
+      - name: Verify legal move generation
+        run: python engine.py perft
+      - name: Browser end-to-end test and screenshot
+        run: python tools/capture_mvp.py
+      - name: Upload real-engine browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: educational-arrows-mvp-evidence
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
