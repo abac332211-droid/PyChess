@@ -11,6 +11,7 @@
   --red: #c44747;
   font-family: Tahoma, "Noto Sans Arabic", Arial, sans-serif;
 }
+[hidden] { display: none !important; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--canvas); color: var(--ink); }
 button, select { font: inherit; }

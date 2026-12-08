@@ -53,6 +53,7 @@ def main():
                 "() => document.querySelectorAll('#arrows .arrow-path').length === 2",
                 timeout=120000,
             )
+            page.locator("#busy").wait_for(state="hidden", timeout=15000)
             options = page.locator("#move-list .move-option")
             assert options.count() == 2, f"Expected two legal e2 pawn moves, got {options.count()}"
             options.first.click()
