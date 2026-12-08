@@ -231,7 +231,7 @@ class EngineBridge:
         """Reader owns the immutable queue passed for this exact process."""
         try:
             for line in proc.stdout:
-                output_queue.put(line.rstrip("\\r\\n"))
+                output_queue.put(line.rstrip("\r\n"))
         finally:
             output_queue.put(None)
 
@@ -256,7 +256,7 @@ class EngineBridge:
                     or proc.stdin is None
                 ):
                     raise RuntimeError("UCI engine session is no longer current")
-                proc.stdin.write(command + "\\n")
+                proc.stdin.write(command + "\n")
                 proc.stdin.flush()
 
     def _wait_for(self, session, expected: str, timeout: float):
@@ -453,8 +453,8 @@ class EngineBridge:
                     self.active_state = "running"
                     proc = session["process"]
                     proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\\n")
-                    proc.stdin.write("position fen " + fen + "\\n")
-                    proc.stdin.write(go + "\\n")
+                    proc.stdin.write("position fen " + fen + "\n")
+                    proc.stdin.write(go + "\n")
                     proc.stdin.flush()
 
             by_depth = {}
@@ -491,11 +491,15 @@ class EngineBridge:
 
                 self._finish_active(search_id, expected_token)
                 # bestmove, not readyok, is the proof that the previous search ended.
-                self._write(session, "isready")
-                self._wait_for(session, "readyok", self.READY_TIMEOUT)
-                with self.state_lock:
-                    if self.session is session and not session["dead"] and session["process"].poll() is None:
-                        session["ready"] = True
+                try:
+                    self._write(session, "isready")
+                    self._wait_for(session, "readyok", self.READY_TIMEOUT)
+                    with self.state_lock:
+                        if self.session is session and not session["dead"] and session["process"].poll() is None:
+                            session["ready"] = True
+                except Exception:
+                    self._terminate_session(session, force=True)
+                    raise
                 if timed_out:
                     raise TimeoutError("UCI search exceeded its time limit")
                 return expected_token, by_depth, bestmove
@@ -519,7 +523,7 @@ class EngineBridge:
             roots = [line["pv"][0] for line in ordered if line.get("pv")]
             if len(roots) != effective_mpv or len(set(roots)) != effective_mpv:
                 continue
-            if any(root not in allowed for root in roots):
+            if allowed is not None and any(root not in allowed for root in roots):
                 continue
             return depth, ordered
         return None, []
@@ -597,7 +601,7 @@ class EngineBridge:
         search_token, by_depth, bestmove = self._run_search(fen, depth, None, 1, token)
         if search_token != token or not self.token_is_current(token):
             return None
-        selected_depth, infos = self._complete_depth(by_depth, 1, set())
+        selected_depth, infos = self._complete_depth(by_depth, 1, None)
         if selected_depth is None or not infos or not infos[0].get("pv"):
             return None
         candidate = infos[0]["pv"][0]
