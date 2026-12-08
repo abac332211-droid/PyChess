@@ -133,6 +133,10 @@ jobs:
 
       - name: Test the app on an offline Android emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          # GitHub hosted runners may not expose KVM. The emulator otherwise
+          # exits when the action disables hardware acceleration.
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 36
           target: google_apis
