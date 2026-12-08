@@ -1,0 +1,5 @@
+# Optional test/runtime dependency for Syzygy tablebase support.
+# The engine core otherwise uses the Python standard library.
+# Pinned to a wheel hash so CI installs an identical artifact.
+# License: GPL-3.0-or-later; review compatibility before bundling/distribution.
+chess==2.0.0 --hash=sha256:9380ec671a1a3234cbbded1605381f5e7ff3a975fdf276b28bff1faa73c65033

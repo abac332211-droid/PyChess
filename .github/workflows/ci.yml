@@ -1,0 +1,91 @@
+name: PyChess CI
+
+on:
+  push:
+    branches:
+      - review/pychess-v5.4.2
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-completeness:
+    name: Source completeness gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out exact commit
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Require the exact v5.4.1 baseline files
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+
+          required = [
+              "pychess_engine/__init__.py",
+              "pychess_engine/constants.py",
+              "pychess_engine/eval.py",
+              "pychess_engine/book.py",
+              "pychess_engine/perft.py",
+              "tests/test_zobrist_and_moves.py",
+              "tests/test_perft.py",
+              "tests/test_eval.py",
+          ]
+          missing = [name for name in required if not Path(name).is_file()]
+          if missing:
+              print("BLOCKED: exact v5.4.1 baseline is not restored.")
+              for name in missing:
+                  print(f"  MISSING: {name}")
+              print("Restore the original files; do not replace them with placeholders.")
+              sys.exit(1)
+          print(f"PASS: all {len(required)} required baseline files are present.")
+          PY
+
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    needs: source-completeness
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Check out exact commit
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install pinned test dependency
+        run: >-
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-test.txt
+      - name: Compile source and tests
+        run: python -m compileall -q engine.py pychess_engine tests
+      - name: Run unittest suite
+        run: python -m unittest discover -v
+      - name: Run engine selftest
+        run: python engine.py selftest
+      - name: Verify evaluation and Zobrist
+        run: python engine.py verify
+      - name: Run perft suite
+        run: python engine.py perft
+      - name: UCI handshake smoke test
+        shell: bash
+        run: |
+          set -o pipefail
+          printf 'uci\nisready\nucinewgame\nquit\n' | python engine.py | tee uci-smoke.log
+          grep -qx 'uciok' uci-smoke.log
+          grep -qx 'readyok' uci-smoke.log
