@@ -1,6 +1,7 @@
 from .constants import (
     FILES, KNIGHT_DELTAS, KING_DELTAS, BISHOP_DIRS, ROOK_DIRS,
     START_FEN, PIECE_IDX, Z_PIECE, Z_TURN, Z_CASTLE, Z_EP, compute_zobrist,
+    has_legal_ep_capture,
 )
 from . import eval as eval_mod
 
@@ -34,7 +35,7 @@ class Position:
             f = 0
             prev_digit = False
             for ch in row:
-                if ch.isdigit():
+                if ch in "12345678":
                     if strict and prev_digit:
                         raise ValueError("Consecutive digits in FEN rank")
                     d = int(ch)
@@ -224,28 +225,29 @@ class Position:
         return False
 
     def is_insufficient_material(self):
-        wn = bn = wb = bb = 0
-        wb_color = bb_color = -1
-        for i, p in enumerate(self.board):
-            if p in (".", "K", "k"):
+        wn = bn = 0
+        bishop_colors = []
+        for i, piece in enumerate(self.board):
+            if piece in (".", "K", "k"):
                 continue
-            u = p.upper()
-            if u in ("P", "R", "Q"):
+            kind = piece.upper()
+            if kind in ("P", "R", "Q"):
                 return False
-            if p == "N":
+            if piece == "N":
                 wn += 1
-            elif p == "n":
+            elif piece == "n":
                 bn += 1
-            elif p == "B":
-                wb += 1
-                wb_color = (i // 8 + i % 8) & 1
-            elif p == "b":
-                bb += 1
-                bb_color = (i // 8 + i % 8) & 1
-        total_minors = wn + bn + wb + bb
+            elif kind == "B":
+                bishop_colors.append((i // 8 + i % 8) & 1
+                                     )
+        total_minors = wn + bn + len(bishop_colors)
         if total_minors <= 1:
             return True
-        return wn == 0 and bn == 0 and wb == 1 and bb == 1 and wb_color == bb_color
+        # Bishops confined to a single square colour cannot force mate,
+        # even when one side owns two or more same-colour bishops.
+        if wn == 0 and bn == 0 and bishop_colors and len(set(bishop_colors)) == 1:
+            return True
+        return False
 
     def has_non_pawn_material(self, is_white):
         targets = ("N", "B", "R", "Q") if is_white else ("n", "b", "r", "q")
@@ -384,6 +386,7 @@ class Position:
         b = self.board
         p = b[frm]
         captured = b[to]
+        old_ep_hashed = has_legal_ep_capture(b, self.turn, self.ep)
         cap_sq = to
         if p.upper() == "P" and to == self.ep and captured == ".":
             cap_sq = to + (8 if p.isupper() else -8)
@@ -429,19 +432,18 @@ class Position:
             h ^= Z_CASTLE[c]
         self.castling = cr
 
-        old_ep = self.ep
         self.ep = -1
         if p.upper() == "P" and abs(to - frm) == 16:
             self.ep = (frm + to) // 2
-        if old_ep >= 0:
-            h ^= Z_EP[old_ep % 8]
-        if self.ep >= 0:
-            h ^= Z_EP[self.ep % 8]
+        if old_ep_hashed:
+            h ^= Z_EP[undo[6] % 8]
 
         self.halfmove = 0 if (p.upper() == "P" or captured != ".") else self.halfmove + 1
         if self.turn == "b":
             self.fullmove += 1
         self.turn = "b" if self.turn == "w" else "w"
+        if has_legal_ep_capture(b, self.turn, self.ep):
+            h ^= Z_EP[self.ep % 8]
         self.hash = h ^ Z_TURN
         self.history.append(self.hash)
         return undo
@@ -482,7 +484,7 @@ def move_to_uci(m):
 
 
 def uci_to_move(pos, s):
-    if len(s) not in (4, 5):
+    if not isinstance(s, str) or len(s) not in (4, 5):
         return None
     if s[0] not in FILES or s[2] not in FILES or s[1] not in "12345678" or s[3] not in "12345678":
         return None

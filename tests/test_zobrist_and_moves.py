@@ -78,3 +78,23 @@ class TestZobristAndMoves(unittest.TestCase):
                         pos.make_move(m)
                         break
                 board.push_uci(chosen)
+
+    def test_en_passant_hash_requires_a_legal_capture(self):
+        legal_ep = Position("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")
+        legal_no_ep = Position("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1")
+        self.assertIn("e5d6", [move_to_uci(m) for m in legal_ep.legal_moves()])
+        self.assertNotEqual(legal_ep.hash, legal_no_ep.hash)
+
+        pinned_ep = Position("8/8/8/2k5/2pP4/8/8/2R3K1 b - d3 0 1")
+        pinned_no_ep = Position("8/8/8/2k5/2pP4/8/8/2R3K1 b - - 0 1")
+        self.assertNotIn("c4d3", [move_to_uci(m) for m in pinned_ep.legal_moves()])
+        self.assertEqual(pinned_ep.hash, pinned_no_ep.hash)
+
+    def test_incremental_hash_ignores_unusable_double_push_ep_square(self):
+        pos = Position(START_FEN)
+        pos.make_move(next(m for m in pos.legal_moves() if move_to_uci(m) == "e2e4"))
+        no_ep = Position(pos.to_fen().replace(" e3 ", " - "))
+        self.assertEqual(pos.hash, compute_zobrist(pos.board, pos.turn, pos.castling, pos.ep))
+        self.assertEqual(pos.hash, no_ep.hash)
+        self.assertEqual(pos.history[-1], no_ep.hash)
+
