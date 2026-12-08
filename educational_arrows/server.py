@@ -223,7 +223,7 @@ class EngineBridge:
         try:
             if proc.stdout is not None:
                 for line in proc.stdout:
-                    output_queue.put((process_id, line.rstrip("\\r\\n")))
+                    output_queue.put((process_id, line.rstrip("\r\n")))
         finally:
             output_queue.put((process_id, None))
 
@@ -236,7 +236,7 @@ class EngineBridge:
             if current is not self.session or proc.poll() is not None or proc.stdin is None:
                 raise RuntimeError("UCI engine process is not running")
             try:
-                proc.stdin.write(command + "\\n")
+                proc.stdin.write(command + "\n")
                 proc.stdin.flush()
             except (BrokenPipeError, OSError) as exc:
                 raise RuntimeError("Failed to write to UCI engine") from exc
@@ -368,7 +368,7 @@ class EngineBridge:
                     return False
                 proc = session["process"]
                 try:
-                    proc.stdin.write("stop\\n")
+                    proc.stdin.write("stop\n")
                     proc.stdin.flush()
                 except (BrokenPipeError, OSError):
                     return False
@@ -430,9 +430,9 @@ class EngineBridge:
                         session["active_search_id"] = expected_token
                         started = True
                     proc = session["process"]
-                    proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\\n")
-                    proc.stdin.write("position fen " + fen + "\\n")
-                    proc.stdin.write(go + "\\n")
+                    proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
+                    proc.stdin.write("position fen " + fen + "\n")
+                    proc.stdin.write(go + "\n")
                     proc.stdin.flush()
 
                 # Keep each depth's MultiPV lines together. Never combine an
