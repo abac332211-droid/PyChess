@@ -186,7 +186,7 @@ async function analyzeSelected() {
       $("analysis-warning").hidden = false;
     }
     if (state.moves.length) {
-      state.moves.sort((a, b) => scoreNumber(b.score) - scoreNumber(a.score));
+      // The server orders typed CP/mate scores without mixing their units.
       renderMoveList();
       showMove(state.moves[0].uci);
       $("status").textContent = result.complete
@@ -210,11 +210,6 @@ async function analyzeSelected() {
   }
 }
 
-function scoreNumber(score) {
-  if (!score) return 0;
-  if (score.kind === "mate") return score.value > 0 ? 100000 - Math.abs(score.value) * 100 : -100000 + Math.abs(score.value) * 100;
-  return Number(score.value || 0);
-}
 function colorDot(color) { return '<i class="swatch ' + escapeHtml(color) + '"></i>'; }
 
 function renderMoveList() {
@@ -226,10 +221,10 @@ function renderMoveList() {
     button.type = "button";
     button.className = "move-option" + (state.selectedMove === move.uci ? " active" : "");
     button.dataset.uci = move.uci;
-    const difference = index === 0 ? "الأفضل" : "−" + (move.gapCp / 100).toFixed(2);
+    const difference = index === 0 ? "الأفضل لهذه القطعة" : (move.relativeLabel || "نتيجة مختلفة");
     button.innerHTML = colorDot(move.color) + "<strong>" + escapeHtml(move.uci) +
       "</strong><span class=\"move-score\">" + escapeHtml(move.scoreText) +
-      "</span><small>" + difference + "</small>";
+      "</span><small>" + escapeHtml(difference) + "</small>";
     button.addEventListener("click", () => showMove(move.uci));
     list.appendChild(button);
   });
@@ -242,22 +237,28 @@ function showMove(uci) {
   renderMoveList();
   drawArrows();
   const alternative = state.moves.find(item => item.uci !== uci);
-  const diffText = move.gapCp === 0 ? "هذه أعلى نتيجة في البحث الحالي." :
-    "نتيجتها أقل من أفضل نتيجة بفارق " + (move.gapCp / 100).toFixed(2) + " بيدق تقريبًا وفق مقياس التقييم المئوي للمحرك.";
+  const moveIndex = state.moves.findIndex(item => item.uci === uci);
+  const rankText = moveIndex === 0
+    ? "أفضل نقلة لهذه القطعة ضمن التحليل الحالي."
+    : "هذه مقارنة نسبية بين النقلات القانونية للقطعة المحددة فقط.";
+  const diffText = move.relativeText || "لا تتوفر مقارنة رقمية موثوقة لهذه النتيجة.";
   const pv = (move.pv || []).join("  →  ");
   let altHtml;
   if (alternative) {
     altHtml = '<div class="alternative"><strong>أفضل بديل للمقارنة</strong><span dir="ltr">' +
       escapeHtml(alternative.uci) + " · " + escapeHtml(alternative.scoreText) +
-      '</span><p class="detail-copy">' + escapeHtml(alternative.reason) + "</p></div>";
+      " · عمق " + escapeHtml(alternative.depth) +
+      '</span><p class="detail-copy">' + escapeHtml(alternative.relativeText || alternative.reason) + "</p></div>";
   } else {
     altHtml = '<div class="alternative"><strong>المقارنة</strong><span>لا يوجد بديل قانوني آخر لهذه القطعة.</span></div>';
   }
   $("move-detail").innerHTML =
     '<div class="panel-title"><h2>' + escapeHtml(move.uci) +
     '</h2><span class="depth-pill">عمق ' + move.depth + '</span></div>' +
+    '<p class="rank-statement">' + escapeHtml(rankText) + '</p>' +
+    '<div class="score-caption">التقييم المطلق للموقف بحسب المحرك، من جهة اللاعب صاحب الدور</div>' +
     '<div class="detail-score">' + escapeHtml(move.scoreText) + '</div>' +
-    '<p class="detail-copy">' + escapeHtml(diffText) + '</p>' +
+    '<p class="detail-copy"><strong>الأفضلية النسبية داخل نقلات هذه القطعة:</strong> ' + escapeHtml(diffText) + '</p>' +
     '<div class="detail-line">' + escapeHtml(pv || "لم يُرجع المحرك خطًا رئيسيًا") + '</div>' +
     '<p class="detail-copy"><strong>وقائع النقلة:</strong> ' + escapeHtml(move.reason) + '</p>' + altHtml;
 }

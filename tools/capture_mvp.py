@@ -56,9 +56,21 @@ def main():
             page.locator("#busy").wait_for(state="hidden", timeout=15000)
             options = page.locator("#move-list .move-option")
             assert options.count() == 2, f"Expected two legal e2 pawn moves, got {options.count()}"
-            options.first.click()
+            # Select the SVG arrow itself, not only the text row below the board.
+            arrow = page.locator("#arrows .arrow-path").first
+            clicked_uci = arrow.get_attribute("data-uci")
+            arrow.click(force=True)
+            page.wait_for_function(
+                "() => document.querySelector('#move-detail h2')?.textContent?.trim().length > 0",
+                timeout=10000,
+            )
+            detail_uci = page.locator("#move-detail h2").inner_text()
             pv_text = page.locator(".detail-line").inner_text()
-            assert pv_text.startswith("e2"), f"Expected PV to start with selected pawn move, got {pv_text}"
+            assert detail_uci == clicked_uci, f"SVG arrow selected {detail_uci}, expected {clicked_uci}"
+            assert pv_text.startswith(clicked_uci), f"Expected selected move PV to start {clicked_uci}, got {pv_text}"
+            assert page.locator("#move-detail .alternative").count() == 1, "Expected an alternative comparison"
+            assert page.locator("#move-detail .detail-score").count() == 1, "Expected visible move score"
+            assert "عمق" in page.locator("#move-detail .depth-pill").inner_text()
             screenshot = ARTIFACTS / "educational-arrows-mvp.png"
             page.screenshot(path=str(screenshot), full_page=True)
             evidence = {
@@ -66,8 +78,12 @@ def main():
                 "selected_piece": "e2",
                 "legal_move_count": options.count(),
                 "arrows_rendered": page.locator("#arrows .arrow-path").count(),
+                "svg_arrow_clicked": clicked_uci,
+                "detail_move": detail_uci,
                 "selected_pv": pv_text,
                 "selected_score": page.locator(".detail-score").inner_text(),
+                "alternative_visible": True,
+                "depth_visible": page.locator("#move-detail .depth-pill").inner_text(),
                 "screenshot": str(screenshot.relative_to(ROOT)),
             }
 
@@ -80,8 +96,38 @@ def main():
             )
             evidence["second_selection"] = "d2; only d2-origin arrows remained"
 
-            # Exercise ordinary play: white e2-e4 followed by a legal engine reply.
+            # Hold a completed real-UCI response until after switching modes.
+            page.evaluate("""
+                () => {
+                    const originalFetch = window.fetch.bind(window);
+                    window.__delayNextAnalysis = true;
+                    window.__analysisResponseCaptured = false;
+                    window.__releaseDelayedAnalysis = null;
+                    window.fetch = async (...args) => {
+                        const response = await originalFetch(...args);
+                        const url = typeof args[0] === "string" ? args[0] : args[0].url;
+                        if (url === "/api/analyze" && window.__delayNextAnalysis) {
+                            window.__delayNextAnalysis = false;
+                            window.__analysisResponseCaptured = true;
+                            await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
+                        }
+                        return response;
+                    };
+                }
+            """)
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__analysisResponseCaptured === true",
+                timeout=120000,
+            )
             page.locator("#mode-play").click()
+            page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
+            page.wait_for_timeout(250)
+            assert page.locator("#arrows .arrow-path").count() == 0, "Stale analysis repopulated arrows after switching modes"
+            assert "اختر قطعة بيضاء ثم مربعًا قانونيًا" in page.locator("#move-list").inner_text(), "Stale analysis overwrote play-mode instructions"
+            evidence["stale_response"] = "Completed UCI response released after switching to play mode; no stale moves or arrows rendered."
+
+            # Exercise ordinary play: white e2-e4 followed by a legal engine reply.
             page.locator("#reset-board").click()
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)

@@ -30,6 +30,10 @@ button, select { font: inherit; }
 .board-heading { display: flex; justify-content: space-between; align-items: center; gap: 15px; margin-bottom: 14px; }
 .board-heading h2 { margin: 0 0 5px; font-size: 19px; }
 .board-heading p { margin: 0; color: var(--muted); font-size: 13px; }
+.board-heading .scope-note { margin-top: 8px; max-width: 760px; color: #596c62; font-size: 12px; line-height: 1.75; }
+.evaluation-note { margin-top: 12px; padding: 10px; border: 1px solid #e3eae4; border-radius: 8px; background: #fafcf9; }
+.evaluation-note p { margin: 3px 0; color: #586b60; font-size: 11px; line-height: 1.7; }
+.evaluation-note strong { color: #344d40; }
 .board-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .button { border: 1px solid transparent; border-radius: 9px; padding: 9px 13px; cursor: pointer; font-size: 13px; font-weight: 700; transition: .15s ease; }
 .button.secondary { color: #304b43; background: #e3ebe4; border-color: #cfdbd1; }
@@ -95,6 +99,8 @@ button, select { font: inherit; }
 .warning { color: #9a5a18; background: #fff8e9; border: 1px solid #f0ddad; padding: 8px; border-radius: 7px; font-size: 11px; line-height: 1.6; }
 .detail-block { min-height: 140px; }
 .empty-detail { margin: 0; color: #87928b; font-size: 12px; line-height: 1.8; }
+.rank-statement { margin: 0 0 8px; color: #315c43; font-size: 12px; font-weight: 700; line-height: 1.7; }
+.score-caption { color: #78867e; font-size: 11px; margin: 5px 0 1px; }
 .detail-score { font-size: 24px; font-weight: 800; color: #244b3a; direction: ltr; display: inline-block; margin: 1px 0 8px; }
 .detail-line { direction: ltr; text-align: left; background: #f1f5f1; border-radius: 8px; padding: 10px; color: #344c40; font: 12px/1.8 Consolas, monospace; overflow-wrap: anywhere; }
 .detail-copy { color: #596a62; font-size: 12px; line-height: 1.8; margin: 8px 0 0; }

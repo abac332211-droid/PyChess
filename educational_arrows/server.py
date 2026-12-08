@@ -18,7 +18,6 @@ WEB_ROOT = ROOT / "web"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pychess_engine.constants import MATE
 from pychess_engine.position import Position, move_to_uci, uci_to_move
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -51,43 +50,100 @@ def legal_moves_for_square(fen: str, square: str) -> tuple[Position, list[tuple]
     return pos, moves
 
 
-def score_value(score: dict) -> float:
+def score_order_key(score: dict) -> tuple[int, int]:
+    """Order outcomes without treating mate distances as centipawns."""
     kind = score.get("kind")
     value = int(score.get("value", 0))
     if kind == "mate":
         if value > 0:
-            return float(MATE - abs(value) * 100)
-        return float(-MATE + abs(value) * 100)
-    return float(value)
+            return (2, -value)
+        return (0, abs(value))
+    if kind == "cp":
+        return (1, value)
+    raise ValueError(f"Unsupported UCI score kind: {kind!r}")
 
 
 def score_text(score: dict) -> str:
     if score.get("kind") == "mate":
         value = int(score.get("value", 0))
         if value > 0:
-            return f"مات لصالحك خلال {abs(value)}"
-        return f"مات ضدك خلال {abs(value)}"
+            return f"مات لصالحك خلال {value} نقلة"
+        if value == 0:
+            return "مات ضدك الآن"
+        return f"مات ضدك خلال {abs(value)} نقلة"
     cp = int(score.get("value", 0))
     return f"{cp / 100:+.2f}"
 
 
 def classify_candidates(candidates: list[dict]) -> list[dict]:
-    """Color bands use the engine score from the current mover's perspective."""
-    ordered = sorted(candidates, key=lambda item: score_value(item["score"]), reverse=True)
+    """Classify relative strength using CP gaps or mate-distance gaps only."""
+    ordered = sorted(candidates, key=lambda item: score_order_key(item["score"]), reverse=True)
     if not ordered:
         return []
-    best = score_value(ordered[0]["score"])
+
+    best_score = ordered[0]["score"]
+    best_kind = best_score["kind"]
+    best_value = int(best_score["value"])
     for index, item in enumerate(ordered):
-        gap = max(0.0, best - score_value(item["score"]))
-        item["gapCp"] = int(round(gap))
+        score = item["score"]
+        kind = score["kind"]
+        value = int(score["value"])
+        item["gapCp"] = None
+        item["gapMate"] = None
+
         if index == 0:
             item["color"] = "green"
-        elif gap <= 40:
-            item["color"] = "blue"
-        elif gap <= 150:
+            item["relativeLabel"] = "الأفضل لهذه القطعة"
+            item["relativeText"] = "أفضل نقلة لهذه القطعة ضمن التحليل الحالي."
+        elif best_kind == kind == "cp":
+            gap = max(0, best_value - value)
+            item["gapCp"] = gap
+            item["color"] = "blue" if gap <= 40 else "yellow" if gap <= 150 else "red"
+            item["relativeLabel"] = f"−{gap} CP"
+            item["relativeText"] = (
+                f"تقييم هذه النقلة أقل من أفضل نتيجة لهذه القطعة بمقدار "
+                f"{gap} سنتيبيدق (CP) في التحليل الحالي."
+            )
+        elif best_kind == kind == "mate" and ((best_value > 0) == (value > 0)):
+            if best_value > 0:
+                gap = max(0, value - best_value)
+                item["relativeText"] = (
+                    "المسافة إلى المات لصالحك مماثلة لأفضل خط مات لهذه القطعة."
+                    if gap == 0 else
+                    f"المات لصالحك أبعد بنحو {gap} نقلة من أفضل خط مات لهذه القطعة."
+                )
+                item["relativeLabel"] = "مسافة المات مماثلة" if gap == 0 else f"مات أبطأ بـ{gap}"
+            else:
+                gap = max(0, abs(best_value) - abs(value))
+                item["relativeText"] = (
+                    "مسافة المات ضدك مماثلة لأفضل خط مقاومة لهذه القطعة."
+                    if gap == 0 else
+                    f"هذا البديل يسمح بمات ضدك قبل أفضل خط مقاومة بنحو {gap} نقلة."
+                )
+                item["relativeLabel"] = "مسافة المات مماثلة" if gap == 0 else f"مات أسرع بـ{gap}"
+            item["gapMate"] = gap
+            item["color"] = "blue" if gap <= 1 else "yellow" if gap <= 3 else "red"
+        elif best_kind == "mate" and best_value > 0 and kind == "cp":
             item["color"] = "yellow"
-        else:
+            item["relativeLabel"] = "لا يثبت المات"
+            item["relativeText"] = (
+                "أفضل خط لهذه القطعة يثبت ماتًا لصالحك؛ هذا البديل لا يثبت المات "
+                "ضمن العمق الحالي. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
+            )
+        elif kind == "mate" and value <= 0:
             item["color"] = "red"
+            item["relativeLabel"] = "مات ضدك"
+            item["relativeText"] = (
+                "هذا الخط يؤدي إلى مات ضدك، بينما أفضل نتيجة لهذه القطعة لا تُظهر "
+                "ماتًا ضدك. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
+            )
+        else:
+            item["color"] = "yellow"
+            item["relativeLabel"] = "نتيجة مختلفة"
+            item["relativeText"] = (
+                "تختلف فئة نتيجة هذا الخط عن أفضل خط لهذه القطعة؛ "
+                "لذلك لا يُعرض فرق رقمي بوحدة CP."
+            )
     return ordered
 
 

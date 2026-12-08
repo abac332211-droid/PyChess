@@ -14,22 +14,24 @@ It does not add accounts, cloud services, profiles, mobile packaging, coaching c
 - Search requests are serialized by a lock. Each request receives a generation token. A newer request invalidates the older token and sends UCI stop; queued stale requests are discarded before search. The browser independently checks its request id, FEN, and selected square before rendering a response.
 - The UI uses plain HTML, CSS, and JavaScript; no frontend package manager is required.
 
-## Evaluation and colors
+## Evaluation, scope, and colors
 
-UCI score cp is interpreted from the current side-to-move perspective. Positive is favorable to that side; negative is unfavorable. UCI score mate is kept as a mate outcome and ordered above/below ordinary centipawn scores according to whether the side to move can force mate or is being mated.
+The arrows compare **only the legal root moves of the selected piece**. Green means **“أفضل نقلة لهذه القطعة ضمن التحليل الحالي”** (best move for this piece in the current search), not the best move in the whole position. The displayed conclusion can change when search depth increases.
 
-After sorting the engine results:
+UCI score cp is interpreted from the current side-to-move perspective: positive favors that side and negative favors its opponent. CP candidates are compared using the exact centipawn gap.
+
+UCI score mate remains a separate outcome type. A forced mate for the side to move ranks above a non-mate score; a non-mate score ranks above a forced mate against the side to move. Within winning mate lines, a shorter mate is better; within losing mate lines, longer resistance is better. Mate distances are never converted into CP, and no CP gap is displayed for mixed CP/mate comparisons.
 
 | Color | Rule |
 |---|---|
-| Green | Highest result in this search |
-| Blue | Up to 40 centipawns below the best |
-| Yellow | 41–150 centipawns below the best |
-| Red | More than 150 centipawns below the best |
+| Green | Highest ranked result among this piece's legal moves in the current search |
+| Blue | CP gap up to 40, or a mate-distance gap up to one move |
+| Yellow | CP gap 41–150, a mate-distance gap of two or three moves, or a different result class that does not establish the same mate outcome |
+| Red | CP gap over 150, a mate-distance gap over three moves, or a line that allows a forced mate against the mover |
 
-The top-ranked move remains green even when every available move is bad. Other moves are not automatically red. The thresholds are explicit MVP display bands, not claims about human classification or Elo loss.
+The color is **relative** to the set of legal moves for the selected piece. The displayed engine score is the **absolute evaluation** of the resulting position from the side-to-move perspective. The highest-ranked move remains green even when every available move is objectively poor. The color bands are display categories, not claims about human playing strength or Elo loss.
 
-The side panel shows the engine score and returned PV for the selected move. The alternative is the highest-scoring other candidate. Explanations only state verifiable properties available from the position (capture, promotion, castling, or check), and otherwise say that no direct tactical fact was detected. No speculative strategic narrative is generated.
+The side panel shows score type/value, search depth, the engine PV, and the best alternative among the same selected-piece candidates. Explanations state only verifiable properties available from the position (capture, promotion, castling, or check); otherwise they defer to the engine evaluation and PV. No speculative strategic narrative is generated.
 
 A candidate arrow is drawn only when its root move belongs to the selected piece's legal-move set and the engine returned a score and PV for it. If MultiPV results are incomplete, the server warns and omits unscored moves rather than inventing evaluations.
 
@@ -60,9 +62,11 @@ python tools/capture_mvp.py
 The educational-arrows-mvp GitHub Actions workflow runs these checks and uses Playwright to:
 1. start the local server and actual PyChess UCI process;
 2. select e2 in the initial position and assert that the two legal pawn moves receive arrows and PVs;
-3. select d2 and assert that the arrow set now contains only d2 moves;
-4. exercise a normal white move and a real engine reply;
-5. save a screenshot plus evidence JSON as the educational-arrows-mvp-evidence artifact.
+3. click an SVG arrow path itself and verify the selected move, PV, depth, score, and alternative;
+4. select d2 and assert that the arrow set now contains only d2 moves;
+5. hold a completed real-UCI response, switch to play mode, release the response, and assert that no stale arrows or move data return;
+6. exercise a normal white move and a real engine reply;
+7. save a current screenshot plus evidence JSON as the educational-arrows-mvp-evidence artifact.
 
 A green CI run and its artifact are required before describing the screenshot as runtime evidence.
 

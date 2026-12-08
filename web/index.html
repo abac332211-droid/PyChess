@@ -22,6 +22,7 @@
         <div>
           <h2 id="board-title">الوضع التعليمي</h2>
           <p id="status" role="status">اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها</p>
+          <p class="scope-note">الأسهم تقارن النقلات القانونية للقطعة المحددة فقط؛ الأخضر يعني «أفضل نقلة لهذه القطعة ضمن التحليل الحالي»، وليس أفضل نقلة للموقف كله. قد يتغير الحكم مع زيادة عمق البحث.</p>
         </div>
         <div class="board-actions">
           <button id="toggle-arrows" class="button secondary" type="button" disabled>إخفاء الأسهم</button>
@@ -69,12 +70,16 @@
           <span id="analysis-depth" class="depth-pill">لم يبدأ التحليل</span>
         </div>
         <div class="legend">
-          <div><i class="swatch green"></i><span>الأفضل في هذا البحث</span></div>
-          <div><i class="swatch blue"></i><span>قريب من الأفضل</span></div>
-          <div><i class="swatch yellow"></i><span>أضعف بفارق ملحوظ</span></div>
-          <div><i class="swatch red"></i><span>أضعف بفارق كبير</span></div>
+          <div><i class="swatch green"></i><span>أفضل نقلة لهذه القطعة ضمن التحليل الحالي</span></div>
+          <div><i class="swatch blue"></i><span>قريبة نسبيًا: فرق CP محدود أو مسافة مات مماثلة</span></div>
+          <div><i class="swatch yellow"></i><span>أضعف نسبيًا أو لا يثبت خط المات</span></div>
+          <div><i class="swatch red"></i><span>فرق CP كبير أو خط يسمح بمات ضدك</span></div>
         </div>
-        <p class="hint">الألوان تقارن نتائج النقلات في البحث نفسه، ولا تعني أن كل بديل غير أول هو نقلة سيئة.</p>
+        <div class="evaluation-note">
+          <p><strong>الأفضلية النسبية:</strong> ترتيب النقلات القانونية لهذه القطعة فقط.</p>
+          <p><strong>التقييم المطلق:</strong> تقييم المحرك للموقف بعد النقلة؛ CP موجب يعني أفضلية لصاحب الدور وسالب يعني أفضلية للخصم، وMate يصف نتيجة المات وعدد النقلات.</p>
+        </div>
+        <p class="hint">ألوان CP تُحسب من فرق التقييم بوحدة CP؛ ونتائج Mate تُقارن بمسافة المات أو فئتها فقط، ولا تُحوّل إلى بيادق. قد يتغير الترتيب عند زيادة عمق البحث.</p>
       </section>
 
       <section class="panel-block">

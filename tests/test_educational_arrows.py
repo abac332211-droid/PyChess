@@ -39,6 +39,33 @@ class EducationalArrowsTests(unittest.TestCase):
     def test_positive_and_negative_mate_scores_are_labelled(self):
         self.assertIn("لصالحك", score_text({"kind": "mate", "value": 2}))
         self.assertIn("ضدك", score_text({"kind": "mate", "value": -3}))
+        self.assertIn("الآن", score_text({"kind": "mate", "value": 0}))
+
+    def test_mate_wins_are_ordered_by_mate_distance_not_centipawns(self):
+        candidates = [
+            {"uci": "a2a3", "score": {"kind": "cp", "value": 500}},
+            {"uci": "a2a4", "score": {"kind": "mate", "value": 4}},
+            {"uci": "b2b3", "score": {"kind": "mate", "value": 1}},
+            {"uci": "b2b4", "score": {"kind": "mate", "value": -3}},
+        ]
+        ordered = classify_candidates(candidates)
+        self.assertEqual([item["uci"] for item in ordered], ["b2b3", "a2a4", "a2a3", "b2b4"])
+        self.assertEqual(ordered[1]["gapMate"], 3)
+        self.assertIsNone(ordered[1]["gapCp"])
+        self.assertIsNone(ordered[2]["gapCp"])
+        self.assertIn("لا يثبت المات", ordered[2]["relativeText"])
+        self.assertEqual(ordered[3]["color"], "red")
+
+    def test_mate_loss_lines_prefer_longer_resistance_without_cp_gap(self):
+        candidates = [
+            {"uci": "a2a3", "score": {"kind": "mate", "value": -2}},
+            {"uci": "a2a4", "score": {"kind": "mate", "value": -8}},
+        ]
+        ordered = classify_candidates(candidates)
+        self.assertEqual([item["uci"] for item in ordered], ["a2a4", "a2a3"])
+        self.assertEqual(ordered[1]["gapMate"], 6)
+        self.assertIsNone(ordered[1]["gapCp"])
+        self.assertIn("قبل أفضل خط مقاومة", ordered[1]["relativeText"])
 
     def test_uci_info_line_is_parsed_with_pv_and_multipv(self):
         parsed = parse_info_line("info depth 4 multipv 2 score cp -32 nodes 100 pv e2e4 e7e5")
