@@ -6,6 +6,10 @@ This first feature is deliberately local and small. It provides a playable chess
 
 It does not add accounts, cloud services, profiles, mobile packaging, coaching curricula, or an external engine.
 
+## Review status
+
+**Human review is currently paused because no human reviewer is available at this time.** This is an availability constraint, not a completed human review, approval, or sign-off. The project owner has authorized merging this change despite the current absence of a human reviewer. The technical limitations listed below remain applicable and are not waived by that authorization.
+
 ## Architecture
 
 - pychess_engine/position.py is the source of truth for legal moves. The server filters Position.legal_moves() by the selected source square before any engine command is built.
