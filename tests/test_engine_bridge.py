@@ -44,6 +44,7 @@ log("START:" + str(starts))
 
 multipv = 1
 go_number = 0
+ready_count = 0
 active_stop = None
 ignore_stop = mode == "ignore_stop" or (mode == "first_ignore_then_success" and starts == 1)
 
@@ -60,7 +61,11 @@ for raw in sys.stdin:
         except ValueError:
             multipv = 1
     elif command == "isready":
-        if mode != "no_readyok":
+        ready_count += 1
+        suppress_post_search_ready = (
+            mode == "first_no_post_ready" and starts == 1 and ready_count >= 2
+        )
+        if mode != "no_readyok" and not suppress_post_search_ready:
             emit("readyok")
     elif command.startswith("position "):
         pass
@@ -272,6 +277,49 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertEqual(result[2], "e2e4")
         self.assertEqual(self.lines().count("START:2"), 1)
         self.assertNotEqual(result[0], token)
+
+    def test_post_bestmove_readyok_timeout_reaps_session_and_restarts_cleanly(self):
+        self.set_mode("first_no_post_ready")
+        self.bridge.HANDSHAKE_TIMEOUT = 0.12
+        first_session = self.bridge._ensure_started()
+        old_process = first_session["process"]
+        old_queue = first_session["output_queue"]
+        old_reader = first_session["reader_thread"]
+        old_process_id = first_session["process_id"]
+        self.assertTrue(first_session["ready"])
+
+        token = self.bridge._begin_request()
+        with self.assertRaises(TimeoutError):
+            self.bridge._run_search(
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                1, None, 1, token
+            )
+
+        self.assertIn("OUT:bestmove e2e4", self.lines())
+        self.assertIsNotNone(old_process.poll())
+        self.assertIsNone(self.bridge.session)
+        self.assertIsNone(self.bridge.process)
+        self.assertTrue(old_process.stdin.closed)
+        self.assertTrue(old_process.stdout.closed)
+        self.assertFalse(old_reader.is_alive())
+        self.assertFalse(first_session["ready"])
+
+        token2 = self.bridge._begin_request()
+        result = self.bridge._run_search(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w Kqkq - 0 1",
+            1, None, 1, token2
+        )
+        second_session = self.bridge.session
+        self.assertEqual(result[2], "e2e4")
+        self.assertIsNotNone(second_session)
+        self.assertNotEqual(second_session["process_id"], old_process_id)
+        self.assertIsNot(second_session["output_queue"], old_queue)
+        old_queue.put((old_process_id, "bestmove h7h5"))
+        with self.assertRaises(TimeoutError):
+            self.bridge._next_line(second_session, 0.03)
+        self.assertIsNone(second_session["process"].poll())
+        self.bridge.close()
+        self.bridge.close()
 
     def test_cancel_timeout_returns_stale_and_reaps_process_not_504(self):
         self.set_mode("first_ignore_then_success")

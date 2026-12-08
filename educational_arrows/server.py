@@ -531,8 +531,23 @@ class EngineBridge:
 
                 # UCI readyok is not proof that an earlier search has stopped.
                 # bestmove is consumed first, then isready/readyok synchronizes.
+                # Mark this session unavailable until post-search UCI
+                # synchronization completes. A readyok timeout must not leave
+                # a reusable session behind.
+                session["ready"] = False
                 self._write("isready", session)
-                self._wait_for(session, "readyok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
+                try:
+                    self._wait_for(session, "readyok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
+                except TimeoutError:
+                    # bestmove ended the search, but synchronization failed.
+                    # Reap this exact session and preserve genuine 504 timeouts.
+                    self._shutdown_session(session)
+                    with self.state_lock:
+                        cancelled = expected_token != self.generation
+                    if cancelled:
+                        return expected_token, {}, "0000"
+                    raise
+                session["ready"] = True
                 selected = last_completed_best
                 if selected:
                     return expected_token, selected, bestmove
