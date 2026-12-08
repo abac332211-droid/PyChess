@@ -1,4 +1,6 @@
 import unittest
+import queue
+import threading
 
 from educational_arrows.server import (
     EngineBridge,
@@ -13,6 +15,38 @@ START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 
 class EducationalArrowsTests(unittest.TestCase):
+
+    def test_real_uci_engine_handshake_and_selected_piece_analysis(self):
+        bridge = EngineBridge()
+        try:
+            _pos, moves = legal_moves_for_square(START, "e2")
+            result = bridge.analyze_moves(START, moves, 2)
+            self.assertFalse(result.get("stale"))
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["legalMoveCount"], 2)
+            self.assertEqual({item["uci"] for item in result["moves"]}, {"e2e3", "e2e4"})
+            self.assertTrue(all(item["scoreShort"] for item in result["moves"]))
+        finally:
+            process = bridge.process
+            bridge.close()
+            if process is not None:
+                self.assertIsNotNone(process.poll())
+
+    def test_engine_bridge_per_process_stdout_queue_is_not_reused(self):
+        bridge = EngineBridge()
+        old_queue = queue.Queue()
+        new_queue = queue.Queue()
+        class FakeStdout:
+            def __iter__(self):
+                yield "old-session-line\\n"
+        proc = type("FakeProc", (), {"stdout": FakeStdout()})()
+        reader = threading.Thread(target=bridge._pump_stdout, args=(proc, old_queue, 1))
+        reader.start()
+        reader.join(timeout=1)
+        self.assertEqual(old_queue.get_nowait(), "old-session-line")
+        self.assertIsNone(old_queue.get_nowait())
+        self.assertTrue(new_queue.empty())
+
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")
         self.assertEqual({move_to_uci(move) for move in moves}, {"e2e3", "e2e4"})

@@ -155,8 +155,10 @@ def move_facts(pos: Position, move: tuple) -> str:
         captured = "p" if moving_piece.isupper() else "P"
     castle = moving_piece.upper() == "K" and abs(to - frm) == 2
     undo = pos.make_move(move)
-    gives_check = pos.in_check()
-    pos.unmake_move(move, undo)
+    try:
+        gives_check = pos.in_check()
+    finally:
+        pos.unmake_move(move, undo)
 
     facts = []
     if captured != ".":
@@ -190,47 +192,135 @@ def parse_info_line(line: str) -> dict | None:
 
 
 class EngineBridge:
-    """One serialized UCI process. New requests stop the prior search and invalidate its token."""
+    """Serialized UCI bridge with per-process sessions and identity-safe cancellation."""
+
+    SEARCH_TIMEOUT = 90.0
+    STOP_TIMEOUT = 2.5
+    HANDSHAKE_TIMEOUT = 8.0
+    READY_TIMEOUT = 3.0
 
     def __init__(self, engine_path: Path | None = None):
         self.engine_path = engine_path or ROOT / "engine.py"
-        self.process = None
-        self.output_queue: queue.Queue = queue.Queue()
         self.search_lock = threading.Lock()
         self.write_lock = threading.Lock()
         self.state_lock = threading.Lock()
         self.generation = 0
-        self.busy = False
+        self._session_seq = 0
+        self._search_seq = 0
+        self.session = None
+        self.active_search_id = None
+        self.active_token = None
+        self.active_state = None
         self.reader_thread = None
 
-    def _pump_stdout(self, proc):
+    @property
+    def process(self):
+        return self.session["process"] if self.session else None
+
+    @property
+    def output_queue(self):
+        return self.session["output_queue"] if self.session else None
+
+    @property
+    def busy(self):
+        with self.state_lock:
+            return self.active_search_id is not None
+
+    @staticmethod
+    def _pump_stdout(proc, output_queue, session_id):
+        """Reader owns the immutable queue passed for this exact process."""
         try:
             for line in proc.stdout:
-                self.output_queue.put(line.rstrip("\r\n"))
+                output_queue.put(line.rstrip("\\r\\n"))
         finally:
-            self.output_queue.put(None)
+            output_queue.put(None)
 
-    def _write(self, command: str):
-        with self.write_lock:
-            proc = self.process
-            if proc is None or proc.poll() is not None:
-                raise RuntimeError("UCI engine process is not running")
-            proc.stdin.write(command + "\n")
-            proc.stdin.flush()
-
-    def _next_line(self, timeout: float = 30.0) -> str:
+    def _next_line(self, session, timeout: float = 30.0) -> str:
         try:
-            line = self.output_queue.get(timeout=timeout)
+            line = session["output_queue"].get(timeout=timeout)
         except queue.Empty as exc:
             raise TimeoutError("Timed out waiting for the UCI engine") from exc
         if line is None:
-            raise RuntimeError("UCI engine exited unexpectedly")
+            raise RuntimeError(f"UCI process session {session['id']} exited")
         return line
 
-    def _ensure_started(self):
-        if self.process is not None and self.process.poll() is None:
+    def _write(self, session, command: str):
+        # Global lock order: write_lock, then state_lock. No path nests them in reverse.
+        with self.write_lock:
+            with self.state_lock:
+                proc = session["process"]
+                if (
+                    self.session is not session
+                    or session["dead"]
+                    or proc.poll() is not None
+                    or proc.stdin is None
+                ):
+                    raise RuntimeError("UCI engine session is no longer current")
+                proc.stdin.write(command + "\\n")
+                proc.stdin.flush()
+
+    def _wait_for(self, session, expected: str, timeout: float):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            line = self._next_line(session, max(0.05, deadline - time.monotonic()))
+            if line == expected:
+                return
+        raise TimeoutError(f"Timed out waiting for UCI {expected}")
+
+    def _terminate_session(self, session, force: bool = False):
+        if session is None:
             return
-        self.process = subprocess.Popen(
+        proc = session["process"]
+        with self.write_lock:
+            with self.state_lock:
+                session["dead"] = True
+                if self.session is session:
+                    self.session = None
+                if self.active_search_id is not None and session["id"] == session["active_session_id"]:
+                    self.active_search_id = None
+                    self.active_token = None
+                    self.active_state = None
+        if proc.poll() is None:
+            try:
+                if force:
+                    proc.kill()
+                else:
+                    proc.terminate()
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            except ProcessLookupError:
+                pass
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                if stream:
+                    stream.close()
+            except OSError:
+                pass
+        reader = session.get("reader_thread")
+        if reader and reader is not threading.current_thread():
+            reader.join(timeout=1.0)
+
+    def _ensure_started(self):
+        with self.state_lock:
+            session = self.session
+            if (
+                session is not None
+                and session["ready"]
+                and not session["dead"]
+                and session["process"].poll() is None
+                and session["reader_thread"].is_alive()
+            ):
+                return session
+
+        if session is not None:
+            self._terminate_session(session, force=True)
+
+        proc = subprocess.Popen(
             [sys.executable, "-u", str(self.engine_path)],
             cwd=str(ROOT),
             stdin=subprocess.PIPE,
@@ -240,36 +330,74 @@ class EngineBridge:
             encoding="utf-8",
             bufsize=1,
         )
-        self.output_queue = queue.Queue()
-        self.reader_thread = threading.Thread(
-            target=self._pump_stdout, args=(self.process,), daemon=True
+        output_queue = queue.Queue()
+        with self.state_lock:
+            self._session_seq += 1
+            session = {
+                "id": self._session_seq,
+                "process": proc,
+                "output_queue": output_queue,
+                "reader_thread": None,
+                "ready": False,
+                "dead": False,
+                "active_session_id": None,
+            }
+            self.session = session
+        reader = threading.Thread(
+            target=self._pump_stdout,
+            args=(proc, output_queue, session["id"]),
+            daemon=True,
+            name=f"PyChess-UCI-reader-{session['id']}",
         )
-        self.reader_thread.start()
-        self._write("uci")
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            if self._next_line(max(0.1, deadline - time.monotonic())) == "uciok":
-                break
-        else:
-            raise TimeoutError("UCI handshake did not complete")
-        self._write("setoption name OwnBook value false")
-        self._write("isready")
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            if self._next_line(max(0.1, deadline - time.monotonic())) == "readyok":
-                return
-        raise TimeoutError("UCI engine did not become ready")
+        session["reader_thread"] = reader
+        self.reader_thread = reader
+        reader.start()
+        try:
+            self._write(session, "uci")
+            self._wait_for(session, "uciok", self.HANDSHAKE_TIMEOUT)
+            self._write(session, "setoption name OwnBook value false")
+            self._write(session, "isready")
+            self._wait_for(session, "readyok", self.HANDSHAKE_TIMEOUT)
+            with self.state_lock:
+                if self.session is not session or session["dead"] or proc.poll() is not None:
+                    raise RuntimeError("UCI process exited during handshake")
+                session["ready"] = True
+            return session
+        except Exception:
+            self._terminate_session(session, force=True)
+            raise
+
+    def _send_stop_if_current(self, search_id, token):
+        if search_id is None:
+            return False
+        with self.write_lock:
+            with self.state_lock:
+                session = self.session
+                if (
+                    session is None
+                    or self.active_search_id != search_id
+                    or self.active_token != token
+                    or self.active_state not in ("running", "stopping")
+                    or session["dead"]
+                    or session["process"].poll() is not None
+                ):
+                    return False
+                if self.active_state == "stopping":
+                    return True
+                self.active_state = "stopping"
+                session["stop_requested_at"] = time.monotonic()
+                session["process"].stdin.write("stop\\n")
+                session["process"].stdin.flush()
+                return True
 
     def invalidate(self) -> int:
         with self.state_lock:
             self.generation += 1
             token = self.generation
-            should_stop = self.busy
-        if should_stop:
-            try:
-                self._write("stop")
-            except RuntimeError:
-                pass
+            search_id = self.active_search_id
+            active_token = self.active_token
+        if search_id is not None:
+            self._send_stop_if_current(search_id, active_token)
         return token
 
     def _begin_request(self) -> int:
@@ -279,75 +407,159 @@ class EngineBridge:
         with self.state_lock:
             return token == self.generation
 
-    def _run_search(self, fen: str, depth: int, searchmoves: list[str] | None, multipv: int, expected_token: int):
+    def _active_stop_time(self, search_id, token):
+        with self.state_lock:
+            if self.active_search_id != search_id or self.active_token != token:
+                return None
+            session = self.session
+            return session.get("stop_requested_at") if session else None
+
+    def _finish_active(self, search_id, token):
+        with self.state_lock:
+            if self.active_search_id == search_id and self.active_token == token:
+                self.active_search_id = None
+                self.active_token = None
+                self.active_state = None
+
+    def _run_search(self, fen: str, depth: int, searchmoves: list[str] | None,
+                    multipv: int, expected_token: int):
         with self.search_lock:
-            with self.state_lock:
-                if expected_token != self.generation:
-                    return expected_token, {}, "0000"
-            self._ensure_started()
-            started = False
-            try:
-                go = f"go depth {depth}"
-                if searchmoves is not None:
-                    go += " searchmoves " + " ".join(searchmoves)
-                with self.write_lock:
-                    with self.state_lock:
-                        if expected_token != self.generation:
-                            return expected_token, {}, "0000"
-                        self.busy = True
-                        started = True
-                    proc = self.process
-                    if proc is None or proc.poll() is not None:
-                        raise RuntimeError("UCI engine process is not running")
-                    proc.stdin.write(f"setoption name MultiPV value {max(1, min(64, multipv))}\n")
-                    proc.stdin.write("position fen " + fen + "\n")
-                    proc.stdin.write(go + "\n")
+            if not self.token_is_current(expected_token):
+                return expected_token, {}, "0000"
+
+            session = self._ensure_started()
+            effective_mpv = max(1, min(64, int(multipv)))
+            go = f"go depth {depth}"
+            if searchmoves is not None:
+                go += " searchmoves " + " ".join(searchmoves)
+
+            with self.write_lock:
+                with self.state_lock:
+                    if (
+                        expected_token != self.generation
+                        or self.session is not session
+                        or not session["ready"]
+                        or session["dead"]
+                        or session["process"].poll() is not None
+                    ):
+                        return expected_token, {}, "0000"
+                    self._search_seq += 1
+                    search_id = f"{session['id']}:{self._search_seq}"
+                    session["active_session_id"] = session["id"]
+                    session.pop("stop_requested_at", None)
+                    session["ready"] = False
+                    self.active_search_id = search_id
+                    self.active_token = expected_token
+                    self.active_state = "running"
+                    proc = session["process"]
+                    proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\\n")
+                    proc.stdin.write("position fen " + fen + "\\n")
+                    proc.stdin.write(go + "\\n")
                     proc.stdin.flush()
-                token = expected_token
-                infos = {}
-                bestmove = None
-                deadline = time.monotonic() + 90
-                while time.monotonic() < deadline:
-                    line = self._next_line(max(0.1, deadline - time.monotonic()))
+
+            by_depth = {}
+            bestmove = None
+            search_deadline = time.monotonic() + self.SEARCH_TIMEOUT
+            timed_out = False
+            try:
+                while bestmove is None:
+                    now = time.monotonic()
+                    stop_at = self._active_stop_time(search_id, expected_token)
+                    if now >= search_deadline and stop_at is None:
+                        self._send_stop_if_current(search_id, expected_token)
+                        timed_out = True
+                        stop_at = self._active_stop_time(search_id, expected_token)
+                    if stop_at is not None and now - stop_at >= self.STOP_TIMEOUT:
+                        self._terminate_session(session, force=True)
+                        raise TimeoutError("UCI engine did not return bestmove after stop")
+                    wait = 0.2
+                    if stop_at is None:
+                        wait = min(wait, max(0.05, search_deadline - now))
+                    else:
+                        wait = min(wait, max(0.05, stop_at + self.STOP_TIMEOUT - now))
+                    try:
+                        line = self._next_line(session, wait)
+                    except TimeoutError:
+                        continue
                     if line.startswith("info "):
                         parsed = parse_info_line(line)
-                        if parsed is not None:
-                            previous = infos.get(parsed["multipv"])
-                            if previous is None or parsed["depth"] >= previous["depth"]:
-                                infos[parsed["multipv"]] = parsed
+                        if parsed and parsed["depth"] > 0 and 1 <= parsed["multipv"] <= effective_mpv:
+                            by_depth.setdefault(parsed["depth"], {})[parsed["multipv"]] = parsed
                     elif line.startswith("bestmove "):
                         parts = line.split()
                         bestmove = parts[1] if len(parts) > 1 else "0000"
-                        break
-                if bestmove is None:
-                    self._write("stop")
-                    raise TimeoutError("UCI search did not return bestmove")
-                return token, infos, bestmove
-            finally:
-                if started:
-                    with self.state_lock:
-                        self.busy = False
+
+                self._finish_active(search_id, expected_token)
+                # bestmove, not readyok, is the proof that the previous search ended.
+                self._write(session, "isready")
+                self._wait_for(session, "readyok", self.READY_TIMEOUT)
+                with self.state_lock:
+                    if self.session is session and not session["dead"] and session["process"].poll() is None:
+                        session["ready"] = True
+                if timed_out:
+                    raise TimeoutError("UCI search exceeded its time limit")
+                return expected_token, by_depth, bestmove
+            except TimeoutError:
+                self._finish_active(search_id, expected_token)
+                raise
+            except Exception:
+                self._finish_active(search_id, expected_token)
+                if self.session is session:
+                    self._terminate_session(session, force=True)
+                raise
+
+    @staticmethod
+    def _complete_depth(by_depth, effective_mpv, allowed):
+        required = set(range(1, effective_mpv + 1))
+        for depth in sorted(by_depth, reverse=True):
+            lines = by_depth[depth]
+            if set(lines) != required:
+                continue
+            ordered = [lines[index] for index in range(1, effective_mpv + 1)]
+            roots = [line["pv"][0] for line in ordered if line.get("pv")]
+            if len(roots) != effective_mpv or len(set(roots)) != effective_mpv:
+                continue
+            if any(root not in allowed for root in roots):
+                continue
+            return depth, ordered
+        return None, []
 
     def analyze_moves(self, fen: str, moves: list[tuple], depth: int) -> dict:
         token = self._begin_request()
         uci_moves = [move_to_uci(move) for move in moves]
-        search_token, infos, bestmove = self._run_search(fen, depth, uci_moves, len(uci_moves), token)
+        effective_mpv = min(64, len(uci_moves))
+        search_token, by_depth, bestmove = self._run_search(
+            fen, depth, uci_moves, effective_mpv, token
+        )
         if search_token != token or not self.token_is_current(token):
             return {"stale": True, "generation": token}
-        allowed = set(uci_moves)
+
+        selected_depth, infos = self._complete_depth(by_depth, effective_mpv, set(uci_moves))
+        complete = selected_depth is not None and effective_mpv == len(uci_moves)
+        if not complete:
+            return {
+                "stale": False,
+                "generation": token,
+                "fen": fen,
+                "depth": selected_depth or 0,
+                "complete": False,
+                "legalMoveCount": len(moves),
+                "moves": [],
+                "warning": "لم يكتمل عمق MultiPV لجميع النقلات القانونية لهذه القطعة؛ لم تُعرض أسهم أو أفضلية جزئية.",
+            }
+
+        pos = Position(fen, strict_fen=True)
         candidates = []
-        for info in infos.values():
-            if not info["pv"]:
-                continue
+        for info in infos:
             first = info["pv"][0]
-            if first not in allowed:
-                continue
-            if any(item["uci"] == first for item in candidates):
-                continue
-            move = next((m for m in moves if move_to_uci(m) == first), None)
+            move = next((candidate for candidate in moves if move_to_uci(candidate) == first), None)
             if move is None:
-                continue
-            pos = Position(fen, strict_fen=True)
+                return {
+                    "stale": False, "generation": token, "fen": fen,
+                    "depth": selected_depth, "complete": False,
+                    "legalMoveCount": len(moves), "moves": [],
+                    "warning": "رفض الخادم خط MultiPV لا يطابق نقلة جذر قانونية.",
+                }
             candidates.append({
                 "uci": first,
                 "from": first[:2],
@@ -355,46 +567,59 @@ class EngineBridge:
                 "promotion": first[4:] if len(first) == 5 else None,
                 "score": info["score"],
                 "scoreText": score_text(info["score"]),
-                "depth": info["depth"],
+                "scoreShort": self._score_short(info["score"]),
+                "depth": selected_depth,
                 "pv": info["pv"],
                 "reason": move_facts(pos, move),
             })
         candidates = classify_candidates(candidates)
-        complete = len(candidates) == len(moves)
         return {
             "stale": False,
             "generation": token,
             "fen": fen,
-            "depth": depth,
-            "complete": complete,
-            "bestmove": bestmove if bestmove in allowed else (candidates[0]["uci"] if candidates else None),
+            "depth": selected_depth,
+            "complete": True,
+            "bestmove": bestmove if bestmove in set(uci_moves) else candidates[0]["uci"],
             "legalMoveCount": len(moves),
             "moves": candidates,
-            "warning": None if complete else "المحرك لم يُرجع تقييمًا لكل النقلات في هذا البحث؛ لم تُنشأ أسهم للنقلات غير المقيمة.",
+            "warning": None,
         }
+
+    @staticmethod
+    def _score_short(score):
+        value = int(score.get("value", 0))
+        if score.get("kind") == "mate":
+            return f"M{value:+d}" if value else "M0"
+        return f"{value / 100:+.2f}"
 
     def best_move(self, fen: str, depth: int = 4) -> str | None:
         token = self._begin_request()
-        search_token, _infos, bestmove = self._run_search(fen, depth, None, 1, token)
+        search_token, by_depth, bestmove = self._run_search(fen, depth, None, 1, token)
         if search_token != token or not self.token_is_current(token):
             return None
-        return None if bestmove in ("0000", "(none)") else bestmove
+        selected_depth, infos = self._complete_depth(by_depth, 1, set())
+        if selected_depth is None or not infos or not infos[0].get("pv"):
+            return None
+        candidate = infos[0]["pv"][0]
+        return candidate if bestmove in (candidate, "0000", "(none)") else candidate
 
     def close(self):
-        proc = self.process
-        if proc is None or proc.poll() is not None:
-            return
-        try:
-            if self.busy:
-                self._write("stop")
-            self._write("quit")
-            proc.wait(timeout=3)
-        except Exception:
-            proc.terminate()
+        # Invalidate first; the active search thread consumes its own bestmove.
+        self.invalidate()
+        with self.search_lock:
+            with self.state_lock:
+                session = self.session
+            if session is None:
+                return
             try:
-                proc.wait(timeout=2)
+                if session["ready"] and session["process"].poll() is None:
+                    self._write(session, "quit")
+                    session["process"].wait(timeout=2.0)
             except Exception:
-                proc.kill()
+                pass
+            finally:
+                self._terminate_session(session, force=session["process"].poll() is None)
+
 
 
 ENGINE = EngineBridge()
