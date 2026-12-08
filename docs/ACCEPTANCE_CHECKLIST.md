@@ -57,7 +57,8 @@
 - [x] Static source review completed and recorded in `docs/STATIC_SOURCE_REVIEW_V5.4.2.md` (findings only; fixes not claimed).
 - [x] Reproducible validation instructions and a hash-pinned test dependency are documented.
 - [x] CI source-completeness gate added and accepted by GitHub Actions.
-- [x] CI run #7 checked out commit `7ca69c70a73032d7afae072e724c9ea20935ae3f`, used Python 3.12.16, and failed the explicit source gate with exit code 1 after listing all eight missing paths. See `docs/EXECUTION_EVIDENCE_2026-12-08.md`.
+- [x] CI run #7 checked out commit `7ca69c70a73032d7afae072e724c9ea20935ae3f`, used Python 3.12.16, and failed the explicit source gate with exit code 1 after listing all eight missing paths.
+- [x] CI run #13 checked out branch head `0ba45c8f0193a4c146d665e52b85fb32b41564ae`, used Python 3.12.16, and independently reconfirmed the same eight missing paths; the dependent test matrix was skipped. See `docs/EXECUTION_EVIDENCE_2026-12-08.md`.
 - [ ] Exact baseline files restored from the original v5.4.1 source.
 - [ ] Invalid FEN/evaluation assertion corrected against the original test semantics.
 - [ ] Full unittest/selftest/verify/perft suite executed and passed.
