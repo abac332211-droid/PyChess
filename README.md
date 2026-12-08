@@ -46,3 +46,15 @@ The full engine and test source files were reconstructed from the repository's c
 The browser evidence workflow performs a real UCI analysis and a native pointer click on an SVG hit target without bypassing hit testing. The click is checked against the selected UCI move and its details. Each artifact includes the tested commit SHA in its evidence JSON and a SHA256SUMS manifest. A screenshot is not considered verified until the workflow for that exact commit succeeds.
 
 See docs/EDUCATIONAL_ARROWS_MVP.md for architecture, checks, and current limitations.
+
+
+## Android application
+
+An installable Android wrapper is maintained under `android/`. It embeds the existing
+Python engine with Chaquopy and runs the current Arabic web interface inside a hardened
+WebView. On Android, the UCI protocol is backed by an in-process Python worker rather
+than `subprocess.Popen`; desktop/server execution keeps the existing subprocess path.
+
+See [docs/ANDROID_APP.md](docs/ANDROID_APP.md) for architecture, build commands,
+install/update notes, permission scope, CI artifacts, and signing requirements.
+The CI-produced APK/AAB are test-signed unless distribution signing secrets are configured.

@@ -1,6 +1,7 @@
 "use strict";
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const STORAGE_KEY = "pychess.game.v1";
 const PIECES = {
   K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
   k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟"
@@ -119,7 +120,43 @@ function isCurrentRequest(request, fen, mode, square) {
     (square === undefined || square === state.selected);
 }
 
+function persistGameState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      fen: state.fen,
+      mode: state.mode,
+      lastMove: state.lastMove
+    }));
+  } catch (_) {
+    // Storage may be unavailable in a restricted WebView profile.
+  }
+}
+function restoreGameState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if (!saved || typeof saved.fen !== "string" || saved.fen.trim().split(/\s+/).length !== 6) return;
+    if (!/^[prnbqkPRNBQK1-8/]+\s+[wb]\s+[KQkq-]+\s+[a-h1-8-]+\s+\d+\s+\d+$/.test(saved.fen)) return;
+    state.fen = saved.fen;
+    state.mode = saved.mode === "play" ? "play" : "teach";
+    if (saved.lastMove && /^[a-h][1-8]$/.test(saved.lastMove.from) && /^[a-h][1-8]$/.test(saved.lastMove.to)) {
+      state.lastMove = saved.lastMove;
+    }
+    $("mode-teach").classList.toggle("active", state.mode === "teach");
+    $("mode-play").classList.toggle("active", state.mode === "play");
+    $("mode-teach").setAttribute("aria-pressed", String(state.mode === "teach"));
+    $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
+    $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
+    $("play-help").hidden = state.mode !== "play";
+    $("status").textContent = state.mode === "teach"
+      ? "استُعيدت وضعية اللعب المحفوظة؛ اختر قطعة للتحليل"
+      : "استُعيدت مباراة PyChess المحفوظة";
+  } catch (_) {
+    // Ignore invalid or unavailable persisted state and use the standard start position.
+  }
+}
+
 function renderBoard() {
+  persistGameState();
   const pieces = fenPieces(state.fen);
   const legalTargets = new Set(state.mode === "play" ? state.legalMoves.map(m => m.to) : []);
   boardEl.innerHTML = "";
@@ -767,6 +804,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
   });
 }
 
+restoreGameState();
 renderBoard();
 updateArrowToggle();
 fetch("/api/health").then(response => response.json()).then(data => {

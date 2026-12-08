@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import re
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB_ROOT = ROOT / "web"
+WEB_ROOT = Path(os.environ.get("PYCHESS_WEB_ROOT", str(ROOT / "web"))).resolve()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -205,8 +206,9 @@ class EngineBridge:
     HANDSHAKE_TIMEOUT = 10.0
     SEARCH_TIMEOUT = 90.0
 
-    def __init__(self, engine_path: Path | None = None):
+    def __init__(self, engine_path: Path | None = None, *, embedded: bool | None = None):
         self.engine_path = engine_path or ROOT / "engine.py"
+        self.embedded = (os.environ.get("PYCHESS_EMBEDDED_UCI") == "1") if embedded is None else bool(embedded)
         self.process = None
         self.output_queue: queue.Queue = queue.Queue()
         self.search_lock = threading.Lock()
@@ -310,16 +312,20 @@ class EngineBridge:
         if session is not None:
             self._shutdown_session(session)
         try:
-            proc = subprocess.Popen(
-                [sys.executable, "-u", str(self.engine_path)],
-                cwd=str(ROOT),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                bufsize=1,
-            )
+            if self.embedded:
+                from .embedded_uci import EmbeddedUCIProcess
+                proc = EmbeddedUCIProcess()
+            else:
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", str(self.engine_path)],
+                    cwd=str(ROOT),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    bufsize=1,
+                )
         except OSError as exc:
             raise RuntimeError("Failed to start UCI engine process") from exc
         with self.state_lock:
@@ -349,6 +355,8 @@ class EngineBridge:
         try:
             self._write("uci", session)
             self._wait_for(session, "uciok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
+            if self.embedded:
+                self._write("setoption name Hash value 16", session)
             self._write("setoption name OwnBook value false", session)
             self._write("isready", session)
             self._wait_for(session, "readyok", time.monotonic() + self.HANDSHAKE_TIMEOUT)

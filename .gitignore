@@ -2,3 +2,11 @@ __pycache__/
 *.py[cod]
 .venv/
 artifacts/
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.jks
+*.keystore
+android/app/src/main/assets/web/

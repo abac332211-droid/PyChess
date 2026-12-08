@@ -183,7 +183,8 @@ def stop_active_search(engine, superseded=False):
             engine.active_searcher = None
 
 
-def handle_go(engine, pos, go_info):
+def handle_go(engine, pos, go_info, output_stream=None):
+    output_stream = output_stream or sys.stdout
     stop_active_search(engine, superseded=True)
     pos_copy = clone_position(pos)
     is_ponder = go_info["is_ponder"]
@@ -192,9 +193,9 @@ def handle_go(engine, pos, go_info):
     if not is_ponder and not is_infinite and engine.own_book and go_info["searchmoves"] is None:
         bm = engine.book.probe(pos_copy, deterministic=engine.deterministic)
         if bm is not None:
-            print("info string book move")
-            print(f"bestmove {move_to_uci(bm)}")
-            sys.stdout.flush()
+            print("info string book move", file=output_stream)
+            print(f"bestmove {move_to_uci(bm)}", file=output_stream)
+            output_stream.flush()
             return None
 
     searcher = Searcher(
@@ -203,6 +204,7 @@ def handle_go(engine, pos, go_info):
         searchmoves=go_info["searchmoves"], mate_limit=go_info["mate_limit"],
         is_ponder=is_ponder, is_infinite=is_infinite,
         real_budget=go_info["real_budget"] if is_ponder else None,
+        output_stream=output_stream,
     )
     with engine.lock:
         engine.active_searcher = searcher
@@ -216,10 +218,10 @@ def handle_go(engine, pos, go_info):
             if searcher.superseded:
                 return
             el = max(int((time.monotonic() - searcher.start) * 1000), 1)
-            print(f"info nodes {searcher.nodes} time {el}")
+            print(f"info nodes {searcher.nodes} time {el}", file=output_stream)
             pm = f" ponder {move_to_uci(best_pv[1])}" if (engine.ponder and best and len(best_pv) > 1) else ""
-            print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}")
-            sys.stdout.flush()
+            print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}", file=output_stream)
+            output_stream.flush()
         finally:
             searcher.search_completed_event.set()
             with engine.lock:
@@ -233,7 +235,8 @@ def handle_go(engine, pos, go_info):
     return searcher
 
 
-def handle_setoption(engine, tokens):
+def handle_setoption(engine, tokens, error_stream=None):
+    error_stream = error_stream or sys.stderr
     if len(tokens) < 4 or tokens[0].lower() != "setoption" or tokens[1].lower() != "name":
         return
     try:
@@ -254,14 +257,14 @@ def handle_setoption(engine, tokens):
         except ValueError:
             return
         if req_mb < 1 or req_mb > MAX_HASH_MB:
-            print(f"info string Hash={req_mb} out of bounds [1, {MAX_HASH_MB}]; clamping", file=sys.stderr)
+            print(f"info string Hash={req_mb} out of bounds [1, {MAX_HASH_MB}]; clamping", file=error_stream)
         mb = max(1, min(req_mb, MAX_HASH_MB))
         try:
             actual_mb, n = engine.tt.resize(mb)
             engine.hash_mb = mb
-            print(f"info string Hash={mb}MB requested -> {actual_mb:.1f}MB allocated ({n} entries, {100 * actual_mb / mb:.0f}%)", file=sys.stderr)
+            print(f"info string Hash={mb}MB requested -> {actual_mb:.1f}MB allocated ({n} entries, {100 * actual_mb / mb:.0f}%)", file=error_stream)
         except MemoryError as e:
-            print(f"info string {e}", file=sys.stderr)
+            print(f"info string {e}", file=error_stream)
     elif name == "multipv":
         try:
             engine.multipv = max(1, min(int(value), 64))
@@ -275,7 +278,7 @@ def handle_setoption(engine, tokens):
         engine.syzygy.set_path(value if value != "<empty>" else None)
     elif name == "uci_chess960":
         if value.lower() in ("true", "1"):
-            print("info string Chess960 not supported; ignoring", file=sys.stderr)
+            print("info string Chess960 not supported; ignoring", file=error_stream)
         engine.chess960 = False
     elif name == "threads":
         try:
@@ -283,7 +286,7 @@ def handle_setoption(engine, tokens):
         except ValueError:
             req = 1
         if req > 1:
-            print("info string Threads > 1 not supported in Python; clamped to 1", file=sys.stderr)
+            print("info string Threads > 1 not supported in Python; clamped to 1", file=error_stream)
         engine.threads = 1
     elif name == "ponder":
         engine.ponder = value.lower() in ("true", "1")
@@ -297,11 +300,15 @@ def handle_setoption(engine, tokens):
             load_eval_file(value)
 
 
-def uci_loop(engine=None, input_stream=None):
+def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=None):
     if engine is None:
         engine = EngineState()
     if input_stream is None:
         input_stream = sys.stdin
+    if output_stream is None:
+        output_stream = sys.stdout
+    if error_stream is None:
+        error_stream = sys.stderr
 
     pos = Position()
     for raw in input_stream:
@@ -312,36 +319,36 @@ def uci_loop(engine=None, input_stream=None):
             parts = line.split()
             cmd = parts[0]
             if line == "uci":
-                print("id name PyChess v5.4.5")
-                print("id author You")
-                print(f"option name Hash type spin default 32 min 1 max {MAX_HASH_MB}")
-                print("option name Threads type spin default 1 min 1 max 1")
-                print("option name MultiPV type spin default 1 min 1 max 64")
-                print("option name Ponder type check default false")
-                print("option name OwnBook type check default true")
-                print("option name Deterministic type check default false")
-                print("option name Move Overhead type spin default 30 min 0 max 5000")
-                print("option name SyzygyPath type string default <empty>")
-                print("option name EvalFile type string default <empty>")
-                print("uciok")
+                print("id name PyChess v5.4.5", file=output_stream)
+                print("id author You", file=output_stream)
+                print(f"option name Hash type spin default 32 min 1 max {MAX_HASH_MB}", file=output_stream)
+                print("option name Threads type spin default 1 min 1 max 1", file=output_stream)
+                print("option name MultiPV type spin default 1 min 1 max 64", file=output_stream)
+                print("option name Ponder type check default false", file=output_stream)
+                print("option name OwnBook type check default true", file=output_stream)
+                print("option name Deterministic type check default false", file=output_stream)
+                print("option name Move Overhead type spin default 30 min 0 max 5000", file=output_stream)
+                print("option name SyzygyPath type string default <empty>", file=output_stream)
+                print("option name EvalFile type string default <empty>", file=output_stream)
+                print("uciok", file=output_stream)
             elif line == "isready":
-                print("readyok")
+                print("readyok", file=output_stream)
             elif line == "ucinewgame":
                 stop_active_search(engine, superseded=True)
                 engine.tt.clear()
                 pos = Position()
             elif cmd == "setoption":
-                handle_setoption(engine, parts)
+                handle_setoption(engine, parts, error_stream)
             elif line == "register":
-                print("registration ok")
+                print("registration ok", file=output_stream)
             elif line == "d":
-                print(f"FEN: {pos.to_fen()}\nHash: {pos.hash:016x}")
+                print(f"FEN: {pos.to_fen()}\nHash: {pos.hash:016x}", file=output_stream)
                 for r in range(8):
-                    print(" ".join(pos.board[r * 8:(r + 1) * 8]))
+                    print(" ".join(pos.board[r * 8:(r + 1) * 8]), file=output_stream)
             elif cmd == "position":
                 pos = parse_position_command(parts)
             elif cmd == "go":
-                handle_go(engine, pos, parse_go(pos, parts, move_overhead_ms=engine.move_overhead_ms))
+                handle_go(engine, pos, parse_go(pos, parts, move_overhead_ms=engine.move_overhead_ms), output_stream)
             elif line == "ponderhit":
                 with engine.lock:
                     s = engine.active_searcher
@@ -357,7 +364,7 @@ def uci_loop(engine=None, input_stream=None):
                 stop_active_search(engine, superseded=True)
                 break
         except Exception as e:
-            print(f"info string error: {e}", file=sys.stderr)
-        sys.stdout.flush()
+            print(f"info string error: {e}", file=error_stream)
+        output_stream.flush()
     # EOF is a shutdown event too: cancel and join any active searcher.
     stop_active_search(engine, superseded=True)

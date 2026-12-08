@@ -1,0 +1,166 @@
+name: PyChess Android APK and AAB
+
+on:
+  push:
+    branches:
+      - android/offline-app-2026-12-08
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-emulator-test:
+    name: Python validation, Android build and emulator tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Validate Python engine and HTTP service
+        run: |
+          python -m pip install --require-hashes -r requirements-test.txt
+          python -m compileall -q engine.py pychess_engine educational_arrows tests
+          python -m unittest discover -v
+          python engine.py selftest
+          python engine.py verify
+          python engine.py perft
+
+      - name: Install Android API 36 and emulator image
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
+
+      - name: Configure persistent distribution signing when supplied
+        env:
+          PYCHESS_UPLOAD_KEYSTORE_BASE64: ${{ secrets.PYCHESS_UPLOAD_KEYSTORE_BASE64 }}
+          PYCHESS_UPLOAD_STORE_PASSWORD: ${{ secrets.PYCHESS_UPLOAD_STORE_PASSWORD }}
+          PYCHESS_UPLOAD_KEY_ALIAS: ${{ secrets.PYCHESS_UPLOAD_KEY_ALIAS }}
+          PYCHESS_UPLOAD_KEY_PASSWORD: ${{ secrets.PYCHESS_UPLOAD_KEY_PASSWORD }}
+        run: |
+          if [ -n "$PYCHESS_UPLOAD_KEYSTORE_BASE64" ] &&
+             [ -n "$PYCHESS_UPLOAD_STORE_PASSWORD" ] &&
+             [ -n "$PYCHESS_UPLOAD_KEY_ALIAS" ] &&
+             [ -n "$PYCHESS_UPLOAD_KEY_PASSWORD" ]; then
+            printf '%s' "$PYCHESS_UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pychess-upload.jks"
+            {
+              echo "PYCHESS_UPLOAD_STORE_FILE=$RUNNER_TEMP/pychess-upload.jks"
+              echo "PYCHESS_UPLOAD_STORE_PASSWORD=$PYCHESS_UPLOAD_STORE_PASSWORD"
+              echo "PYCHESS_UPLOAD_KEY_ALIAS=$PYCHESS_UPLOAD_KEY_ALIAS"
+              echo "PYCHESS_UPLOAD_KEY_PASSWORD=$PYCHESS_UPLOAD_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Signing mode: persistent distribution key"
+          else
+            echo "Signing mode: runner-generated Android debug/test key"
+          fi
+
+      - name: Build debug APK, installable release APK and Play bundle
+        run: |
+          gradle -p android --no-daemon :app:assembleDebug :app:assembleRelease :app:bundleRelease
+
+      - name: Verify signatures and prepare checksums
+        run: |
+          mkdir -p artifacts/apk artifacts/aab artifacts/reports
+          cp android/app/build/outputs/apk/release/app-release.apk artifacts/apk/PyChess-v0.1.0-test.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab artifacts/aab/PyChess-v0.1.0-test.aab
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose artifacts/apk/PyChess-v0.1.0-test.apk
+          jarsigner -verify -verbose -certs artifacts/aab/PyChess-v0.1.0-test.aab >/dev/null
+          gradle -p android --version > artifacts/reports/gradle-version.txt
+          java -version 2> artifacts/reports/java-version.txt
+          python --version > artifacts/reports/python-version.txt
+          adb version > artifacts/reports/adb-version.txt
+          sdkmanager --list_installed > artifacts/reports/android-sdk-packages.txt
+          {
+            echo "Commit: $GITHUB_SHA"
+            echo "Application ID: org.abac332211.pychess"
+            echo "Version: 0.1.0 (versionCode 1)"
+            echo "minSdk: 24; targetSdk: 36"
+            echo "Chaquopy: 17.2.0; embedded Python: 3.12"
+            if [ -n "${PYCHESS_UPLOAD_STORE_FILE:-}" ]; then
+              echo "Signing: configured persistent upload keystore"
+            else
+              echo "Signing: runner-generated Android debug/test keystore (not production)"
+            fi
+            echo "Build tasks: assembleDebug, assembleRelease, bundleRelease"
+          } > artifacts/reports/build-info.txt
+          (cd artifacts/apk && sha256sum PyChess-v0.1.0-test.apk > SHA256SUMS)
+          (cd artifacts/aab && sha256sum PyChess-v0.1.0-test.aab > SHA256SUMS)
+          cat artifacts/apk/SHA256SUMS
+          cat artifacts/aab/SHA256SUMS
+
+      - name: Test the app on an offline Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: |
+            adb shell svc wifi disable || true
+            adb shell svc data disable || true
+            gradle -p android --no-daemon :app:connectedDebugAndroidTest
+
+            # Install and launch the exact release APK attached below.
+            adb install -r artifacts/apk/PyChess-v0.1.0-test.apk
+            adb shell am force-stop org.abac332211.pychess
+            adb shell monkey -p org.abac332211.pychess 1
+            sleep 8
+            adb shell dumpsys activity activities > artifacts/reports/release-activity.txt
+            adb shell pidof org.abac332211.pychess > artifacts/reports/release-process.txt
+            adb logcat -d -t 5000 > artifacts/reports/emulator-logcat.txt
+            test -s artifacts/reports/release-process.txt
+            cp -R android/app/build/reports/androidTests artifacts/reports/ || true
+            cp -R android/app/build/outputs/androidTest-results artifacts/reports/ || true
+
+      - name: Upload installable APK
+        if: always() && hashFiles('artifacts/apk/PyChess-v0.1.0-test.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: PyChess-Android-APK
+          path: artifacts/apk/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Google Play AAB
+        if: always() && hashFiles('artifacts/aab/PyChess-v0.1.0-test.aab') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: PyChess-Android-AAB
+          path: artifacts/aab/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload build and emulator validation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PyChess-Android-Validation-Reports
+          path: artifacts/reports/
+          if-no-files-found: warn
+          retention-days: 90
