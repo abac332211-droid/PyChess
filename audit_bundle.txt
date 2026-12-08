@@ -3325,3 +3325,903 @@ class TestUCIConcurrency(unittest.TestCase):
         finally:
             os.remove(eval_path)
 
+
+=== FILE: tests/test_zobrist_and_moves.py | GITHUB_BLOB_SHA1: f25f4278d28a7a02cd50f01812ec1955ce4c0f65 ===
+import random
+import unittest
+from pychess_engine.constants import START_FEN, compute_zobrist
+from pychess_engine.position import Position, move_to_uci
+
+try:
+    import chess
+    HAS_CHESS = True
+except ImportError:
+    HAS_CHESS = False
+
+
+def assert_full_state(tc, pos, label):
+    tc.assertEqual(pos.hash, compute_zobrist(pos.board, pos.turn, pos.castling, pos.ep), f"{label}: zobrist mismatch")
+    tc.assertTrue(pos.history and pos.history[-1] == pos.hash, f"{label}: history tail mismatch")
+
+
+class TestZobristAndMoves(unittest.TestCase):
+    FENS = [
+        START_FEN, "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+        "4k3/8/8/2pP4/8/8/8/4K3 w - c6 0 1",
+    ]
+
+    def test_forward_and_restore_all_legal_moves(self):
+        for fen in self.FENS:
+            pos = Position(fen)
+            h0, fen0, hist0 = pos.hash, pos.to_fen(), pos.history[:]
+            assert_full_state(self, pos, "init")
+            legal = pos.legal_moves()
+            self.assertEqual((pos.hash, pos.to_fen(), pos.history), (h0, fen0, hist0))
+            for m in legal:
+                u = move_to_uci(m)
+                undo = pos.make_move(m)
+                assert_full_state(self, pos, f"after make_move({u})")
+                pos.unmake_move(m, undo)
+                assert_full_state(self, pos, f"after unmake_move({u})")
+                self.assertEqual((pos.hash, pos.to_fen(), pos.history), (h0, fen0, hist0))
+
+    def test_random_playout_and_reverse_unmake(self):
+        rng = random.Random(2026)
+        for seed_fen in self.FENS:
+            pos = Position(seed_fen)
+            snapshots, stack = [], []
+            for _ in range(30):
+                legal = pos.legal_moves()
+                if not legal:
+                    break
+                snapshots.append((pos.hash, pos.to_fen(), pos.history[:]))
+                m = rng.choice(legal)
+                undo = pos.make_move(m)
+                assert_full_state(self, pos, f"random step {move_to_uci(m)}")
+                stack.append((m, undo))
+            while stack:
+                m, undo = stack.pop()
+                eh, ef, ehist = snapshots.pop()
+                pos.unmake_move(m, undo)
+                assert_full_state(self, pos, f"reverse unmake {move_to_uci(m)}")
+                self.assertEqual((pos.hash, pos.to_fen(), pos.history), (eh, ef, ehist))
+
+    @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
+    def test_random_games_match_python_chess(self):
+        rng = random.Random(99)
+        for _ in range(15):
+            pos, board = Position(START_FEN), chess.Board()
+            for _ in range(40):
+                eng_moves = sorted(move_to_uci(m) for m in pos.legal_moves())
+                ref_moves = sorted(m.uci() for m in board.legal_moves)
+                self.assertEqual(eng_moves, ref_moves, f"Mismatch at {pos.to_fen()}")
+                if not eng_moves:
+                    break
+                chosen = rng.choice(eng_moves)
+                for m in pos.legal_moves():
+                    if move_to_uci(m) == chosen:
+                        pos.make_move(m)
+                        break
+                board.push_uci(chosen)
+
+=== FILE: tools/capture_mvp.py | GITHUB_BLOB_SHA1: 53578e06827478ce8cadf43c9232610512cca995 ===
+#!/usr/bin/env python3
+"""Run the local MVP with a real UCI search and save a browser evidence screenshot."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACTS = ROOT / "artifacts"
+ARTIFACTS.mkdir(exist_ok=True)
+
+
+def wait_for_server(url: str, process: subprocess.Popen):
+    for _ in range(90):
+        if process.poll() is not None:
+            raise RuntimeError("MVP server exited before becoming ready")
+        try:
+            with urllib.request.urlopen(url, timeout=1) as response:
+                if response.status == 200:
+                    return
+        except Exception:
+            time.sleep(1)
+    raise TimeoutError("MVP server did not become ready")
+
+
+def main():
+    port = int(os.environ.get("PCHESS_PORT", "8765"))
+    base_url = f"http://127.0.0.1:{port}"
+    server = subprocess.Popen(
+        [sys.executable, "-m", "educational_arrows.server", "--port", str(port)],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.STDOUT,
+    )
+    errors = []
+    try:
+        wait_for_server(base_url + "/api/health", server)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base_url, wait_until="networkidle")
+            page.locator("#sq-e2").click()
+            page.locator("#move-list .move-option").nth(1).wait_for(timeout=120000)
+            page.wait_for_function(
+                "() => document.querySelectorAll('#arrows .arrow-path').length === 2",
+                timeout=120000,
+            )
+            page.locator("#busy").wait_for(state="hidden", timeout=15000)
+            options = page.locator("#move-list .move-option")
+            assert options.count() == 2, f"Expected two legal e2 pawn moves, got {options.count()}"
+            # Select the SVG arrow itself, not only the text row below the board.
+            arrow = page.locator("#arrows .arrow-path").first
+            clicked_uci = arrow.get_attribute("data-uci")
+            arrow.click(force=True)
+            page.wait_for_function(
+                "() => document.querySelector('#move-detail h2')?.textContent?.trim().length > 0",
+                timeout=10000,
+            )
+            detail_uci = page.locator("#move-detail h2").inner_text()
+            pv_text = page.locator(".detail-line").inner_text()
+            assert detail_uci == clicked_uci, f"SVG arrow selected {detail_uci}, expected {clicked_uci}"
+            assert pv_text.startswith(clicked_uci), f"Expected selected move PV to start {clicked_uci}, got {pv_text}"
+            assert page.locator("#move-detail .alternative").count() == 1, "Expected an alternative comparison"
+            assert page.locator("#move-detail .detail-score").count() == 1, "Expected visible move score"
+            assert "عمق" in page.locator("#move-detail .depth-pill").inner_text()
+            screenshot = ARTIFACTS / "educational-arrows-mvp.png"
+            page.screenshot(path=str(screenshot), full_page=True)
+            evidence = {
+                "position": "start position",
+                "selected_piece": "e2",
+                "legal_move_count": options.count(),
+                "arrows_rendered": page.locator("#arrows .arrow-path").count(),
+                "svg_arrow_clicked": clicked_uci,
+                "detail_move": detail_uci,
+                "selected_pv": pv_text,
+                "selected_score": page.locator(".detail-score").inner_text(),
+                "alternative_visible": True,
+                "depth_visible": page.locator("#move-detail .depth-pill").inner_text(),
+                "screenshot": str(screenshot.relative_to(ROOT)),
+            }
+
+            # Changing the selected piece must replace, not mix, the old arrow set.
+            page.locator("#sq-d2").click()
+            page.wait_for_function(
+                "() => { const p = [...document.querySelectorAll('#arrows .arrow-path')]; "
+                "return p.length === 2 && p.every(x => x.dataset.uci.startsWith('d2')); }",
+                timeout=120000,
+            )
+            evidence["second_selection"] = "d2; only d2-origin arrows remained"
+
+            # Hold a completed real-UCI response until after switching modes.
+            page.evaluate("""
+                () => {
+                    const originalFetch = window.fetch.bind(window);
+                    window.__delayNextAnalysis = true;
+                    window.__analysisResponseCaptured = false;
+                    window.__releaseDelayedAnalysis = null;
+                    window.fetch = async (...args) => {
+                        const response = await originalFetch(...args);
+                        const url = typeof args[0] === "string" ? args[0] : args[0].url;
+                        if (url === "/api/analyze" && window.__delayNextAnalysis) {
+                            window.__delayNextAnalysis = false;
+                            window.__analysisResponseCaptured = true;
+                            await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
+                        }
+                        return response;
+                    };
+                }
+            """)
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__analysisResponseCaptured === true",
+                timeout=120000,
+            )
+            page.locator("#mode-play").click()
+            page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
+            page.wait_for_timeout(250)
+            assert page.locator("#arrows .arrow-path").count() == 0, "Stale analysis repopulated arrows after switching modes"
+            assert "اختر قطعة بيضاء ثم مربعًا قانونيًا" in page.locator("#move-list").inner_text(), "Stale analysis overwrote play-mode instructions"
+            evidence["stale_response"] = "Completed UCI response released after switching to play mode; no stale moves or arrows rendered."
+
+            # Exercise ordinary play: white e2-e4 followed by a legal engine reply.
+            page.locator("#reset-board").click()
+            page.locator("#sq-e2").click()
+            page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
+            page.locator("#sq-e4").click()
+            page.wait_for_function(
+                "() => document.querySelector('#status').textContent.includes('رد المحرك')",
+                timeout=120000,
+            )
+            evidence["play_mode"] = page.locator("#status").inner_text()
+            browser.close()
+        if errors:
+            raise AssertionError("Browser runtime errors: " + "; ".join(errors))
+        (ARTIFACTS / "educational-arrows-evidence.json").write_text(
+            json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(json.dumps(evidence, ensure_ascii=False, indent=2))
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait(timeout=2)
+
+
+if __name__ == "__main__":
+    main()
+
+=== FILE: web/app.js | GITHUB_BLOB_SHA1: 42f70f638196084731b39a6238c4151fb975fdf5 ===
+"use strict";
+
+const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const PIECES = {
+  K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
+  k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟"
+};
+const state = {
+  fen: START_FEN, mode: "teach", selected: null, moves: [], legalMoves: [],
+  selectedMove: null, arrowsVisible: true, requestId: 0, busy: false,
+  lastMove: null, analysisController: null
+};
+
+const $ = (id) => document.getElementById(id);
+const boardEl = $("board");
+const arrowsEl = $("arrows");
+const arrowLayer = $("arrow-layer");
+
+function fenPieces(fen) {
+  const rows = fen.split(" ")[0].split("/");
+  const pieces = Array(64).fill(".");
+  rows.forEach((row, r) => {
+    let file = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) file += Number(ch);
+      else { pieces[r * 8 + file] = ch; file += 1; }
+    }
+  });
+  return pieces;
+}
+function sideToMove() { return (state.fen.split(" ")[1] || "w") === "w" ? "الأبيض" : "الأسود"; }
+function squareIndex(square) { return (8 - Number(square[1])) * 8 + square.charCodeAt(0) - 97; }
+function squareName(index) { return String.fromCharCode(97 + index % 8) + String(8 - Math.floor(index / 8)); }
+function currentTurnIsWhite() { return state.fen.split(" ")[1] === "w"; }
+function isOwnPiece(piece) { return piece !== "." && (piece === piece.toUpperCase()) === currentTurnIsWhite(); }
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
+
+function renderBoard() {
+  const pieces = fenPieces(state.fen);
+  const legalTargets = new Set(state.mode === "play" ? state.legalMoves.map(m => m.to) : []);
+  boardEl.innerHTML = "";
+  pieces.forEach((piece, index) => {
+    const row = Math.floor(index / 8);
+    const file = index % 8;
+    const square = squareName(index);
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "square " + ((row + file) % 2 === 0 ? "dark" : "light");
+    cell.dataset.square = square;
+    cell.id = "sq-" + square;
+    cell.setAttribute("role", "gridcell");
+    cell.setAttribute("aria-label", square + (piece === "." ? " empty" : " " + piece));
+    if (state.selected === square) cell.classList.add("selected");
+    if (state.lastMove && state.lastMove.from === square) cell.classList.add("last-from");
+    if (state.lastMove && state.lastMove.to === square) cell.classList.add("last-to");
+    if (piece !== ".") {
+      const span = document.createElement("span");
+      span.className = "piece " + (piece === piece.toUpperCase() ? "white" : "black");
+      span.textContent = PIECES[piece] || piece;
+      cell.appendChild(span);
+    }
+    if (legalTargets.has(square)) {
+      const dot = document.createElement("span");
+      dot.className = "legal-dot";
+      cell.appendChild(dot);
+    }
+    if (row === 7) {
+      const coord = document.createElement("span");
+      coord.className = "coord file";
+      coord.textContent = String.fromCharCode(97 + file);
+      cell.appendChild(coord);
+    }
+    if (file === 0) {
+      const coord = document.createElement("span");
+      coord.className = "coord rank";
+      coord.textContent = String(8 - row);
+      cell.appendChild(coord);
+    }
+    cell.addEventListener("click", () => onSquareClick(square));
+    boardEl.appendChild(cell);
+  });
+  $("position-label").textContent = "الدور: " + sideToMove();
+  drawArrows();
+}
+
+function coord(square) {
+  const file = square.charCodeAt(0) - 97;
+  const row = 8 - Number(square[1]);
+  return { x: file * 100 + 50, y: row * 100 + 50 };
+}
+function drawArrows() {
+  arrowsEl.innerHTML = "";
+  arrowLayer.style.display = state.arrowsVisible && state.mode === "teach" ? "block" : "none";
+  if (!state.arrowsVisible || state.mode !== "teach" || !state.moves.length || !state.selected) return;
+  const ns = "http://www.w3.org/2000/svg";
+  state.moves.forEach((move) => {
+    const a = coord(move.from);
+    const b = coord(move.to);
+    const line = document.createElementNS(ns, "path");
+    line.setAttribute("d", "M " + a.x + " " + a.y + " L " + b.x + " " + b.y);
+    line.setAttribute("class", "arrow-path " + move.color + (state.selectedMove === move.uci ? " active" : ""));
+    line.setAttribute("marker-end", "url(#head-" + move.color + ")");
+    line.dataset.uci = move.uci;
+    line.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showMove(move.uci);
+    });
+    arrowsEl.appendChild(line);
+
+    const label = document.createElementNS(ns, "text");
+    label.setAttribute("x", b.x);
+    label.setAttribute("y", b.y - 15);
+    label.setAttribute("class", "arrow-label");
+    label.textContent = move.scoreText;
+    arrowsEl.appendChild(label);
+  });
+}
+
+function setBusy(value) {
+  state.busy = value;
+  $("busy").hidden = !value;
+  $("toggle-arrows").disabled = value && !state.moves.length;
+}
+function clearAnalysis(message) {
+  state.moves = [];
+  state.selectedMove = null;
+  state.legalMoves = [];
+  $("move-count").textContent = "0";
+  $("move-list").className = "move-list empty";
+  $("move-list").textContent = message || "اختر قطعة من الرقعة لبدء التحليل";
+  $("analysis-depth").textContent = "لم يبدأ التحليل";
+  $("analysis-warning").hidden = true;
+  $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>';
+  $("toggle-arrows").disabled = true;
+  drawArrows();
+}
+
+async function postJson(url, payload, signal) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.error || "تعذر إكمال الطلب");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+async function analyzeSelected() {
+  if (!state.selected || state.mode !== "teach") return;
+  const request = ++state.requestId;
+  const fenAtStart = state.fen;
+  const squareAtStart = state.selected;
+  state.moves = [];
+  state.selectedMove = null;
+  $("move-list").className = "move-list empty";
+  $("move-list").textContent = "يحلل المحرك النقلات القانونية...";
+  $("move-count").textContent = "…";
+  $("analysis-warning").hidden = true;
+  $("analysis-depth").textContent = "قيد التحليل";
+  setBusy(true);
+  drawArrows();
+  const controller = new AbortController();
+  state.analysisController = controller;
+  try {
+    const result = await postJson("/api/analyze", {
+      fen: fenAtStart, from: squareAtStart, depth: Number($("depth").value)
+    }, controller.signal);
+    if (request !== state.requestId || fenAtStart !== state.fen || squareAtStart !== state.selected) return;
+    if (result.stale) return;
+    state.moves = result.moves || [];
+    $("move-count").textContent = String(state.moves.length);
+    $("analysis-depth").textContent = "عمق " + result.depth;
+    $("toggle-arrows").disabled = state.moves.length === 0;
+    if (result.warning) {
+      $("analysis-warning").textContent = result.warning;
+      $("analysis-warning").hidden = false;
+    }
+    if (state.moves.length) {
+      // The server orders typed CP/mate scores without mixing their units.
+      renderMoveList();
+      showMove(state.moves[0].uci);
+      $("status").textContent = result.complete
+        ? "عُثر على " + result.legalMoveCount + " نقلة قانونية لهذه القطعة"
+        : "ظهرت النقلات التي قيّمها المحرك فقط؛ بعض النقلات لم تحصل على تقييم.";
+    } else {
+      $("move-list").className = "move-list empty";
+      $("move-list").textContent = "لا توجد نقلات قانونية لهذه القطعة في هذا الوضع";
+      $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">لا توجد نقلة لعرضها</p>';
+      drawArrows();
+    }
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (request !== state.requestId) return;
+    $("move-list").className = "move-list empty";
+    $("move-list").textContent = error.message;
+    $("analysis-depth").textContent = "تعذر التحليل";
+    $("status").textContent = error.message;
+  } finally {
+    if (request === state.requestId) setBusy(false);
+  }
+}
+
+function colorDot(color) { return '<i class="swatch ' + escapeHtml(color) + '"></i>'; }
+
+function renderMoveList() {
+  const list = $("move-list");
+  list.className = "move-list";
+  list.innerHTML = "";
+  state.moves.forEach((move, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "move-option" + (state.selectedMove === move.uci ? " active" : "");
+    button.dataset.uci = move.uci;
+    const difference = index === 0 ? "الأفضل لهذه القطعة" : (move.relativeLabel || "نتيجة مختلفة");
+    button.innerHTML = colorDot(move.color) + "<strong>" + escapeHtml(move.uci) +
+      "</strong><span class=\"move-score\">" + escapeHtml(move.scoreText) +
+      "</span><small>" + escapeHtml(difference) + "</small>";
+    button.addEventListener("click", () => showMove(move.uci));
+    list.appendChild(button);
+  });
+}
+
+function showMove(uci) {
+  const move = state.moves.find(item => item.uci === uci);
+  if (!move) return;
+  state.selectedMove = uci;
+  renderMoveList();
+  drawArrows();
+  const alternative = state.moves.find(item => item.uci !== uci);
+  const moveIndex = state.moves.findIndex(item => item.uci === uci);
+  const rankText = moveIndex === 0
+    ? "أفضل نقلة لهذه القطعة ضمن التحليل الحالي."
+    : "هذه مقارنة نسبية بين النقلات القانونية للقطعة المحددة فقط.";
+  const diffText = move.relativeText || "لا تتوفر مقارنة رقمية موثوقة لهذه النتيجة.";
+  const pv = (move.pv || []).join("  →  ");
+  let altHtml;
+  if (alternative) {
+    altHtml = '<div class="alternative"><strong>أفضل بديل للمقارنة</strong><span dir="ltr">' +
+      escapeHtml(alternative.uci) + " · " + escapeHtml(alternative.scoreText) +
+      " · عمق " + escapeHtml(alternative.depth) +
+      '</span><p class="detail-copy">' + escapeHtml(alternative.relativeText || alternative.reason) + "</p></div>";
+  } else {
+    altHtml = '<div class="alternative"><strong>المقارنة</strong><span>لا يوجد بديل قانوني آخر لهذه القطعة.</span></div>';
+  }
+  $("move-detail").innerHTML =
+    '<div class="panel-title"><h2>' + escapeHtml(move.uci) +
+    '</h2><span class="depth-pill">عمق ' + move.depth + '</span></div>' +
+    '<p class="rank-statement">' + escapeHtml(rankText) + '</p>' +
+    '<div class="score-caption">التقييم المطلق للموقف بحسب المحرك، من جهة اللاعب صاحب الدور</div>' +
+    '<div class="detail-score">' + escapeHtml(move.scoreText) + '</div>' +
+    '<p class="detail-copy"><strong>الأفضلية النسبية داخل نقلات هذه القطعة:</strong> ' + escapeHtml(diffText) + '</p>' +
+    '<div class="detail-line">' + escapeHtml(pv || "لم يُرجع المحرك خطًا رئيسيًا") + '</div>' +
+    '<p class="detail-copy"><strong>وقائع النقلة:</strong> ' + escapeHtml(move.reason) + '</p>' + altHtml;
+}
+
+async function selectEducationalPiece(square) {
+  const piece = fenPieces(state.fen)[squareIndex(square)];
+  if (!isOwnPiece(piece)) {
+    state.requestId += 1;
+    if (state.analysisController) state.analysisController.abort();
+    postJson("/api/cancel", {}).catch(() => {});
+    setBusy(false);
+    state.selected = null;
+    clearAnalysis("اختر قطعة من صاحب الدور لبدء التحليل");
+    $("status").textContent = "اختر قطعة من صاحب الدور الحالي";
+    renderBoard();
+    return;
+  }
+  state.requestId += 1;
+  if (state.analysisController) state.analysisController.abort();
+  state.selected = square;
+  clearAnalysis("يستعد المحرك لتحليل هذه القطعة...");
+  $("status").textContent = "تم تحديد " + square + "؛ يجري استخراج النقلات القانونية وتحليلها";
+  renderBoard();
+  await analyzeSelected();
+}
+
+async function selectPlayPiece(square) {
+  const piece = fenPieces(state.fen)[squareIndex(square)];
+  if (state.selected) {
+    const matching = state.legalMoves.find(move => move.to === square);
+    if (matching) { await playMove(matching.uci); return; }
+  }
+  if (!isOwnPiece(piece)) {
+    state.selected = null;
+    state.legalMoves = [];
+    renderBoard();
+    return;
+  }
+  state.requestId += 1;
+  state.selected = square;
+  clearAnalysis("اختر مربعًا مضاءً لإتمام النقلة");
+  try {
+    const data = await postJson("/api/legal", { fen: state.fen, from: square });
+    if (square !== state.selected) return;
+    state.legalMoves = data.moves || [];
+    $("move-count").textContent = String(state.legalMoves.length);
+    $("move-list").className = "move-list empty";
+    $("move-list").textContent = state.legalMoves.length ? "اختر أحد المربعات المعلّمة على الرقعة" : "لا توجد نقلات قانونية";
+    $("analysis-depth").textContent = "قانونية فقط";
+    renderBoard();
+  } catch (error) {
+    $("status").textContent = error.message;
+  }
+}
+
+async function onSquareClick(square) {
+  if (state.mode === "teach") await selectEducationalPiece(square);
+  else await selectPlayPiece(square);
+}
+
+async function playMove(uci) {
+  const request = ++state.requestId;
+  const oldFen = state.fen;
+  state.selected = null;
+  state.legalMoves = [];
+  state.moves = [];
+  state.selectedMove = null;
+  setBusy(true);
+  clearAnalysis("تم إرسال النقلة إلى المحرك...");
+  $("status").textContent = "ينفّذ المحرك النقلة ويرد بالأسود...";
+  renderBoard();
+  try {
+    const result = await postJson("/api/play", {
+      fen: oldFen, move: uci, depth: Math.max(3, Number($("depth").value))
+    });
+    if (request !== state.requestId || oldFen !== state.fen) return;
+    state.fen = result.fen;
+    state.lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
+    if (result.engineMove) {
+      $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove;
+      state.lastMove = { from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4) };
+    } else {
+      $("status").textContent = result.message || "لا توجد نقلة رد قانونية";
+    }
+    renderBoard();
+  } catch (error) {
+    if (request === state.requestId) $("status").textContent = error.message;
+  } finally {
+    if (request === state.requestId) setBusy(false);
+  }
+}
+
+function setMode(mode) {
+  state.requestId += 1;
+  if (state.analysisController) state.analysisController.abort();
+  postJson("/api/cancel", {}).catch(() => {});
+  setBusy(false);
+  state.mode = mode;
+  state.selected = null;
+  state.moves = [];
+  state.legalMoves = [];
+  state.selectedMove = null;
+  state.arrowsVisible = true;
+  clearAnalysis(mode === "teach" ? "اختر قطعة من الرقعة لبدء التحليل" : "اختر قطعة بيضاء ثم مربعًا قانونيًا");
+  $("mode-teach").classList.toggle("active", mode === "teach");
+  $("mode-play").classList.toggle("active", mode === "play");
+  $("mode-teach").setAttribute("aria-pressed", String(mode === "teach"));
+  $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
+  $("board-title").textContent = mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
+  $("play-help").hidden = mode !== "play";
+  $("toggle-arrows").hidden = mode === "play";
+  $("status").textContent = mode === "teach" ? "اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها" : "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
+  renderBoard();
+}
+
+$("mode-teach").addEventListener("click", () => setMode("teach"));
+$("mode-play").addEventListener("click", () => setMode("play"));
+$("toggle-arrows").addEventListener("click", () => {
+  state.arrowsVisible = !state.arrowsVisible;
+  $("toggle-arrows").textContent = state.arrowsVisible ? "إخفاء الأسهم" : "إظهار الأسهم";
+  drawArrows();
+});
+$("reset-board").addEventListener("click", () => {
+  state.requestId += 1;
+  if (state.analysisController) state.analysisController.abort();
+  postJson("/api/cancel", {}).catch(() => {});
+  setBusy(false);
+  state.fen = START_FEN;
+  state.lastMove = null;
+  state.selected = null;
+  state.moves = [];
+  state.legalMoves = [];
+  state.selectedMove = null;
+  clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  $("status").textContent = state.mode === "teach" ? "اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها" : "مباراة جديدة؛ أنت تلعب بالأبيض";
+  renderBoard();
+});
+$("depth").addEventListener("change", () => {
+  if (state.mode === "teach" && state.selected) {
+    if (state.analysisController) state.analysisController.abort();
+    analyzeSelected();
+  }
+});
+
+renderBoard();
+fetch("/api/health").then(r => r.json()).then(data => {
+  if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
+}).catch(() => {
+  $("status").textContent = "تعذر الوصول إلى خادم PyChess المحلي";
+});
+
+=== FILE: web/index.html | GITHUB_BLOB_SHA1: bdb28974be45069cc7ce2225c39a8b49182ad02e ===
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PyChess — الأسهم التعليمية</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-mark" aria-hidden="true">♞</div>
+    <div class="brand-copy">
+      <h1>PyChess <span>الأسهم التعليمية</span></h1>
+      <p>حلّل نقلات القطعة المحددة من المحرك نفسه</p>
+    </div>
+    <div class="engine-state"><span class="online-dot"></span> محرك PyChess عبر UCI</div>
+  </header>
+
+  <main class="layout">
+    <section class="board-section">
+      <div class="board-heading">
+        <div>
+          <h2 id="board-title">الوضع التعليمي</h2>
+          <p id="status" role="status">اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها</p>
+          <p class="scope-note">الأسهم تقارن النقلات القانونية للقطعة المحددة فقط؛ الأخضر يعني «أفضل نقلة لهذه القطعة ضمن التحليل الحالي»، وليس أفضل نقلة للموقف كله. قد يتغير الحكم مع زيادة عمق البحث.</p>
+        </div>
+        <div class="board-actions">
+          <button id="toggle-arrows" class="button secondary" type="button" disabled>إخفاء الأسهم</button>
+          <button id="reset-board" class="button secondary" type="button">إعادة الوضع</button>
+        </div>
+      </div>
+
+      <div class="board-wrap">
+        <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
+        <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
+          <defs>
+            <marker id="head-green" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
+            <marker id="head-blue" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
+            <marker id="head-yellow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
+            <marker id="head-red" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
+          </defs>
+          <g id="arrows"></g>
+        </svg>
+      </div>
+      <div class="board-footer">
+        <span>الأبيض في الأسفل</span>
+        <span id="position-label">الدور: الأبيض</span>
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="mode-switch" role="group" aria-label="وضع التشغيل">
+        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">تعلم وتحليل</button>
+        <button id="mode-play" class="mode" type="button" aria-pressed="false">لعب عادي</button>
+      </div>
+
+      <div class="settings-row">
+        <label for="depth">عمق التحليل</label>
+        <select id="depth">
+          <option value="2">2 — سريع</option>
+          <option value="3" selected>3 — متوازن</option>
+          <option value="4">4 — أعمق</option>
+          <option value="5">5 — أبطأ</option>
+        </select>
+      </div>
+
+      <section class="panel-block">
+        <div class="panel-title">
+          <h2>دليل الألوان</h2>
+          <span id="analysis-depth" class="depth-pill">لم يبدأ التحليل</span>
+        </div>
+        <div class="legend">
+          <div><i class="swatch green"></i><span>أفضل نقلة لهذه القطعة ضمن التحليل الحالي</span></div>
+          <div><i class="swatch blue"></i><span>قريبة نسبيًا: فرق CP محدود أو مسافة مات مماثلة</span></div>
+          <div><i class="swatch yellow"></i><span>أضعف نسبيًا أو لا يثبت خط المات</span></div>
+          <div><i class="swatch red"></i><span>فرق CP كبير أو خط يسمح بمات ضدك</span></div>
+        </div>
+        <div class="evaluation-note">
+          <p><strong>الأفضلية النسبية:</strong> ترتيب النقلات القانونية لهذه القطعة فقط.</p>
+          <p><strong>التقييم المطلق:</strong> تقييم المحرك للموقف بعد النقلة؛ CP موجب يعني أفضلية لصاحب الدور وسالب يعني أفضلية للخصم، وMate يصف نتيجة المات وعدد النقلات.</p>
+        </div>
+        <p class="hint">ألوان CP تُحسب من فرق التقييم بوحدة CP؛ ونتائج Mate تُقارن بمسافة المات أو فئتها فقط، ولا تُحوّل إلى بيادق. قد يتغير الترتيب عند زيادة عمق البحث.</p>
+      </section>
+
+      <section class="panel-block">
+        <div class="panel-title">
+          <h2>نقلات القطعة</h2>
+          <span id="move-count" class="count-pill">0</span>
+        </div>
+        <div id="move-list" class="move-list empty">اختر قطعة من الرقعة لبدء التحليل</div>
+        <p id="analysis-warning" class="warning" hidden></p>
+      </section>
+
+      <section id="move-detail" class="panel-block detail-block">
+        <div class="panel-title"><h2>تفاصيل النقلة</h2></div>
+        <p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>
+      </section>
+
+      <section id="play-help" class="panel-block play-help" hidden>
+        <h2>طريقة اللعب</h2>
+        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
+      </section>
+      <div id="busy" class="busy" hidden><span class="spinner"></span> يجري التحليل...</div>
+      <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>
+    </aside>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>
+
+=== FILE: web/style.css | GITHUB_BLOB_SHA1: 85b07db84752770b21fca173a575cfa72a910f20 ===
+:root {
+  color-scheme: light;
+  --ink: #182327;
+  --muted: #667579;
+  --surface: #ffffff;
+  --canvas: #f2f4f1;
+  --line: #e1e7e3;
+  --green: #16834a;
+  --blue: #2877cc;
+  --yellow: #c08a12;
+  --red: #c44747;
+  font-family: Tahoma, "Noto Sans Arabic", Arial, sans-serif;
+}
+[hidden] { display: none !important; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); }
+button, select { font: inherit; }
+.topbar {
+  min-height: 78px; padding: 12px clamp(16px, 4vw, 46px); display: flex; gap: 14px;
+  align-items: center; background: #172a2b; color: #f8fbf8; border-bottom: 3px solid #b3c6ad;
+}
+.brand-mark { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 13px; background: #dce9d9; color: #1e493b; font-size: 30px; }
+.brand-copy h1 { margin: 0; font-size: 19px; letter-spacing: .2px; }
+.brand-copy h1 span { color: #c6d9c9; font-size: 14px; font-weight: 500; margin-right: 7px; }
+.brand-copy p { margin: 4px 0 0; font-size: 12px; color: #c4d0ca; }
+.engine-state { margin-inline-start: auto; color: #d7e3dc; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+.online-dot { width: 8px; height: 8px; border-radius: 50%; background: #62d18c; box-shadow: 0 0 0 3px #31534a; }
+.layout { width: min(1400px, 100%); margin: 24px auto; padding: 0 22px 30px; display: grid; grid-template-columns: minmax(500px, 1.15fr) minmax(330px, .85fr); gap: 24px; align-items: start; }
+.board-section, .side-panel { min-width: 0; }
+.board-heading { display: flex; justify-content: space-between; align-items: center; gap: 15px; margin-bottom: 14px; }
+.board-heading h2 { margin: 0 0 5px; font-size: 19px; }
+.board-heading p { margin: 0; color: var(--muted); font-size: 13px; }
+.board-heading .scope-note { margin-top: 8px; max-width: 760px; color: #596c62; font-size: 12px; line-height: 1.75; }
+.evaluation-note { margin-top: 12px; padding: 10px; border: 1px solid #e3eae4; border-radius: 8px; background: #fafcf9; }
+.evaluation-note p { margin: 3px 0; color: #586b60; font-size: 11px; line-height: 1.7; }
+.evaluation-note strong { color: #344d40; }
+.board-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.button { border: 1px solid transparent; border-radius: 9px; padding: 9px 13px; cursor: pointer; font-size: 13px; font-weight: 700; transition: .15s ease; }
+.button.secondary { color: #304b43; background: #e3ebe4; border-color: #cfdbd1; }
+.button.secondary:hover { background: #d6e3d8; }
+.button:disabled { opacity: .45; cursor: default; }
+.board-wrap {
+  position: relative; width: min(100%, 710px); aspect-ratio: 1; margin: 0 auto;
+  border: 10px solid #263d36; border-radius: 8px; overflow: hidden; background: #263d36;
+  box-shadow: 0 15px 34px rgba(21, 45, 37, .17);
+}
+.board { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); width: 100%; height: 100%; direction: ltr; }
+.square { position: relative; min-width: 0; min-height: 0; border: 0; border-radius: 0; padding: 0; display: grid; place-items: center; cursor: pointer; }
+.square.dark { background: #73917d; }
+.square.light { background: #e5e6d5; }
+.square:hover { filter: brightness(1.08); }
+.square.selected { box-shadow: inset 0 0 0 5px #e7c45a; z-index: 1; }
+.square.last-from, .square.last-to { box-shadow: inset 0 0 0 4px rgba(235, 190, 74, .56); }
+.piece { line-height: 1; user-select: none; font-family: "DejaVu Sans", "Segoe UI Symbol", sans-serif; font-size: clamp(34px, 5.4vw, 66px); transform: translateY(-2%); }
+.piece.white { color: #fffdf1; text-shadow: 0 2px 2px rgba(19, 36, 27, .72), 0 0 3px #25352c; }
+.piece.black { color: #1d2927; text-shadow: 0 1px 1px rgba(255,255,255,.28); }
+.coord { position: absolute; font-size: 10px; font-weight: 700; opacity: .72; pointer-events: none; }
+.coord.file { bottom: 3px; left: 5px; }
+.coord.rank { top: 3px; right: 5px; }
+.square.dark .coord { color: #f4f2e4; }
+.square.light .coord { color: #52695a; }
+.legal-dot { position: absolute; width: 22%; aspect-ratio: 1; border-radius: 50%; background: rgba(25, 75, 49, .34); pointer-events: none; }
+.arrow-layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.arrow-path { fill: none; stroke-width: 10; stroke-linecap: round; opacity: .88; pointer-events: stroke; cursor: pointer; filter: drop-shadow(0 1px 1px rgba(0,0,0,.34)); }
+.arrow-path.green { stroke: var(--green); }
+.arrow-path.blue { stroke: var(--blue); }
+.arrow-path.yellow { stroke: var(--yellow); }
+.arrow-path.red { stroke: var(--red); }
+.arrow-path.active { stroke-width: 16; opacity: 1; }
+.arrow-label { font-size: 19px; font-weight: 800; fill: #fff; stroke: rgba(22,35,28,.55); stroke-width: 4px; paint-order: stroke; text-anchor: middle; pointer-events: none; direction: ltr; }
+.board-footer { width: min(100%, 710px); margin: 10px auto 0; display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+.side-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 7px 22px rgba(27, 48, 37, .055); padding: 16px; }
+.mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 4px; background: #eef2ee; border-radius: 10px; }
+.mode { border: 0; background: transparent; color: #52665d; border-radius: 7px; padding: 10px 8px; cursor: pointer; font-size: 13px; font-weight: 700; }
+.mode.active { background: #fff; color: #214f3d; box-shadow: 0 1px 5px rgba(26, 53, 38, .12); }
+.settings-row { display: flex; align-items: center; justify-content: space-between; padding: 13px 1px; color: #354943; font-size: 13px; }
+.settings-row select { min-width: 132px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; background: #fff; color: var(--ink); }
+.panel-block { border-top: 1px solid var(--line); padding: 14px 0; }
+.panel-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.panel-title h2, .play-help h2 { font-size: 15px; margin: 0; }
+.depth-pill, .count-pill { background: #edf2ed; color: #496458; border-radius: 999px; padding: 4px 9px; font-size: 11px; }
+.count-pill { min-width: 26px; text-align: center; }
+.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 6px; }
+.legend > div { display: flex; align-items: center; gap: 8px; color: #52635e; font-size: 12px; }
+.swatch { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+.swatch.green { background: var(--green); }
+.swatch.blue { background: var(--blue); }
+.swatch.yellow { background: var(--yellow); }
+.swatch.red { background: var(--red); }
+.hint { margin: 11px 0 0; color: #78827d; line-height: 1.7; font-size: 11px; }
+.move-list { display: grid; gap: 6px; max-height: 265px; overflow-y: auto; }
+.move-list.empty { color: #87928b; font-size: 12px; padding: 12px 0; }
+.move-option { width: 100%; display: grid; grid-template-columns: 8px 1fr auto auto; align-items: center; gap: 9px; text-align: right; border: 1px solid #e8ede9; background: #fff; border-radius: 8px; padding: 8px 9px; cursor: pointer; }
+.move-option:hover, .move-option.active { border-color: #9bb5a4; background: #f5f8f5; }
+.move-option .swatch { width: 8px; height: 8px; }
+.move-option strong { font-size: 13px; color: #263b33; direction: ltr; text-align: right; }
+.move-option .move-score { font-size: 12px; color: #42564c; direction: ltr; font-variant-numeric: tabular-nums; }
+.move-option small { color: #89948e; font-size: 10px; }
+.warning { color: #9a5a18; background: #fff8e9; border: 1px solid #f0ddad; padding: 8px; border-radius: 7px; font-size: 11px; line-height: 1.6; }
+.detail-block { min-height: 140px; }
+.empty-detail { margin: 0; color: #87928b; font-size: 12px; line-height: 1.8; }
+.rank-statement { margin: 0 0 8px; color: #315c43; font-size: 12px; font-weight: 700; line-height: 1.7; }
+.score-caption { color: #78867e; font-size: 11px; margin: 5px 0 1px; }
+.detail-score { font-size: 24px; font-weight: 800; color: #244b3a; direction: ltr; display: inline-block; margin: 1px 0 8px; }
+.detail-line { direction: ltr; text-align: left; background: #f1f5f1; border-radius: 8px; padding: 10px; color: #344c40; font: 12px/1.8 Consolas, monospace; overflow-wrap: anywhere; }
+.detail-copy { color: #596a62; font-size: 12px; line-height: 1.8; margin: 8px 0 0; }
+.alternative { margin-top: 10px; padding: 10px; border: 1px solid #e2e9e3; border-radius: 8px; background: #fbfcfb; }
+.alternative strong { display: block; font-size: 12px; margin-bottom: 4px; }
+.alternative span { font-size: 12px; color: #52665a; }
+.play-help p { margin: 8px 0 0; color: #63736b; font-size: 12px; line-height: 1.8; }
+.busy { display: flex; align-items: center; gap: 8px; color: #526d5d; font-size: 12px; padding: 8px 0; }
+.spinner { display: inline-block; width: 15px; height: 15px; border: 2px solid #d9e5da; border-top-color: #347653; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.panel-foot { border-top: 1px solid var(--line); padding-top: 12px; color: #89948f; line-height: 1.7; font-size: 10px; }
+@media (max-width: 920px) {
+  .layout { grid-template-columns: minmax(0, 1fr); width: min(760px, 100%); margin-top: 16px; }
+  .board-wrap { width: min(100%, 660px); }
+  .board-heading { align-items: flex-start; }
+}
+@media (max-width: 540px) {
+  .topbar { padding-inline: 14px; }
+  .brand-copy h1 { font-size: 16px; }
+  .brand-copy h1 span { display: block; margin: 3px 0 0; }
+  .engine-state { font-size: 10px; }
+  .layout { padding-inline: 10px; gap: 14px; }
+  .board-heading { flex-direction: column; }
+  .board-actions { width: 100%; }
+  .board-actions .button { flex: 1; }
+  .board-wrap { border-width: 6px; }
+  .piece { font-size: clamp(31px, 10vw, 52px); }
+  .side-panel { padding: 12px; }
+}
+
