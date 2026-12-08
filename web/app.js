@@ -154,8 +154,11 @@ function drawArrows() {
     const sy = a.y + uy * 18 + py * lane;
     const ex = b.x - ux * 8 + px * lane;
     const ey = b.y - uy * 8 + py * lane;
-    const cx = (sx + ex) / 2 + px * lane * 0.9;
-    const cy = (sy + ey) / 2 + py * lane * 0.9;
+    // A small baseline bend gives perfectly horizontal/vertical SVG paths
+    // a non-zero hit-test box in Chromium; ray lanes add further separation.
+    const bend = (lane === 0 ? 6 : lane * 0.9 + Math.sign(lane) * 4);
+    const cx = (sx + ex) / 2 + px * bend;
+    const cy = (sy + ey) / 2 + py * bend;
     const d = "M " + sx.toFixed(1) + " " + sy.toFixed(1) +
       " Q " + cx.toFixed(1) + " " + cy.toFixed(1) +
       " " + ex.toFixed(1) + " " + ey.toFixed(1);
