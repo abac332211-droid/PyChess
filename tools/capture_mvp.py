@@ -164,27 +164,35 @@ def main():
             # Exercise all promotion choices as actual play requests.
             page.locator("#mode-play").click()
             promotion_responses = []
-            def capture_play_response(response):
-                if response.url.endswith("/api/play"):
-                    try:
-                        promotion_responses.append(response.json())
-                    except Exception:
-                        pass
-            page.on("response", capture_play_response)
             for promotion in ("q", "r", "b", "n"):
                 page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", promotion_fen)
                 page.locator("#sq-a7").click()
                 page.locator("#sq-a8 .legal-dot").wait_for(timeout=10000)
                 page.locator("#sq-a8").click()
                 page.locator("#promotion-dialog").wait_for(state="visible", timeout=5000)
-                page.locator("[data-promotion='" + promotion + "']").click()
+                selector = "[data-promotion='" + promotion + "']"
+                with page.expect_response(
+                    lambda response: response.url.endswith("/api/play"),
+                    timeout=120000,
+                ) as response_info:
+                    page.locator(selector).click()
+                response = response_info.value
+                try:
+                    data = response.json()
+                except Exception as error:
+                    raise AssertionError(
+                        f"Promotion a7a8{promotion} returned HTTP {response.status} with non-JSON response"
+                    ) from error
+                promotion_responses.append({"status": response.status, "data": data})
+                actual = data.get("humanMove")
+                assert response.status == 200 and actual == "a7a8" + promotion, (
+                    f"Expected a7a8{promotion}, got HTTP {response.status}: {data!r}"
+                )
                 page.wait_for_function(
                     "() => document.querySelector('#status').textContent.includes('رد المحرك')",
                     timeout=120000,
                 )
-                actual = promotion_responses[-1].get("humanMove") if promotion_responses else None
-                assert actual == "a7a8" + promotion, f"Expected a7a8{promotion}, got {actual}"
-            evidence["play_promotions"] = [item["humanMove"] for item in promotion_responses[-4:]]
+            evidence["play_promotions"] = [item["data"]["humanMove"] for item in promotion_responses]
 
             # Cancel closes the dialog without submitting a move.
             page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", promotion_fen)
