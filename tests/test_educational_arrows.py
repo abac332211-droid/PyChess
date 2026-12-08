@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 import threading
+import time
 from unittest.mock import patch
 
 from educational_arrows.server import (
