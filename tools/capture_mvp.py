@@ -455,7 +455,7 @@ def main():
                 page.locator("#sq-e4").click()
                 page.wait_for_function(
                     "(message) => document.querySelector('#status').textContent === message",
-                    terminal_message, timeout=15000
+                    arg=terminal_message, timeout=15000
                 )
                 assert "رد المحرك" not in page.locator("#status").inner_text()
                 assert page.locator("#sq-b8").evaluate("(el) => el.classList.contains('last-from')")
