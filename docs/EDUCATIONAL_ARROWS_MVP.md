@@ -40,7 +40,7 @@ A candidate arrow is drawn only when its root move belongs to the selected piece
 
 ## Run locally
 
-CI-tested Python versions: 3.10, 3.11 and 3.12. No support is claimed for versions not included in CI.
+CI-tested Python versions: 3.11 and 3.12. No support is claimed for versions not included in CI.
 
 ~~~bash
 python -m educational_arrows.server
@@ -54,6 +54,7 @@ The MVP runtime uses the Python standard library. The pinned chess==2.0.0 depend
 
 ~~~bash
 python -m pip install --require-hashes -r requirements-test.txt
+python -m pip install -r requirements-browser.txt
 python -m compileall -q engine.py pychess_engine educational_arrows tests
 python -m unittest discover -v
 python engine.py selftest
