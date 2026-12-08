@@ -561,28 +561,21 @@ class EngineBridge:
         return None if bestmove in ("0000", "(none)") else bestmove
 
     def close(self):
-        with self.state_lock:
-            session = self.session
-            active = self.active_search_id
-        if session is None:
-            return
-        if active is not None:
-            self._send_stop_if_active(active)
-            deadline = time.monotonic() + self.STOP_TIMEOUT
-            while time.monotonic() < deadline and session["process"].poll() is None:
+        # Invalidate first; if a search owns the protocol, it alone consumes
+        # bestmove/readyok. Waiting for search_lock prevents a second reader.
+        self.invalidate()
+        with self.search_lock:
+            with self.state_lock:
+                session = self.session
+            if session is None:
+                return
+            if session["process"].poll() is None:
                 try:
-                    line = self._next_line(session, deadline - time.monotonic())
-                except (TimeoutError, RuntimeError):
-                    break
-                if line.startswith("bestmove "):
-                    break
-        if session["process"].poll() is None:
-            try:
-                self._write("quit", session)
-                session["process"].wait(timeout=2.0)
-            except Exception:
-                pass
-        self._shutdown_session(session)
+                    self._write("quit", session)
+                    session["process"].wait(timeout=2.0)
+                except Exception:
+                    pass
+            self._shutdown_session(session)
 
 
 ENGINE = EngineBridge()

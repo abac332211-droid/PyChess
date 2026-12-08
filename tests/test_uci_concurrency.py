@@ -6,6 +6,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from pychess_engine.position import Position
+from pychess_engine.position import move_to_uci
 from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, stop_active_search, uci_loop
 
 
@@ -73,8 +74,8 @@ class TestUCIConcurrency(unittest.TestCase):
         parsed = parse_go(Position(), "go depth 3 searchmoves e2e4 d2d4".split())
         self.assertEqual(parsed["depth"], 3)
         self.assertEqual(
-            [tuple(map(str, move)) for move in parsed["searchmoves"]],
-            [tuple(map(str, move)) for move in (Position().legal_moves()[1], Position().legal_moves()[3])],
+            [move_to_uci(move) for move in parsed["searchmoves"]],
+            ["e2e4", "d2d4"],
         )
 
     def test_unexpected_stdin_eof_stops_and_joins_ponder_search(self):
