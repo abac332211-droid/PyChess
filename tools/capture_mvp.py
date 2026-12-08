@@ -480,8 +480,6 @@ def main():
               }
             }""")
 
-            page.evaluate("() => { window.__terminalPayload = null; }")
-
             # Actual checkmate and stalemate results must be visible even without engineMove.
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
