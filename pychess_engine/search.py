@@ -4,9 +4,15 @@ import threading
 import time
 
 from . import eval as eval_mod
-from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, has_legal_ep_capture
+from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, Z_RULE50, has_legal_ep_capture
 from .position import move_to_uci
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
+
+
+def transposition_key(pos):
+    """Key TT scores by board identity and the halfmove-clock draw horizon."""
+    rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
+    return pos.hash ^ Z_RULE50[rule50]
 
 
 @dataclass
@@ -229,7 +235,7 @@ class Searcher:
 
         tt_score, tt_move = (None, None)
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
-            tt_score, tt_move = self.tt.probe(self.pos.hash, depth, alpha, beta, ply)
+            tt_score, tt_move = self.tt.probe(transposition_key(self.pos), depth, alpha, beta, ply)
             # عند الاقتراب من قاعدة الـ 50 نقلة نستخدم tt_move للترتيب فقط دون قطع بنتيجة مخزنة قديمة
             if ply > 0 and tt_score is not None and self.pos.halfmove < 90:
                 return tt_score
@@ -309,7 +315,7 @@ class Searcher:
 
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
             flag = TT_UPPER if best_score <= orig_alpha else (TT_LOWER if best_score >= beta else TT_EXACT)
-            self.tt.store(self.pos.hash, depth, best_score, flag, best_move, ply)
+            self.tt.store(transposition_key(self.pos), depth, best_score, flag, best_move, ply)
         return best_score
 
     def extract_pv(self, max_len=20, first_move=None):
@@ -324,7 +330,7 @@ class Searcher:
             if self.pos.hash in seen:
                 break
             seen.add(self.pos.hash)
-            m = self.tt.get_move(self.pos.hash)
+            m = self.tt.get_move(transposition_key(self.pos))
             if m is None or m not in self.pos.legal_moves():
                 break
             pv.append(m)

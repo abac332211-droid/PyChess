@@ -7,7 +7,7 @@ from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
 from pychess_engine import eval as eval_mod
 from pychess_engine.eval import load_eval_file, reset_eval_defaults
 from pychess_engine.position import Position, move_to_uci, uci_to_move
-from pychess_engine.search import SearchConfig, Searcher, minimax_reference
+from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key
 from pychess_engine.tt import TT_EXACT, TranspositionTable
 
 
@@ -38,14 +38,26 @@ class TestSearch(unittest.TestCase):
         for use_tt in (False, True):
             tt = TranspositionTable(1)
             if use_tt:
-                tt.store(pos.hash, 5, -1400, TT_EXACT, None, 1)
+                tt.store(transposition_key(pos), 5, -1400, TT_EXACT, None, 1)
             s = Searcher(Position(fen), tt, config=SearchConfig(use_tt=use_tt, use_null_move=True))
             self.assertEqual(s.negamax(3, -2000, -1500, 1), 0)
+
+    def test_tt_key_includes_halfmove_clock_without_changing_repetition_hash(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 b - - {} 1"
+        fresh = Position(fen.format(0))
+        clocked = Position(fen.format(40))
+        self.assertEqual(fresh.hash, clocked.hash)
+        self.assertNotEqual(transposition_key(fresh), transposition_key(clocked))
+
+        tt = TranspositionTable(1)
+        tt.store(transposition_key(fresh), 5, 777, TT_EXACT, None, 1)
+        self.assertEqual(tt.probe(transposition_key(fresh), 5, -1000, 1000, 1)[0], 777)
+        self.assertEqual(tt.probe(transposition_key(clocked), 5, -1000, 1000, 1), (None, None))
 
     def test_tt_does_not_override_50move_draw_at_ply_1_or_hm98(self):
         tt = TranspositionTable(1)
         child_hm0 = Position("4k3/8/8/8/8/3R4/8/4K3 b - - 0 1")
-        tt.store(child_hm0.hash, 5, 555, TT_EXACT, None, 1)
+        tt.store(transposition_key(child_hm0), 5, 555, TT_EXACT, None, 1)
 
         parent_hm99 = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
         mv = uci_to_move(parent_hm99, "d2d3")
@@ -124,7 +136,7 @@ class TestSearch(unittest.TestCase):
         best, best_pv = Searcher(pos_it, tt, movetime=10.0, multipv=2).search_with_pv(2, silent=True)
         self.assertGreaterEqual(len(best_pv), 2)
         self.assertEqual(best_pv[0], best)
-        self.assertEqual(tt.get_move(pos_it.hash), best)
+        self.assertEqual(tt.get_move(transposition_key(pos_it)), best)
         pos_it.make_move(best_pv[0])
         self.assertIn(best_pv[1], pos_it.legal_moves())
 

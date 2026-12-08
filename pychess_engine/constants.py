@@ -46,6 +46,8 @@ Z_PIECE = [[_rng.getrandbits(64) for _ in range(64)] for _ in range(12)]
 Z_TURN = _rng.getrandbits(64)
 Z_CASTLE = {c: _rng.getrandbits(64) for c in "KQkq"}
 Z_EP = [_rng.getrandbits(64) for _ in range(8)]
+# TT-only context: the board hash remains unchanged for repetition detection.
+Z_RULE50 = [_rng.getrandbits(64) for _ in range(151)]
 
 
 def _board_square_attacked(board, target, by_white):
