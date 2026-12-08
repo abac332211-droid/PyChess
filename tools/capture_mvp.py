@@ -98,7 +98,7 @@ def main():
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
-            await arrow.click()  # Use the native pointer action without bypassing hit testing.
+            arrow.click()  # Use the native pointer action without bypassing hit testing.
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1
