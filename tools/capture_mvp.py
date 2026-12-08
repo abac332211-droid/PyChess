@@ -228,6 +228,23 @@ def main():
                 assert page.locator("#move-detail h2").inner_text() == uci
             evidence["slider_arrows"] = {"count": len(slider_moves), "natural_clicks": len(slider_moves)}
 
+            # Diagonal rays are also fanned and every arrow can be selected naturally.
+            bishop_fen = "k7/8/8/8/3B4/8/8/7K w - - 0 1"
+            page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", bishop_fen)
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => document.querySelectorAll('#arrows .arrow-hit').length > 6",
+                timeout=120000,
+            )
+            bishop_moves = page.locator("#arrows .arrow-hit").evaluate_all("(nodes) => nodes.map(n => n.dataset.uci)")
+            assert len(bishop_moves) == len(set(bishop_moves)), "Duplicate bishop arrow moves"
+            bishop_paths = page.locator("#arrows .arrow-hit").evaluate_all("(nodes) => nodes.map(n => n.getAttribute('d'))")
+            assert len(bishop_paths) == len(set(bishop_paths)), "Diagonal arrow paths were drawn on top of each other"
+            for uci in bishop_moves:
+                page.locator("#arrows .arrow-hit[data-uci='" + uci + "']").click()
+                assert page.locator("#move-detail h2").inner_text() == uci
+            evidence["bishop_arrows"] = {"count": len(bishop_moves), "natural_clicks": len(bishop_moves), "unique_paths": True}
+
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.locator("#board").is_visible() and page.locator(".legend").is_visible()
             evidence["mobile_viewport"] = "390x844"

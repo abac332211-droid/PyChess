@@ -125,8 +125,9 @@ function drawArrows() {
       );
       return da - db || String(a.promotion || "").localeCompare(String(b.promotion || ""));
     });
+    const laneSpacing = group.length > 4 ? 14 : group.length > 2 ? 18 : 26;
     group.forEach((move, index) => {
-      const lane = (index - (group.length - 1) / 2) * 26;
+      const lane = (index - (group.length - 1) / 2) * laneSpacing;
       geometry.set(move.uci, lane);
     });
   }
