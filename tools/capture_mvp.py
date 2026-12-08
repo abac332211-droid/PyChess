@@ -141,7 +141,9 @@ def main():
             ray_paths = page.locator("#arrows .arrow-path")
             assert ray_paths.count() == 2
             assert ray_paths.nth(0).get_attribute("d") != ray_paths.nth(1).get_attribute("d")
-            assert page.locator("#arrow-alternative-hint").is_visible() or page.locator("#arrows .arrow-hit").count() == 2
+            assert page.locator("#arrow-alternative-hint").is_visible()
+            assert page.locator("#arrows .arrow-hit").count() == 1
+            assert page.locator("#arrows .arrow-hit-path").count() == 1
             evidence["shared_ray_paths_separated"] = True
 
             # Four promotions have four separate list entries but one shared route.
@@ -158,7 +160,7 @@ def main():
             )
             assert page.locator("#arrows .arrow-path").count() == 1
             assert page.locator("#move-list .move-option").count() == 4
-            assert "ترقية" in page.locator("#arrows .arrow-label").inner_text()
+            assert "ترقية" in (page.locator("#arrows .arrow-label").text_content() or "")
             for promo in ("q", "r", "b", "n"):
                 # Exercise the actual promotion chooser, not a hard-coded queen default.
                 promise = page.evaluate("""async promo => {
