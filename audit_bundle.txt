@@ -759,3 +759,945 @@ def main():
 if __name__ == "__main__":
     main()
 
+
+=== FILE: engine.py | GITHUB_BLOB_SHA1: 12c3bf7bd085e98c512873f9c8cb88fcc45eb9cc ===
+#!/usr/bin/env python3
+import os
+import sys
+import time
+import unittest
+
+from pychess_engine.constants import START_FEN, compute_zobrist
+from pychess_engine.eval import VERIFY_FENS, load_eval_file, verify_tapered_eval
+from pychess_engine.perft import PERFT_SUITE, perft, perft_divide
+from pychess_engine.position import Position
+from pychess_engine.uci import EngineState, uci_loop
+
+sys.setrecursionlimit(10000)
+
+
+def run_perft():
+    all_ok = True
+    for name, fen, expected in PERFT_SUITE:
+        print(f"\n=== {name} ===")
+        for d, exp in enumerate(expected, 1):
+            pos = Position(fen)
+            t0 = time.monotonic()
+            n = perft(pos, d)
+            ok = "OK" if n == exp else f"FAIL (expected {exp})"
+            if n != exp:
+                all_ok = False
+            print(f"  perft({d}) = {n:>9}  {ok}  ({time.monotonic() - t0:.2f}s)")
+    return all_ok
+
+
+def run_verify(allow_partial=False):
+    print("=" * 60 + "\nVerify: Tapered Eval (18 FENs) + Forward/Backward Zobrist\n" + "=" * 60)
+    executed = passed = failed = skipped = 0
+    for i, fen in enumerate(VERIFY_FENS, 1):
+        ok, data = verify_tapered_eval(Position, fen)
+        if ok is None:
+            print(f"  {i:2d}. SKIP: {data}")
+            skipped += 1
+            continue
+        executed += 1
+        e_eng, e_tun, diff = data
+        if ok:
+            passed += 1
+            print(f"  {i:2d}. OK   engine={e_eng:6.1f} tuner={e_tun:8.3f} diff={diff:.4f}")
+        else:
+            failed += 1
+            print(f"  {i:2d}. FAIL engine={e_eng:6.1f} tuner={e_tun:8.3f} diff={diff:.4f}")
+
+    zob_fens = [
+        START_FEN, "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+    ]
+    zob_ok, zob_checks = True, 0
+    for fen in zob_fens:
+        pos = Position(fen)
+        h0, fen0, hist0 = pos.hash, pos.to_fen(), pos.history[:]
+        for m in pos.legal_moves():
+            zob_checks += 1
+            undo = pos.make_move(m)
+            if pos.hash != compute_zobrist(pos.board, pos.turn, pos.castling, pos.ep) or pos.history[-1] != pos.hash:
+                zob_ok = False
+                break
+            pos.unmake_move(m, undo)
+            if pos.hash != h0 or pos.to_fen() != fen0 or pos.history != hist0:
+                zob_ok = False
+                break
+        if not zob_ok:
+            print(f"  Zobrist FAIL on {fen}")
+            break
+
+    print(f"Eval summary: executed={executed}, passed={passed}, failed={failed}, skipped={skipped}")
+    print(f"Zobrist summary: checks={zob_checks}, status={'PASS' if zob_ok else 'FAIL'}")
+    if failed > 0 or not zob_ok:
+        print("Verify STATUS: FAIL")
+        return False
+    if skipped > 0 and not allow_partial:
+        print("Verify STATUS: INCOMPLETE (missing dependency; re-run with --partial)")
+        return False
+    print("Verify STATUS: " + ("PARTIAL" if skipped > 0 else "PASS (18/18 eval + Zobrist)"))
+    return True
+
+
+def run_selftest():
+    tests_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
+    res = unittest.TextTestRunner(verbosity=2).run(unittest.TestLoader().discover(tests_dir))
+    skipped = len(res.skipped)
+    executed = res.testsRun - skipped
+    print(f"Selftest summary: ran={res.testsRun}, executed={executed}, skipped={skipped}, failures={len(res.failures)}, errors={len(res.errors)}")
+    return res.wasSuccessful() and executed > 0
+
+
+if __name__ == "__main__":
+    args, evalfile, remaining, i = sys.argv[1:], None, [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--evalfile":
+            if i + 1 >= len(args):
+                sys.exit(2)
+            evalfile, i = args[i + 1], i + 2
+        elif a.startswith("--evalfile="):
+            evalfile, i = a.split("=", 1)[1], i + 1
+        else:
+            remaining.append(a)
+            i += 1
+    if evalfile and not load_eval_file(evalfile):
+        sys.exit(2)
+    if remaining:
+        cmd = remaining[0]
+        if cmd == "perft":
+            sys.exit(0 if run_perft() else 1)
+        if cmd == "divide":
+            depth = int(remaining[1]) if len(remaining) > 1 else 2
+            fen = " ".join(remaining[2:]) if len(remaining) > 2 else START_FEN
+            res, total = perft_divide(Position(fen), depth)
+            for k, v in res.items():
+                print(f"{k}: {v}")
+            print(f"\nNodes searched: {total}")
+            sys.exit(0)
+        if cmd == "verify":
+            sys.exit(0 if run_verify(allow_partial="--partial" in remaining[1:]) else 1)
+        if cmd == "selftest":
+            sys.exit(0 if run_selftest() else 1)
+        sys.exit(2)
+    uci_loop(EngineState())
+
+=== FILE: pychess_engine/__init__.py | GITHUB_BLOB_SHA1: 7ad520822c407f6dbe75b6dcbf6b79f543fd6345 ===
+from .position import Position, clone_position
+from .search import Searcher, SearchConfig, minimax_reference
+from .tt import TranspositionTable
+from .uci import EngineState, uci_loop
+
+__all__ = [
+    "Position", "clone_position", "Searcher", "SearchConfig",
+    "minimax_reference", "TranspositionTable", "EngineState", "uci_loop",
+]
+
+=== FILE: pychess_engine/book.py | GITHUB_BLOB_SHA1: bb58b0c954182eced401dbe66ad211bfd34e489c ===
+import random
+from .position import Position, uci_to_move
+
+OPENING_LINES = [
+    "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6", "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5",
+    "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4", "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6",
+    "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6", "e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4",
+    "e2e4 c7c5 c2c3 d7d5 e4d5 d8d5", "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6",
+    "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4", "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6",
+    "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6", "d2d4 d7d5 c2c4 d5c4 g1f3 g8f6",
+    "d2d4 d7d5 g1f3 g8f6 c1f4 e7e6", "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7",
+    "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4", "d2d4 g8f6 c2c4 g7g6 b1c3 d7d5",
+    "c2c4 e7e5 b1c3 g8f6", "c2c4 g8f6 b1c3 e7e6",
+    "g1f3 d7d5 g2g3 g8f6", "g1f3 g8f6 c2c4 e7e6",
+]
+
+
+class OpeningBook:
+    def __init__(self, lines=OPENING_LINES):
+        self.entries = {}
+        for line in lines:
+            pos = Position()
+            for mv in line.split():
+                m = uci_to_move(pos, mv)
+                if m is None:
+                    raise ValueError(f"Invalid book move '{mv}' in line: {line}")
+                self.entries.setdefault(pos.hash, set()).add(mv)
+                pos.make_move(m)
+
+    def probe(self, pos, deterministic=False):
+        opts = self.entries.get(pos.hash)
+        if not opts:
+            return None
+        options = sorted(opts) if deterministic else list(opts)
+        if not deterministic:
+            random.shuffle(options)
+        for s in options:
+            m = uci_to_move(pos, s)
+            if m is not None:
+                return m
+        return None
+
+=== FILE: pychess_engine/constants.py | GITHUB_BLOB_SHA1: 0d84fbc4c430d574409234836a146c829599cd4c ===
+import random
+
+FILES = "abcdefgh"
+KNIGHT_DELTAS = [(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)]
+KING_DELTAS   = [(-1,-1),(-1,0),(-1,1),(0,-1),(0,1),(1,-1),(1,0),(1,1)]
+BISHOP_DIRS   = [(-1,-1),(-1,1),(1,-1),(1,1)]
+ROOK_DIRS     = [(-1,0),(1,0),(0,-1),(0,1)]
+
+INF = 10**9
+MATE = 100000
+MATE_THRESHOLD = MATE - 1000
+MAX_PLY = 128
+HISTORY_CAP = 600000
+TOTAL_PHASE = 24
+START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+PIECE_CHARS = "PNBRQKpnbrqk"
+PIECE_IDX = {c: i for i, c in enumerate(PIECE_CHARS)}
+PIECE_VALUES_MG = {"P": 100, "N": 320, "B": 330, "R": 500, "Q": 900, "K": 20000}
+PIECE_VALUES_EG = {"P": 120, "N": 310, "B": 340, "R": 550, "Q": 950, "K": 20000}
+
+PST_MG = {
+    "P": [0,0,0,0,0,0,0,0, 50,50,50,50,50,50,50,50, 10,10,20,30,30,20,10,10, 5,5,10,25,25,10,5,5,
+          0,0,0,20,20,0,0,0, 5,-5,-10,0,0,-10,-5,5, 5,10,10,-20,-20,10,10,5, 0,0,0,0,0,0,0,0],
+    "N": [-50,-40,-30,-30,-30,-30,-40,-50, -40,-20,0,0,0,0,-20,-40, -30,0,10,15,15,10,0,-30, -30,5,15,20,20,15,5,-30,
+          -30,0,15,20,20,15,0,-30, -30,5,10,15,15,10,5,-30, -40,-20,0,5,5,0,-20,-40, -50,-40,-30,-30,-30,-30,-40,-50],
+    "B": [-20,-10,-10,-10,-10,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,10,10,5,0,-10, -10,5,5,10,10,5,5,-10,
+          -10,0,10,10,10,10,0,-10, -10,10,10,10,10,10,10,-10, -10,5,0,0,0,0,5,-10, -20,-10,-10,-10,-10,-10,-10,-20],
+    "R": [0,0,0,0,0,0,0,0, 5,10,10,10,10,10,10,5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5,
+          -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, 0,0,0,5,5,0,0,0],
+    "Q": [-20,-10,-10,-5,-5,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,5,5,5,0,-10, -5,0,5,5,5,5,0,-5,
+          0,0,5,5,5,5,0,-5, -10,5,5,5,5,5,0,-10, -10,0,5,0,0,0,0,-10, -20,-10,-10,-5,-5,-10,-10,-20],
+    "K": [-30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30,
+          -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10, 20,20,0,0,0,0,20,20, 20,30,10,0,0,10,30,20],
+}
+PST_EG = {
+    "P": [0,0,0,0,0,0,0,0, 80,80,80,80,80,80,80,80, 50,50,50,50,50,50,50,50, 30,30,30,30,30,30,30,30,
+          15,15,15,15,15,15,15,15, 5,5,5,5,5,5,5,5, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0],
+    "N": PST_MG["N"][:], "B": PST_MG["B"][:], "R": PST_MG["R"][:], "Q": PST_MG["Q"][:],
+    "K": [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10,-20,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,40,40,30,-10,-30,
+          -30,-10,30,40,40,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-30,0,0,0,0,-30,-30, -50,-30,-30,-30,-30,-30,-30,-50],
+}
+
+_rng = random.Random(0x123456789ABCDEF)
+Z_PIECE = [[_rng.getrandbits(64) for _ in range(64)] for _ in range(12)]
+Z_TURN = _rng.getrandbits(64)
+Z_CASTLE = {c: _rng.getrandbits(64) for c in "KQkq"}
+Z_EP = [_rng.getrandbits(64) for _ in range(8)]
+
+
+def compute_zobrist(board, turn, castling, ep):
+    h = 0
+    for i, p in enumerate(board):
+        if p != ".":
+            h ^= Z_PIECE[PIECE_IDX[p]][i]
+    if turn == "b":
+        h ^= Z_TURN
+    for c in castling:
+        h ^= Z_CASTLE[c]
+    if ep >= 0:
+        h ^= Z_EP[ep % 8]
+    return h
+
+=== FILE: pychess_engine/eval.py | GITHUB_BLOB_SHA1: 68bfc96e64987ca647b5138ed95ad68b2a701bc8 ===
+import importlib.util
+import sys
+from .constants import START_FEN, TOTAL_PHASE, PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, PST_EG
+
+try:
+    import chess
+except ImportError:
+    chess = None
+
+CURRENT_VALUES_MG = dict(PIECE_VALUES_MG)
+CURRENT_VALUES_EG = dict(PIECE_VALUES_EG)
+CURRENT_PST_MG = {k: v[:] for k, v in PST_MG.items()}
+CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
+
+VERIFY_FENS = [
+    START_FEN,
+    "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+    "8/8/8/4k3/8/4K3/4P3/8 w - - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+    "8/8/8/8/8/8/8/K1k5 w - - 0 1",
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+    "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+    "7k/P7/8/8/8/8/7p/K7 w - - 0 1",
+    "7k/8/P6p/8/8/8/8/K7 w - - 0 1",
+    "7k/8/8/8/8/p7/P7/K7 w - - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "7k/8/8/8/8/8/8/7K w - - 0 1",
+    "k7/8/8/8/8/8/8/K7 b - - 0 1",
+    "8/8/8/4k3/8/4K3/8/8 w - - 0 1",
+    "8/8/8/8/8/8/8/K6k w - - 0 1",
+]
+
+
+def evaluate_position(pos):
+    b = pos.board
+    phase = 0
+    for p in b:
+        if p in (".", "P", "p", "K", "k"):
+            continue
+        u = p.upper()
+        if u in ("N", "B"):
+            phase += 1
+        elif u == "R":
+            phase += 2
+        elif u == "Q":
+            phase += 4
+    if phase > TOTAL_PHASE:
+        phase = TOTAL_PHASE
+    mg = phase / float(TOTAL_PHASE)
+    eg = 1.0 - mg
+    smg = 0.0
+    seg = 0.0
+    for i, p in enumerate(b):
+        if p == ".":
+            continue
+        u = p.upper()
+        is_w = p.isupper()
+        idx = i if is_w else (i ^ 56)
+        if u == "P":
+            vmg = CURRENT_VALUES_MG["P"] + CURRENT_PST_MG["P"][idx]
+            veg = CURRENT_VALUES_EG["P"] + CURRENT_PST_EG["P"][idx]
+        elif u == "K":
+            vmg = CURRENT_PST_MG["K"][idx]
+            veg = CURRENT_PST_EG["K"][idx]
+        else:
+            vmg = CURRENT_VALUES_MG[u] + CURRENT_PST_MG[u][idx]
+            veg = CURRENT_VALUES_EG[u] + CURRENT_PST_EG[u][idx]
+        if is_w:
+            smg += vmg
+            seg += veg
+        else:
+            smg -= vmg
+            seg -= veg
+    score = int(mg * smg + eg * seg)
+    return score if pos.turn == "w" else -score
+
+
+def reset_eval_defaults():
+    global CURRENT_VALUES_MG, CURRENT_VALUES_EG, CURRENT_PST_MG, CURRENT_PST_EG
+    CURRENT_VALUES_MG = dict(PIECE_VALUES_MG)
+    CURRENT_VALUES_EG = dict(PIECE_VALUES_EG)
+    CURRENT_PST_MG = {k: v[:] for k, v in PST_MG.items()}
+    CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
+
+
+def load_eval_file(path):
+    global CURRENT_VALUES_MG, CURRENT_VALUES_EG, CURRENT_PST_MG, CURRENT_PST_EG
+    try:
+        spec = importlib.util.spec_from_file_location("_tuned_eval", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load {path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for name in ("PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"):
+            if not hasattr(mod, name):
+                raise ValueError(f"Missing {name}")
+        for pv_name, pv in (("PIECE_VALUES_MG", mod.PIECE_VALUES_MG), ("PIECE_VALUES_EG", mod.PIECE_VALUES_EG)):
+            for piece in "PNBRQK":
+                if piece not in pv or not isinstance(pv[piece], (int, float)):
+                    raise ValueError(f"{pv_name}['{piece}'] invalid")
+        for phase_name, pst in (("PST_MG", mod.PST_MG), ("PST_EG", mod.PST_EG)):
+            for piece in "PNBRQK":
+                if piece not in pst or len(pst[piece]) != 64:
+                    raise ValueError(f"{phase_name}['{piece}'] invalid")
+        CURRENT_VALUES_MG = dict(mod.PIECE_VALUES_MG)
+        CURRENT_VALUES_EG = dict(mod.PIECE_VALUES_EG)
+        CURRENT_PST_MG = {k: list(v) for k, v in mod.PST_MG.items()}
+        CURRENT_PST_EG = {k: list(v) for k, v in mod.PST_EG.items()}
+        print(f"info string loaded eval from {path}", file=sys.stderr)
+        return True
+    except Exception as e:
+        print(f"info string eval load failed: {e}", file=sys.stderr)
+        return False
+
+
+def verify_tapered_eval(pos_cls, fen, tolerance=1.0):
+    if chess is None:
+        return None, "python-chess missing"
+    pos = pos_cls(fen)
+    e_white = pos.evaluate() if pos.turn == "w" else -pos.evaluate()
+    b = chess.Board(fen)
+    phase = 0
+    for pt, w in ((chess.KNIGHT, 1), (chess.BISHOP, 1), (chess.ROOK, 2), (chess.QUEEN, 4)):
+        phase += len(b.pieces(pt, chess.WHITE)) * w
+        phase += len(b.pieces(pt, chess.BLACK)) * w
+    phase = min(phase, TOTAL_PHASE)
+    mg = phase / float(TOTAL_PHASE)
+    eg = 1.0 - mg
+    sw = 0.0
+    for sq in chess.SQUARES:
+        pc = b.piece_at(sq)
+        if pc is None:
+            continue
+        is_w = pc.color == chess.WHITE
+        sign = 1.0 if is_w else -1.0
+        ch = "PNBRQK"[pc.piece_type - 1]
+        rank, file = sq // 8, sq % 8
+        idx = ((7 - rank) * 8 + file) if is_w else (rank * 8 + file)
+        if ch == "P":
+            vmg = CURRENT_VALUES_MG["P"] + CURRENT_PST_MG["P"][idx]
+            veg = CURRENT_VALUES_EG["P"] + CURRENT_PST_EG["P"][idx]
+        elif ch == "K":
+            vmg = CURRENT_PST_MG["K"][idx]
+            veg = CURRENT_PST_EG["K"][idx]
+        else:
+            vmg = CURRENT_VALUES_MG[ch] + CURRENT_PST_MG[ch][idx]
+            veg = CURRENT_VALUES_EG[ch] + CURRENT_PST_EG[ch][idx]
+        sw += sign * (mg * vmg + eg * veg)
+    diff = abs(e_white - sw)
+    return diff <= tolerance, (e_white, sw, diff)
+
+=== FILE: pychess_engine/perft.py | GITHUB_BLOB_SHA1: bb86bbb851144b30214c88d3918e347b7c39c7e9 ===
+from .constants import START_FEN
+from .position import move_to_uci
+
+PERFT_SUITE = [
+    ("Start", START_FEN, [20, 400, 8902, 197281]),
+    ("Kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", [48, 2039, 97862]),
+    ("Position 3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", [14, 191, 2812, 43238]),
+    ("Position 4", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", [6, 264, 9467, 422333]),
+    ("Position 5", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", [44, 1486, 62379]),
+    ("Position 6", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", [46, 2079, 89890]),
+]
+
+
+def perft(pos, depth):
+    if depth == 0:
+        return 1
+    moves = pos.legal_moves()
+    if depth == 1:
+        return len(moves)
+    total = 0
+    for m in moves:
+        undo = pos.make_move(m)
+        total += perft(pos, depth - 1)
+        pos.unmake_move(m, undo)
+    return total
+
+
+def perft_divide(pos, depth):
+    results, total = {}, 0
+    for m in pos.legal_moves():
+        undo = pos.make_move(m)
+        cnt = perft(pos, depth - 1)
+        pos.unmake_move(m, undo)
+        results[move_to_uci(m)] = cnt
+        total += cnt
+    return results, total
+
+=== FILE: pychess_engine/position.py | GITHUB_BLOB_SHA1: c965baba539c9bb1cbbdc0a6875cf65efc1b9177 ===
+from .constants import (
+    FILES, KNIGHT_DELTAS, KING_DELTAS, BISHOP_DIRS, ROOK_DIRS,
+    START_FEN, PIECE_IDX, Z_PIECE, Z_TURN, Z_CASTLE, Z_EP, compute_zobrist,
+)
+from . import eval as eval_mod
+
+
+class Position:
+    def __init__(self, fen=START_FEN, strict_fen=True):
+        self.board = ["."] * 64
+        self.turn = "w"
+        self.castling = ""
+        self.ep = -1
+        self.halfmove = 0
+        self.fullmove = 1
+        self.hash = 0
+        self.history = []
+        self.rep_floor = 0
+        self.load_fen(fen, strict=strict_fen)
+
+    def load_fen(self, fen, strict=True):
+        if not isinstance(fen, str) or not fen.strip():
+            raise ValueError("Empty FEN")
+        parts = fen.split()
+        if len(parts) < 2 or len(parts) > 6:
+            raise ValueError(f"Invalid FEN field count: {len(parts)}")
+        rows = parts[0].split("/")
+        if len(rows) != 8:
+            raise ValueError("FEN board must have 8 ranks")
+
+        board = ["."] * 64
+        wk = bk = 0
+        for r, row in enumerate(rows):
+            f = 0
+            prev_digit = False
+            for ch in row:
+                if ch.isdigit():
+                    if strict and prev_digit:
+                        raise ValueError("Consecutive digits in FEN rank")
+                    d = int(ch)
+                    if d < 1 or d > 8:
+                        raise ValueError(f"Invalid digit in FEN: {ch}")
+                    f += d
+                    prev_digit = True
+                elif ch in PIECE_IDX:
+                    if f >= 8:
+                        raise ValueError("FEN rank overflow")
+                    if ch in ("P", "p") and r in (0, 7):
+                        raise ValueError("Pawn on back rank in FEN")
+                    if ch == "K":
+                        wk += 1
+                    elif ch == "k":
+                        bk += 1
+                    board[r * 8 + f] = ch
+                    f += 1
+                    prev_digit = False
+                else:
+                    raise ValueError(f"Invalid piece char in FEN: {ch}")
+            if f != 8:
+                raise ValueError(f"FEN rank {8 - r} length != 8")
+        if wk != 1 or bk != 1:
+            raise ValueError(f"FEN must have 1 white king and 1 black king (got {wk}, {bk})")
+
+        turn = parts[1]
+        if turn not in ("w", "b"):
+            raise ValueError(f"Invalid side to move: {turn}")
+
+        cr_raw = parts[2] if len(parts) > 2 else "-"
+        if cr_raw == "-":
+            castling = ""
+        else:
+            if any(c not in "KQkq" for c in cr_raw) or len(set(cr_raw)) != len(cr_raw):
+                raise ValueError(f"Invalid castling rights: {cr_raw}")
+            castling = "".join(c for c in "KQkq" if c in cr_raw)
+            if strict:
+                if "K" in castling and (board[60] != "K" or board[63] != "R"):
+                    raise ValueError("Invalid 'K' castling right")
+                if "Q" in castling and (board[60] != "K" or board[56] != "R"):
+                    raise ValueError("Invalid 'Q' castling right")
+                if "k" in castling and (board[4] != "k" or board[7] != "r"):
+                    raise ValueError("Invalid 'k' castling right")
+                if "q" in castling and (board[4] != "k" or board[0] != "r"):
+                    raise ValueError("Invalid 'q' castling right")
+
+        ep_raw = parts[3] if len(parts) > 3 else "-"
+        ep = -1
+        if ep_raw != "-":
+            if len(ep_raw) != 2 or ep_raw[0] not in FILES or ep_raw[1] not in ("3", "6"):
+                raise ValueError(f"Invalid en passant square: {ep_raw}")
+            ep = (8 - int(ep_raw[1])) * 8 + FILES.index(ep_raw[0])
+            if strict:
+                if turn == "w":
+                    if ep_raw[1] != "6" or board[ep] != "." or board[ep - 8] != "." or board[ep + 8] != "p":
+                        raise ValueError("Inconsistent en passant square for white")
+                else:
+                    if ep_raw[1] != "3" or board[ep] != "." or board[ep + 8] != "." or board[ep - 8] != "P":
+                        raise ValueError("Inconsistent en passant square for black")
+
+        try:
+            halfmove = int(parts[4]) if len(parts) > 4 else 0
+            fullmove = int(parts[5]) if len(parts) > 5 else 1
+        except ValueError as exc:
+            raise ValueError("Invalid halfmove/fullmove counter") from exc
+        if halfmove < 0 or fullmove < 1:
+            raise ValueError("Negative halfmove or fullmove < 1")
+        if strict and ep != -1 and halfmove != 0:
+            raise ValueError("En passant square requires halfmove == 0")
+
+        prev = (self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor)
+        self.board, self.turn, self.castling, self.ep = board, turn, castling, ep
+        self.halfmove, self.fullmove = halfmove, fullmove
+
+        if strict:
+            wk_sq, bk_sq = board.index("K"), board.index("k")
+            if abs(wk_sq % 8 - bk_sq % 8) <= 1 and abs(wk_sq // 8 - bk_sq // 8) <= 1:
+                self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor = prev
+                raise ValueError("Kings are adjacent in FEN")
+            opp_king = bk_sq if turn == "w" else wk_sq
+            if self.attacked(opp_king, turn == "w"):
+                self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor = prev
+                raise ValueError("Side not to move is in check")
+
+        self.hash = compute_zobrist(self.board, self.turn, self.castling, self.ep)
+        self.history = [self.hash]
+        self.rep_floor = 0
+
+    def to_fen(self):
+        rows = []
+        for r in range(8):
+            row, empty = "", 0
+            for f in range(8):
+                p = self.board[r * 8 + f]
+                if p == ".":
+                    empty += 1
+                else:
+                    if empty:
+                        row += str(empty)
+                        empty = 0
+                    row += p
+            if empty:
+                row += str(empty)
+            rows.append(row)
+        fen = "/".join(rows) + " " + self.turn + " " + (self.castling if self.castling else "-") + " "
+        fen += (FILES[self.ep % 8] + str(8 - self.ep // 8)) if self.ep >= 0 else "-"
+        return f"{fen} {self.halfmove} {self.fullmove}"
+
+    def find_king(self, is_white):
+        try:
+            return self.board.index("K" if is_white else "k")
+        except ValueError:
+            return None
+
+    def attacked(self, target, by_white):
+        b = self.board
+        tf, tr = target % 8, target // 8
+        pr = tr + 1 if by_white else tr - 1
+        pawn = "P" if by_white else "p"
+        if 0 <= pr < 8:
+            for df in (-1, 1):
+                nf = tf + df
+                if 0 <= nf < 8 and b[pr * 8 + nf] == pawn:
+                    return True
+        knight = "N" if by_white else "n"
+        for df, dr in KNIGHT_DELTAS:
+            nf, nr = tf + df, tr + dr
+            if 0 <= nf < 8 and 0 <= nr < 8 and b[nr * 8 + nf] == knight:
+                return True
+        king = "K" if by_white else "k"
+        for df, dr in KING_DELTAS:
+            nf, nr = tf + df, tr + dr
+            if 0 <= nf < 8 and 0 <= nr < 8 and b[nr * 8 + nf] == king:
+                return True
+        bishops = ("B", "Q") if by_white else ("b", "q")
+        for df, dr in BISHOP_DIRS:
+            nf, nr = tf + df, tr + dr
+            while 0 <= nf < 8 and 0 <= nr < 8:
+                p = b[nr * 8 + nf]
+                if p != ".":
+                    if p in bishops:
+                        return True
+                    break
+                nf += df
+                nr += dr
+        rooks = ("R", "Q") if by_white else ("r", "q")
+        for df, dr in ROOK_DIRS:
+            nf, nr = tf + df, tr + dr
+            while 0 <= nf < 8 and 0 <= nr < 8:
+                p = b[nr * 8 + nf]
+                if p != ".":
+                    if p in rooks:
+                        return True
+                    break
+                nf += df
+                nr += dr
+        return False
+
+    def in_check(self):
+        ks = self.find_king(self.turn == "w")
+        return ks is not None and self.attacked(ks, self.turn != "w")
+
+    def repetition_count(self):
+        n = len(self.history)
+        max_back = min(n - 1 - self.rep_floor, self.halfmove)
+        cnt = 1
+        for back in range(2, max_back + 1, 2):
+            if self.history[-1 - back] == self.hash:
+                cnt += 1
+        return cnt
+
+    def is_threefold(self):
+        return self.repetition_count() >= 3
+
+    def is_search_repetition(self, ply):
+        n = len(self.history)
+        max_back = min(n - 1 - self.rep_floor, self.halfmove)
+        cnt = 1
+        for back in range(2, max_back + 1, 2):
+            if self.history[-1 - back] == self.hash:
+                if back <= ply:
+                    return True
+                cnt += 1
+                if cnt >= 3:
+                    return True
+        return False
+
+    def is_insufficient_material(self):
+        wn = bn = wb = bb = 0
+        wb_color = bb_color = -1
+        for i, p in enumerate(self.board):
+            if p in (".", "K", "k"):
+                continue
+            u = p.upper()
+            if u in ("P", "R", "Q"):
+                return False
+            if p == "N":
+                wn += 1
+            elif p == "n":
+                bn += 1
+            elif p == "B":
+                wb += 1
+                wb_color = (i // 8 + i % 8) & 1
+            elif p == "b":
+                bb += 1
+                bb_color = (i // 8 + i % 8) & 1
+        total_minors = wn + bn + wb + bb
+        if total_minors <= 1:
+            return True
+        return wn == 0 and bn == 0 and wb == 1 and bb == 1 and wb_color == bb_color
+
+    def has_non_pawn_material(self, is_white):
+        targets = ("N", "B", "R", "Q") if is_white else ("n", "b", "r", "q")
+        return any(p in targets for p in self.board)
+
+    def has_null_move_material(self, is_white):
+        minors = 0
+        heavy = ("R", "Q") if is_white else ("r", "q")
+        minor = ("N", "B") if is_white else ("n", "b")
+        for p in self.board:
+            if p in heavy:
+                return True
+            if p in minor:
+                minors += 1
+                if minors >= 2:
+                    return True
+        return False
+
+    def gen_pseudo_moves(self, captures_only=False):
+        b, moves, white = self.board, [], (self.turn == "w")
+        for i in range(64):
+            p = b[i]
+            if p == "." or p.isupper() != white:
+                continue
+            f, r = i % 8, i // 8
+            u = p.upper()
+            if u == "P":
+                dirn = -1 if white else 1
+                nr = r + dirn
+                if 0 <= nr < 8:
+                    for df in (-1, 1):
+                        nf = f + df
+                        if 0 <= nf < 8:
+                            ni = nr * 8 + nf
+                            t = b[ni]
+                            if t != "." and t.isupper() != white:
+                                if nr in (0, 7):
+                                    for pr in "QRBN":
+                                        moves.append((i, ni, pr if white else pr.lower()))
+                                else:
+                                    moves.append((i, ni, None))
+                            elif ni == self.ep:
+                                moves.append((i, ni, None))
+                    if b[nr * 8 + f] == ".":
+                        ni = nr * 8 + f
+                        if nr in (0, 7):
+                            for pr in "QRBN":
+                                moves.append((i, ni, pr if white else pr.lower()))
+                        elif not captures_only:
+                            moves.append((i, ni, None))
+                            if r == (6 if white else 1):
+                                nr2 = r + 2 * dirn
+                                if b[nr2 * 8 + f] == ".":
+                                    moves.append((i, nr2 * 8 + f, None))
+            elif u == "N":
+                for df, dr in KNIGHT_DELTAS:
+                    nf, nr = f + df, r + dr
+                    if 0 <= nf < 8 and 0 <= nr < 8:
+                        ni = nr * 8 + nf
+                        t = b[ni]
+                        if t == ".":
+                            if not captures_only:
+                                moves.append((i, ni, None))
+                        elif t.isupper() != white:
+                            moves.append((i, ni, None))
+            elif u == "K":
+                for df, dr in KING_DELTAS:
+                    nf, nr = f + df, r + dr
+                    if 0 <= nf < 8 and 0 <= nr < 8:
+                        ni = nr * 8 + nf
+                        t = b[ni]
+                        if t == ".":
+                            if not captures_only:
+                                moves.append((i, ni, None))
+                        elif t.isupper() != white:
+                            moves.append((i, ni, None))
+            else:
+                dirs = BISHOP_DIRS if u == "B" else ROOK_DIRS if u == "R" else BISHOP_DIRS + ROOK_DIRS
+                for df, dr in dirs:
+                    nf, nr = f + df, r + dr
+                    while 0 <= nf < 8 and 0 <= nr < 8:
+                        ni = nr * 8 + nf
+                        t = b[ni]
+                        if t == ".":
+                            if not captures_only:
+                                moves.append((i, ni, None))
+                        else:
+                            if t.isupper() != white:
+                                moves.append((i, ni, None))
+                            break
+                        nf += df
+                        nr += dr
+
+        if not captures_only:
+            if white:
+                if ("K" in self.castling and b[60] == "K" and b[63] == "R" and b[61] == "." and b[62] == "."
+                        and not self.attacked(60, False) and not self.attacked(61, False) and not self.attacked(62, False)):
+                    moves.append((60, 62, None))
+                if ("Q" in self.castling and b[60] == "K" and b[56] == "R" and b[59] == "." and b[58] == "." and b[57] == "."
+                        and not self.attacked(60, False) and not self.attacked(59, False) and not self.attacked(58, False)):
+                    moves.append((60, 58, None))
+            else:
+                if ("k" in self.castling and b[4] == "k" and b[7] == "r" and b[5] == "." and b[6] == "."
+                        and not self.attacked(4, True) and not self.attacked(5, True) and not self.attacked(6, True)):
+                    moves.append((4, 6, None))
+                if ("q" in self.castling and b[4] == "k" and b[0] == "r" and b[3] == "." and b[2] == "." and b[1] == "."
+                        and not self.attacked(4, True) and not self.attacked(3, True) and not self.attacked(2, True)):
+                    moves.append((4, 2, None))
+        return moves
+
+    def has_legal_move(self):
+        w = self.turn == "w"
+        for m in self.gen_pseudo_moves(False):
+            undo = self.make_move(m)
+            ks = self.find_king(w)
+            bad = ks is not None and self.attacked(ks, not w)
+            self.unmake_move(m, undo)
+            if not bad:
+                return True
+        return False
+
+    def legal_moves(self, captures_only=False):
+        res = []
+        w = self.turn == "w"
+        for m in self.gen_pseudo_moves(captures_only):
+            undo = self.make_move(m)
+            ks = self.find_king(w)
+            bad = ks is not None and self.attacked(ks, not w)
+            self.unmake_move(m, undo)
+            if not bad:
+                res.append(m)
+        return res
+
+    def make_move(self, m):
+        frm, to, promo = m
+        b = self.board
+        p = b[frm]
+        captured = b[to]
+        cap_sq = to
+        if p.upper() == "P" and to == self.ep and captured == ".":
+            cap_sq = to + (8 if p.isupper() else -8)
+            captured = b[cap_sq]
+            b[cap_sq] = "."
+
+        old_hash = self.hash
+        h = old_hash
+        h ^= Z_PIECE[PIECE_IDX[p]][frm]
+        if captured != ".":
+            h ^= Z_PIECE[PIECE_IDX[captured]][cap_sq]
+        result = promo if promo else p
+        h ^= Z_PIECE[PIECE_IDX[result]][to]
+        b[to] = result
+        b[frm] = "."
+
+        if p.upper() == "K" and abs(to - frm) == 2:
+            rf, rt = (frm + 3, frm + 1) if to > frm else (frm - 4, frm - 1)
+            rook = b[rf]
+            b[rt] = rook
+            b[rf] = "."
+            h ^= Z_PIECE[PIECE_IDX[rook]][rf] ^ Z_PIECE[PIECE_IDX[rook]][rt]
+
+        undo = (frm, to, p, captured, cap_sq, self.castling, self.ep, self.halfmove, self.fullmove, self.turn, old_hash)
+
+        cr = self.castling
+        if p == "K":
+            cr = cr.replace("K", "").replace("Q", "")
+        elif p == "k":
+            cr = cr.replace("k", "").replace("q", "")
+        if frm == 63 or to == 63:
+            cr = cr.replace("K", "")
+        if frm == 56 or to == 56:
+            cr = cr.replace("Q", "")
+        if frm == 7 or to == 7:
+            cr = cr.replace("k", "")
+        if frm == 0 or to == 0:
+            cr = cr.replace("q", "")
+
+        for c in self.castling:
+            h ^= Z_CASTLE[c]
+        for c in cr:
+            h ^= Z_CASTLE[c]
+        self.castling = cr
+
+        old_ep = self.ep
+        self.ep = -1
+        if p.upper() == "P" and abs(to - frm) == 16:
+            self.ep = (frm + to) // 2
+        if old_ep >= 0:
+            h ^= Z_EP[old_ep % 8]
+        if self.ep >= 0:
+            h ^= Z_EP[self.ep % 8]
+
+        self.halfmove = 0 if (p.upper() == "P" or captured != ".") else self.halfmove + 1
+        if self.turn == "b":
+            self.fullmove += 1
+        self.turn = "b" if self.turn == "w" else "w"
+        self.hash = h ^ Z_TURN
+        self.history.append(self.hash)
+        return undo
+
+    def unmake_move(self, m, undo):
+        (frm, to, p, captured, cap_sq, old_cr, old_ep, old_hm, old_fm, old_turn, old_h) = undo
+        b = self.board
+        b[frm] = p
+        b[to] = "."
+        if cap_sq != to:
+            b[cap_sq] = captured
+        elif captured != ".":
+            b[to] = captured
+        if p.upper() == "K" and abs(to - frm) == 2:
+            rf, rt = (frm + 3, frm + 1) if to > frm else (frm - 4, frm - 1)
+            b[rf] = b[rt]
+            b[rt] = "."
+        self.castling, self.ep, self.halfmove, self.fullmove, self.turn, self.hash = old_cr, old_ep, old_hm, old_fm, old_turn, old_h
+        self.history.pop()
+
+    def evaluate(self):
+        return eval_mod.evaluate_position(self)
+
+
+def clone_position(pos):
+    p = Position.__new__(Position)
+    p.board = pos.board[:]
+    p.turn, p.castling, p.ep = pos.turn, pos.castling, pos.ep
+    p.halfmove, p.fullmove = pos.halfmove, pos.fullmove
+    p.hash, p.history, p.rep_floor = pos.hash, pos.history[:], pos.rep_floor
+    return p
+
+
+def move_to_uci(m):
+    f, t, p = m
+    s = FILES[f % 8] + str(8 - f // 8) + FILES[t % 8] + str(8 - t // 8)
+    return s + p.lower() if p else s
+
+
+def uci_to_move(pos, s):
+    if len(s) not in (4, 5):
+        return None
+    if s[0] not in FILES or s[2] not in FILES or s[1] not in "12345678" or s[3] not in "12345678":
+        return None
+    f = (8 - int(s[1])) * 8 + FILES.index(s[0])
+    t = (8 - int(s[3])) * 8 + FILES.index(s[2])
+    p = None
+    if len(s) == 5:
+        if s[4].lower() not in "qrbn":
+            return None
+        p = s[4].upper() if pos.turn == "w" else s[4].lower()
+    for m in pos.legal_moves():
+        if m == (f, t, p):
+            return m
+    return None
+
