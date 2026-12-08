@@ -1,9 +1,40 @@
-# PyChess — v5.4.2 review branch
+# PyChess — v5.4.4 engineering audit
 
-This repository was initialized for review. The submitted code snapshot is on:
+هذه فرع توثيقي لمراجعة PyChess حتى v5.4.4، مبني على فرع لقطة المراجعة v5.4.2.
 
-- Branch: \`review/pychess-v5.4.2\`
+## الحالة
 
-**Important:** this branch contains the v5.4.2 files that were fully supplied in the patch message. The v5.4.1 baseline files listed in \`V5.4.2_BASELINE_GAPS.md\` were described as unchanged but were not included again in the supplied patch payload, and were not present in the previously empty repository. This branch is therefore a review snapshot, not yet a complete runnable release.
+- **آخر نسخة نوقشت:** PyChess v5.4.4.
+- **حالة الاعتماد:** معلّق — مراجعة ساكنة فقط، ولا توجد نتائج تشغيل موثقة.
+- **محتوى هذا الفرع:** تحديث توثيقي وسجل المراجعة وقائمة الاعتماد.
+- **تنبيه المصدر:** لا تمثل هذه الملفات حزمة v5.4.4 كاملة. لقطة v5.4.2 الأصلية موثقة بأنها تفتقد بعض ملفات الأساس التي وُصفت بأنها لم تتغير ولم تُرفق كاملة. لا توجد هنا محاولة لإنشاء ملفات مصدر افتراضية أو الادعاء بأن الاختبارات نُفذت.
 
-No tests are claimed to have been executed by the upload process.
+## الوثائق
+
+- [سجل المراجعة الهندسية v5.4.1–v5.4.4](docs/ENGINEERING_AUDIT_V5.4.1-V5.4.4.md)
+- [قائمة تحقق الاعتماد](docs/ACCEPTANCE_CHECKLIST.md)
+- [ملاحظة نقص ملفات الأساس في لقطة v5.4.2](V5.4.2_BASELINE_GAPS.md)
+
+## أبرز الموانع المفتوحة
+
+1. مفتاح Transposition Table لا يميز عداد نصف النقلة، ما قد يسمح بإعادة استخدام تقييم بين وضعيتين تختلفان في قرب قاعدة الخمسين حركة.
+2. التحقق من EvalFile لا يشمل جميع عناصر PST والقيم غير المنتهية وBoolean، ولا يثبت التحديث الذري الكامل.
+3. يجب ضمان اتساق TT عند فشل التخصيص الكبير وتخصيص fallback معًا.
+4. يجب مراجعة دلالة Syzygy WDL على النقلات الهادئة وDTZ عند حدود قاعدة الخمسين حركة، والتحقق باستخدام قواعد فعلية.
+5. يجب استكمال اختبار التكرار عند الجذر واختبارات ponderhit والانتظار أثناء Probe.
+6. تقدير Quiescence عند MAX_PLY يحتاج توثيقًا واختبارات حدّية.
+
+## أوامر التحقق المطلوبة
+
+من جذر حزمة مصدر مكتملة:
+
+```bash
+python --version
+python -c "import chess; print(chess.__version__)"
+python engine.py selftest
+python engine.py verify
+python engine.py perft
+python engine.py divide 3
+```
+
+لا يُعلن الاعتماد إلا بعد إرفاق المخرجات الفعلية ورموز الخروج وعدد الاختبارات المنفذة والمتخطاة، وعلى نفس commit المراد اعتماده.
