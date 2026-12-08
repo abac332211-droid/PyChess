@@ -69,9 +69,9 @@ The educational-arrows-mvp GitHub Actions workflow runs these checks and uses Pl
 3. use a normal pointer click on an SVG CSS-pixel hit target (no forced click), then verify the selected UCI move, PV, depth, score, and alternative;
 4. select d2 and assert that the arrow set now contains only d2 moves;
 5. hold a completed real-UCI response, switch to play mode, release the response, and assert that no stale arrows or move data return;
-6. validate square parity, row/column/diagonal paths, shared-ray separation, Q/R/B/N promotion choices, CSS-pixel touch target dimensions, toggle/reset consistency, checkmate/stalemate messages and absence of JavaScript page errors;
+6. validate square parity, row/column/diagonal paths, shared-ray separation, Q/R/B/N promotion choices, CSS-pixel touch target dimensions, a real Playwright touch-pointer tap selecting a UCI arrow, toggle/reset consistency, checkmate/stalemate messages and absence of JavaScript page errors;
 7. exercise a normal white move and a real engine reply;
-8. save teaching/play screenshots, evidence JSON, tested commit SHA and SHA256SUMS in a commit-named educational-arrows-mvp-evidence artifact.
+8. save teaching/play/mobile screenshots, evidence JSON, tested commit SHA and SHA256SUMS in a commit-named educational-arrows-mvp-evidence artifact.
 
 The workflow runs compileall, unittest, selftest, full verify and perft on Python 3.11 and 3.12. The browser evidence job runs on Python 3.12 only after the matrix succeeds. Browser dependencies are version-pinned in requirements-browser.txt. A successful Actions run for the exact tested commit and its commit-named artifact are required before screenshots can be described as verified runtime evidence.
 

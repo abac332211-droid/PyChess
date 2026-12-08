@@ -278,6 +278,52 @@ def main():
             play_screenshot = ARTIFACTS / "educational-arrows-play.png"
             page.screenshot(path=str(play_screenshot), full_page=True)
             evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
+
+            # Emulate a touch-capable phone browser, then tap the SVG hit circle.
+            mobile_context = browser.new_context(
+                viewport={"width": 390, "height": 844},
+                device_scale_factor=2,
+                is_mobile=True,
+                has_touch=True,
+            )
+            mobile_page = mobile_context.new_page()
+            mobile_page.on("pageerror", lambda error: errors.append(str(error)))
+            mobile_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            mobile_page.locator("#sq-e2").tap()
+            mobile_page.wait_for_function(
+                "() => document.querySelectorAll('#move-list .move-option').length >= 1",
+                timeout=120000,
+            )
+            wait_analysis(mobile_page)
+            touch_uci = mobile_page.evaluate("""() => {
+              const moves = window.__PYCHESS_TEST__.snapshot().moves;
+              return moves.find(move => document.querySelector(
+                '#arrows .arrow-hit[data-uci="' + move.uci + '"]'
+              ))?.uci || null;
+            }""")
+            assert touch_uci, "No naturally tappable move target in touch browser"
+            mobile_page.evaluate("""uci => {
+              const target = document.querySelector('#arrows .arrow-hit[data-uci="' + uci + '"]');
+              window.__lastArrowPointerType = null;
+              target.addEventListener('pointerdown', event => {
+                window.__lastArrowPointerType = event.pointerType;
+              }, {once: true, capture: true});
+            }""", touch_uci)
+            mobile_page.locator('#arrows .arrow-hit[data-uci="' + touch_uci + '"]').tap()
+            assert mobile_page.locator("#move-detail h2").inner_text() == touch_uci
+            pointer_type = mobile_page.evaluate("() => window.__lastArrowPointerType")
+            assert pointer_type == "touch", pointer_type
+            evidence["mobile_touch_tap"] = {
+                "uci": touch_uci,
+                "pointer_type": pointer_type,
+                "viewport": {"width": 390, "height": 844},
+                "device_scale_factor": 2,
+                "selected_detail": mobile_page.locator("#move-detail h2").inner_text(),
+            }
+            mobile_screenshot = ARTIFACTS / "educational-arrows-mobile.png"
+            mobile_page.screenshot(path=str(mobile_screenshot), full_page=True)
+            evidence["mobile_screenshot"] = str(mobile_screenshot.relative_to(ROOT))
+            mobile_context.close()
             browser.close()
 
         evidence["javascript_errors"] = errors

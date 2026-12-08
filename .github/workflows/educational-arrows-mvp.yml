@@ -71,7 +71,7 @@ jobs:
       - name: Create evidence SHA-256 manifest
         if: success()
         run: |
-          sha256sum artifacts/educational-arrows-mvp.png artifacts/educational-arrows-play.png artifacts/educational-arrows-evidence.json > artifacts/SHA256SUMS
+          sha256sum artifacts/educational-arrows-mvp.png artifacts/educational-arrows-play.png artifacts/educational-arrows-mobile.png artifacts/educational-arrows-evidence.json > artifacts/SHA256SUMS
           cat artifacts/SHA256SUMS
       - name: Upload evidence bound to tested commit
         if: always()
