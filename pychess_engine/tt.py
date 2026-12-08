@@ -21,6 +21,10 @@ def decode_move(v):
 
 
 class TranspositionTable:
+    # A fixed-size scratch buffer bounds clear()'s temporary allocation even
+    # when the configured transposition table is several gigabytes.
+    CLEAR_CHUNK_ENTRIES = 8192
+
     def __init__(self, mb=32):
         self.size = 0
         self.mask = 0
@@ -76,13 +80,28 @@ class TranspositionTable:
         self.size, self.mask = n, n - 1
         return (n * ENTRY_BYTES) / (1024.0 * 1024.0), n
 
+    def _clear_array_chunked(self, target, value):
+        """Fill one TT array using at most CLEAR_CHUNK_ENTRIES scratch slots."""
+        chunk_entries = min(self.CLEAR_CHUNK_ENTRIES, len(target))
+        if chunk_entries == 0:
+            return 0
+        fill_buffer = array(target.typecode, [value]) * chunk_entries
+        for start in range(0, len(target), chunk_entries):
+            count = min(chunk_entries, len(target) - start)
+            if count == chunk_entries:
+                target[start:start + count] = fill_buffer
+            else:
+                # Only the final partial slice is copied, and it is bounded by
+                # the same fixed chunk size rather than by the full TT length.
+                target[start:start + count] = fill_buffer[:count]
+        return len(fill_buffer)
+
     def clear(self):
-        n = self.size
-        self.hash[:] = array("Q", [0]) * n
-        self.move[:] = array("i", [-1]) * n
-        self.score[:] = array("i", [0]) * n
-        self.depth[:] = array("h", [0]) * n
-        self.flag[:] = array("b", [0]) * n
+        self._clear_array_chunked(self.hash, 0)
+        self._clear_array_chunked(self.move, -1)
+        self._clear_array_chunked(self.score, 0)
+        self._clear_array_chunked(self.depth, 0)
+        self._clear_array_chunked(self.flag, 0)
 
     def probe(self, h, depth, alpha, beta, ply):
         idx = h & self.mask

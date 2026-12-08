@@ -93,3 +93,45 @@ class TestTranspositionTable(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(TypeError):
                     tt.resize(invalid)
+
+    def test_clear_zeroes_every_entry_preserving_arrays_and_table_identity(self):
+        tt = TranspositionTable(4)
+        size, mask = tt.size, tt.mask
+        arrays = (tt.hash, tt.move, tt.score, tt.depth, tt.flag)
+        for target, value in zip(arrays, (0xABCDEF, 123, -456, 19, 2)):
+            target[:] = array(target.typecode, [value]) * len(target)
+
+        tt.clear()
+
+        self.assertEqual((tt.size, tt.mask), (size, mask))
+        self.assertTrue(all(current is previous for current, previous in zip(
+            (tt.hash, tt.move, tt.score, tt.depth, tt.flag), arrays
+        )))
+        self.assertTrue(all(value == 0 for value in tt.hash))
+        self.assertTrue(all(value == -1 for value in tt.move))
+        self.assertTrue(all(value == 0 for value in tt.score))
+        self.assertTrue(all(value == 0 for value in tt.depth))
+        self.assertTrue(all(value == 0 for value in tt.flag))
+        self.assertEqual((len(tt.hash), len(tt.move), len(tt.score), len(tt.depth), len(tt.flag)), (size,) * 5)
+
+        tt.store(0xABC123, 5, 231, TT_EXACT, (11, 27, "Q"), 0)
+        self.assertEqual(tt.probe(0xABC123, 5, -1000, 1000, 0), (231, (11, 27, "Q")))
+
+    def test_clear_scratch_buffer_is_bounded_by_fixed_chunk_not_table_size(self):
+        tt = TranspositionTable(8)
+        self.assertGreater(tt.size, tt.CLEAR_CHUNK_ENTRIES * 2)
+        observed = []
+        original = tt._clear_array_chunked
+
+        def record_scratch(target, value):
+            scratch_entries = original(target, value)
+            observed.append(scratch_entries)
+            return scratch_entries
+
+        with patch.object(tt, "_clear_array_chunked", side_effect=record_scratch):
+            tt.clear()
+
+        self.assertEqual(len(observed), 5)
+        self.assertTrue(all(0 < n <= tt.CLEAR_CHUNK_ENTRIES for n in observed))
+        self.assertTrue(all(n < tt.size for n in observed))
+
