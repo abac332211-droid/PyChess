@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
-from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, stop_active_search, uci_loop
+from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, parse_position_command, stop_active_search, uci_loop
 
 
 class _BlockingSyzygyReader:
@@ -77,6 +77,35 @@ class TestUCIConcurrency(unittest.TestCase):
             [move_to_uci(move) for move in parsed["searchmoves"]],
             ["e2e4", "d2d4"],
         )
+
+    def test_position_parser_accepts_startpos_and_fen_sequences(self):
+        start = parse_position_command("position startpos moves e2e4 e7e5".split())
+        self.assertEqual(
+            start.to_fen(),
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2",
+        )
+
+        fen_position = parse_position_command(
+            "position fen 4k3/8/8/8/8/8/3R4/4K3 w - - 0 1 moves d2e2".split()
+        )
+        self.assertEqual(fen_position.turn, "b")
+        self.assertEqual(fen_position.board[52], "R")
+
+    def test_position_parser_rejects_incomplete_or_malformed_commands(self):
+        invalid_commands = (
+            "position",
+            "position unknown",
+            "position startpos extra",
+            "position startpos moves",
+            "position startpos moves e2e5",
+            "position fen",
+            "position fen 4k3/8/8/8/8/8/3R4/4K3 w - - 0",
+            "position fen 4k3/8/8/8/8/8/3R4/4K3 w - - 0 1 extra",
+        )
+        for command in invalid_commands:
+            with self.subTest(command=command):
+                with self.assertRaises(ValueError):
+                    parse_position_command(command.split())
 
     def test_unexpected_stdin_eof_stops_and_joins_ponder_search(self):
         engine = EngineState()

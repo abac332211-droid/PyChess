@@ -32,9 +32,40 @@ class TestTranspositionTable(unittest.TestCase):
             return orig_alloc(n)
 
         with patch.object(TranspositionTable, "_alloc_arrays", side_effect=fail_once):
-            with self.assertRaises(MemoryError):
-                tt.resize(MAX_HASH_MB)
+            actual_mb, new_n = tt.resize(MAX_HASH_MB)
+        self.assertEqual(new_n, 1024)
+        self.assertAlmostEqual(actual_mb, (1024 * ENTRY_BYTES) / (1024.0 * 1024.0))
         self.assertEqual(tt.size, 1024)
         self.assertEqual((len(tt.hash), len(tt.move), len(tt.score), len(tt.depth), len(tt.flag)), (1024,) * 5)
         tt.store(0xCAFE, 1, 42, TT_EXACT, (12, 28, None), 0)
         self.assertEqual(tt.probe(0xCAFE, 1, -100, 100, 0)[0], 42)
+
+    def test_resize_preserves_live_table_when_target_and_fallback_both_fail(self):
+        tt = TranspositionTable(1)
+        tt.store(0xBEEF, 4, 321, TT_EXACT, (12, 28, None), 0)
+        old_arrays = (tt.hash, tt.move, tt.score, tt.depth, tt.flag)
+        old_size, old_mask = tt.size, tt.mask
+
+        def always_fail(_size):
+            raise MemoryError("simulated total allocation failure")
+
+        with patch.object(TranspositionTable, "_alloc_arrays", side_effect=always_fail):
+            with self.assertRaisesRegex(MemoryError, "previous table"):
+                tt.resize(MAX_HASH_MB)
+
+        self.assertEqual((tt.size, tt.mask), (old_size, old_mask))
+        self.assertEqual(
+            (len(tt.hash), len(tt.move), len(tt.score), len(tt.depth), len(tt.flag)),
+            (old_size,) * 5,
+        )
+        self.assertTrue(all(current is previous for current, previous in zip(
+            (tt.hash, tt.move, tt.score, tt.depth, tt.flag), old_arrays
+        )))
+        self.assertEqual(tt.probe(0xBEEF, 4, -1000, 1000, 0), (321, (12, 28, None)))
+
+    def test_resize_rejects_non_integer_megabyte_values(self):
+        tt = TranspositionTable(1)
+        for invalid in (True, False, 1.5, "2", None):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(TypeError):
+                    tt.resize(invalid)

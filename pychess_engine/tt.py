@@ -42,24 +42,36 @@ class TranspositionTable:
         )
 
     def resize(self, mb):
-        mb = max(1, min(int(mb), MAX_HASH_MB))
+        if isinstance(mb, bool) or not isinstance(mb, int):
+            raise TypeError("Hash size must be an integer number of megabytes")
+        mb = max(1, min(mb, MAX_HASH_MB))
         n = 1024
         while (n * 2) * ENTRY_BYTES <= mb * 1024 * 1024:
             n *= 2
-        try:
-            new_h, new_m, new_s, new_d, new_f = self._alloc_arrays(n)
-        except MemoryError as exc:
-            self.hash, self.move, self.score, self.depth, self.flag = (
-                array("Q"), array("i"), array("i"), array("h"), array("b")
-            )
-            fb = 1024
-            new_h, new_m, new_s, new_d, new_f = self._alloc_arrays(fb)
-            self.size, self.mask = fb, fb - 1
-            self.hash, self.move, self.score, self.depth, self.flag = new_h, new_m, new_s, new_d, new_f
-            raise MemoryError(f"TT resize to {mb}MB failed; reverted safely to {fb} entries") from exc
 
+        try:
+            arrays = self._alloc_arrays(n)
+        except MemoryError as requested_error:
+            # Keep the current table untouched while trying the small emergency table.
+            # If both allocations fail, the engine must retain a usable old TT.
+            fallback_n = 1024
+            if n == fallback_n:
+                raise MemoryError(
+                    f"TT allocation for {mb}MB failed; previous table "
+                    f"({self.size} entries) preserved"
+                ) from requested_error
+            try:
+                arrays = self._alloc_arrays(fallback_n)
+            except MemoryError as fallback_error:
+                raise MemoryError(
+                    f"TT allocation for {mb}MB and the {fallback_n}-entry fallback "
+                    f"both failed; previous table ({self.size} entries) preserved"
+                ) from fallback_error
+            n = fallback_n
+
+        # Commit only after every backing array exists and has a matching length.
+        self.hash, self.move, self.score, self.depth, self.flag = arrays
         self.size, self.mask = n, n - 1
-        self.hash, self.move, self.score, self.depth, self.flag = new_h, new_m, new_s, new_d, new_f
         return (n * ENTRY_BYTES) / (1024.0 * 1024.0), n
 
     def clear(self):

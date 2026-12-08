@@ -135,6 +135,39 @@ def parse_go(pos, parts, move_overhead_ms=30):
         result["time"] = float("inf")
     return result
 
+def parse_position_command(parts):
+    """Parse a complete UCI position command without mutating live engine state."""
+    if not isinstance(parts, (list, tuple)) or len(parts) < 2 or parts[0] != "position":
+        raise ValueError("Expected: position startpos [moves ...] or position fen <six FEN fields> [moves ...]")
+
+    if parts[1] == "startpos":
+        position = Position(START_FEN, strict_fen=True)
+        next_index = 2
+    elif parts[1] == "fen":
+        fen_fields = parts[2:8]
+        if len(fen_fields) != 6:
+            raise ValueError("position fen requires exactly six FEN fields")
+        position = Position(" ".join(fen_fields), strict_fen=True)
+        next_index = 8
+    else:
+        raise ValueError("position must start with 'startpos' or 'fen'")
+
+    if next_index == len(parts):
+        return position
+    if parts[next_index] != "moves":
+        raise ValueError("Unexpected token after position; expected 'moves'")
+    next_index += 1
+    if next_index == len(parts):
+        raise ValueError("'moves' must be followed by at least one legal UCI move")
+
+    for move_text in parts[next_index:]:
+        move = uci_to_move(position, move_text)
+        if move is None:
+            raise ValueError(f"Illegal move in position command: {move_text}")
+        position.make_move(move)
+    return position
+
+
 def stop_active_search(engine, superseded=False):
     with engine.lock:
         old = engine.active_searcher
@@ -306,22 +339,7 @@ def uci_loop(engine=None, input_stream=None):
                 for r in range(8):
                     print(" ".join(pos.board[r * 8:(r + 1) * 8]))
             elif cmd == "position":
-                tmp_pos = Position(START_FEN, strict_fen=True)
-                if "fen" in parts:
-                    idx = parts.index("fen")
-                    fp = []
-                    for t in parts[idx + 1:]:
-                        if t == "moves":
-                            break
-                        fp.append(t)
-                    tmp_pos.load_fen(" ".join(fp), strict=True)
-                if "moves" in parts:
-                    for mv in parts[parts.index("moves") + 1:]:
-                        m = uci_to_move(tmp_pos, mv)
-                        if m is None:
-                            raise ValueError(f"Illegal move in position command: {mv}")
-                        tmp_pos.make_move(m)
-                pos = tmp_pos
+                pos = parse_position_command(parts)
             elif cmd == "go":
                 handle_go(engine, pos, parse_go(pos, parts, move_overhead_ms=engine.move_overhead_ms))
             elif line == "ponderhit":
