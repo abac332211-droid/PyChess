@@ -1,8 +1,10 @@
 import io
 import os
 import tempfile
+import threading
 from contextlib import redirect_stdout
 import unittest
+from unittest.mock import patch
 from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
 from pychess_engine import eval as eval_mod
 from pychess_engine.eval import load_eval_file, reset_eval_defaults
@@ -286,6 +288,37 @@ class TestSearch(unittest.TestCase):
         value = searcher._eval_best_evasion_leaf([(0, 1, None)], MAX_PLY - 1)
         self.assertEqual(value, 0)
         pos.unmake_move.assert_called_once()
+
+    def test_search_stops_immediately_after_blocked_tablebase_probe(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class BlockingTablebase:
+            def probe_wdl_leaf(self, pos, stop_check=None):
+                entered.set()
+                release.wait(timeout=3.0)
+                return None if stop_check is not None and stop_check() else 0
+
+        tt = TranspositionTable(1)
+        searcher = Searcher(
+            Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1"),
+            tt,
+            syzygy=BlockingTablebase(),
+        )
+        result = []
+        with patch.object(tt, "probe", wraps=tt.probe) as tt_probe:
+            worker = threading.Thread(
+                target=lambda: result.append(searcher.negamax(1, -10**9, 10**9, 1))
+            )
+            worker.start()
+            self.assertTrue(entered.wait(timeout=2.0))
+            searcher.request_stop()
+            release.set()
+            worker.join(timeout=2.0)
+
+            self.assertFalse(worker.is_alive())
+            self.assertTrue(searcher.stop)
+            self.assertEqual(result, [0])
+            tt_probe.assert_not_called()
 
     def test_null_move_hash_drops_unusable_en_passant_square(self):
         from pychess_engine.constants import compute_zobrist

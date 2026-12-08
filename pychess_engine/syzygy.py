@@ -21,25 +21,48 @@ class SyzygyManager:
         if not SYZYGY_AVAILABLE:
             print("info string Syzygy: python-chess not available", file=sys.stderr)
             return False
-        try:
-            if self.reader is not None:
-                self.reader.close()
-            if path and path.lower() != "<empty>":
-                self.reader = chess.syzygy.open_tablebase(path)
-                self.path = path
-                print(f"info string Syzygy loaded: {path}", file=sys.stderr)
-                return True
-            self.reader = None
-            self.path = None
-            return True
-        except Exception as e:
-            print(f"info string Syzygy failed: {e}", file=sys.stderr)
-            self.reader = None
-            self.path = None
+        if path is not None and not isinstance(path, str):
+            print("info string Syzygy failed: path must be a string", file=sys.stderr)
             return False
 
-    def probe_wdl_leaf(self, pos):
+        requested_path = path if path and path.lower() != "<empty>" else None
+        if requested_path is None:
+            old_reader = self.reader
+            self.reader = None
+            self.path = None
+            if old_reader is not None:
+                try:
+                    old_reader.close()
+                except Exception as exc:
+                    print(f"info string Syzygy close failed: {exc}", file=sys.stderr)
+                    return False
+            return True
+
+        # Open the replacement before touching the live reader. A typo or
+        # transient filesystem error must not disable a working tablebase.
+        try:
+            new_reader = chess.syzygy.open_tablebase(requested_path)
+        except Exception as exc:
+            print(f"info string Syzygy failed: {exc}", file=sys.stderr)
+            return False
+
+        old_reader = self.reader
+        self.reader = new_reader
+        self.path = requested_path
+        if old_reader is not None:
+            try:
+                old_reader.close()
+            except Exception as exc:
+                # The new reader is already active; report cleanup trouble
+                # without rolling back a successfully opened replacement.
+                print(f"info string previous Syzygy reader close failed: {exc}", file=sys.stderr)
+        print(f"info string Syzygy loaded: {requested_path}", file=sys.stderr)
+        return True
+
+    def probe_wdl_leaf(self, pos, stop_check=None):
         if self.reader is None or pos.castling or pos.halfmove != 0 or not SYZYGY_AVAILABLE:
+            return None
+        if stop_check is not None and stop_check():
             return None
         n = sum(1 for p in pos.board if p != ".")
         if n > self.max_pieces:
@@ -49,12 +72,18 @@ class SyzygyManager:
         try:
             b = chess.Board(pos.to_fen())
             wdl = self.reader.probe_wdl(b)
+            # Tablebase I/O can block. Re-check cancellation before issuing a
+            # second (potentially slower) DTZ probe or publishing a score.
+            if stop_check is not None and stop_check():
+                return None
             if wdl == 2:
                 dtz = None
                 try:
                     dtz = self.reader.probe_dtz(b)
                 except Exception:
                     pass
+                if stop_check is not None and stop_check():
+                    return None
                 mag = abs(dtz) if (dtz is not None and dtz > 0) else 500
                 return MATE_THRESHOLD - mag
             if wdl == -2:
@@ -63,6 +92,8 @@ class SyzygyManager:
                     dtz = self.reader.probe_dtz(b)
                 except Exception:
                     pass
+                if stop_check is not None and stop_check():
+                    return None
                 mag = abs(dtz) if (dtz is not None and dtz < 0) else 500
                 return -(MATE_THRESHOLD - mag)
             return 0
@@ -88,31 +119,39 @@ class SyzygyManager:
             if m is None:
                 return None, None
             board.push(uci_mv)
-            if board.is_checkmate():
-                board.pop()
-                return m, MATE - 1
             try:
-                wdl_opp = self.reader.probe_wdl(board)
-            except Exception:
-                board.pop()
-                return None, None
-            wdl_us = -wdl_opp
-            dtz_opp = None
-            if wdl_us in (2, -2):
+                if stop_check is not None and stop_check():
+                    return None, None
+                if board.is_checkmate():
+                    return m, MATE - 1
                 try:
-                    dtz_opp = self.reader.probe_dtz(board)
+                    wdl_opp = self.reader.probe_wdl(board)
                 except Exception:
-                    board.pop()
                     return None, None
-                if (wdl_opp == -2 and (dtz_opp is None or dtz_opp >= 0)) or (wdl_opp == 2 and (dtz_opp is None or dtz_opp <= 0)):
-                    board.pop()
+                if stop_check is not None and stop_check():
                     return None, None
-            board.pop()
+                wdl_us = -wdl_opp
+                dtz_opp = None
+                if wdl_us in (2, -2):
+                    try:
+                        dtz_opp = self.reader.probe_dtz(board)
+                    except Exception:
+                        return None, None
+                    if stop_check is not None and stop_check():
+                        return None, None
+                    if (wdl_opp == -2 and (dtz_opp is None or dtz_opp >= 0)) or (wdl_opp == 2 and (dtz_opp is None or dtz_opp <= 0)):
+                        return None, None
+            finally:
+                # Keep the python-chess board balanced on cancellation, probe
+                # failure and every early return.
+                board.pop()
 
             undo = pos.make_move(m)
-            is_draw = pos.is_threefold() or pos.halfmove >= 100 or pos.is_insufficient_material()
-            hm_after = pos.halfmove
-            pos.unmake_move(m, undo)
+            try:
+                is_draw = pos.is_threefold() or pos.halfmove >= 100 or pos.is_insufficient_material()
+                hm_after = pos.halfmove
+            finally:
+                pos.unmake_move(m, undo)
 
             if is_draw:
                 sc = 0

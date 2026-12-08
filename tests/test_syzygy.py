@@ -1,4 +1,7 @@
+import threading
 import unittest
+from unittest.mock import MagicMock, patch
+
 from pychess_engine.constants import MATE, MATE_THRESHOLD
 from pychess_engine.position import Position, move_to_uci, uci_to_move
 from pychess_engine.syzygy import SYZYGY_AVAILABLE, SyzygyManager
@@ -73,3 +76,114 @@ class TestSyzygy(unittest.TestCase):
         mgr.max_pieces = 8
         mv_m, sc_m = mgr.probe_root(Position("6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 99 60"))
         self.assertEqual((move_to_uci(mv_m), sc_m), ("d1d8", MATE - 1))
+
+
+    def test_failed_path_replacement_preserves_working_reader(self):
+        mgr = SyzygyManager()
+        existing = MagicMock()
+        mgr.reader = existing
+        mgr.path = "working-tablebase"
+
+        with patch("pychess_engine.syzygy.chess.syzygy.open_tablebase", side_effect=OSError("bad path")):
+            self.assertFalse(mgr.set_path("missing-tablebase"))
+
+        self.assertIs(mgr.reader, existing)
+        self.assertEqual(mgr.path, "working-tablebase")
+        existing.close.assert_not_called()
+
+    def test_successful_path_replacement_opens_before_closing_old_reader(self):
+        mgr = SyzygyManager()
+        existing, replacement = MagicMock(), MagicMock()
+        mgr.reader = existing
+        mgr.path = "old-tablebase"
+
+        with patch("pychess_engine.syzygy.chess.syzygy.open_tablebase", return_value=replacement) as opener:
+            self.assertTrue(mgr.set_path("new-tablebase"))
+
+        opener.assert_called_once_with("new-tablebase")
+        self.assertIs(mgr.reader, replacement)
+        self.assertEqual(mgr.path, "new-tablebase")
+        existing.close.assert_called_once_with()
+
+    def test_clearing_path_detaches_and_closes_existing_reader(self):
+        mgr = SyzygyManager()
+        existing = MagicMock()
+        mgr.reader = existing
+        mgr.path = "working-tablebase"
+
+        self.assertTrue(mgr.set_path("<EMPTY>"))
+
+        self.assertIsNone(mgr.reader)
+        self.assertIsNone(mgr.path)
+        existing.close.assert_called_once_with()
+
+    def test_leaf_probe_honors_stop_after_blocking_wdl_read(self):
+        entered, release, dtz_called = threading.Event(), threading.Event(), threading.Event()
+
+        class BlockingReader:
+            def probe_wdl(self, board):
+                entered.set()
+                release.wait(timeout=3.0)
+                return 2
+
+            def probe_dtz(self, board):
+                dtz_called.set()
+                return 4
+
+            def close(self):
+                pass
+
+        mgr = SyzygyManager()
+        mgr.reader = BlockingReader()
+        stop = threading.Event()
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.setdefault(
+                "score",
+                mgr.probe_wdl_leaf(
+                    Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1"),
+                    stop_check=stop.is_set,
+                ),
+            )
+        )
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+        stop.set()
+        release.set()
+        worker.join(timeout=2.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertIsNone(result["score"])
+        self.assertFalse(dtz_called.is_set())
+
+    def test_root_probe_honors_stop_after_blocking_wdl_read(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class BlockingReader:
+            def probe_wdl(self, board):
+                entered.set()
+                release.wait(timeout=3.0)
+                return 0
+
+            def probe_dtz(self, board):
+                raise AssertionError("DTZ must not be probed for a draw")
+
+            def close(self):
+                pass
+
+        mgr = SyzygyManager()
+        mgr.reader = BlockingReader()
+        stop = threading.Event()
+        result = {}
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")
+        worker = threading.Thread(
+            target=lambda: result.setdefault("score", mgr.probe_root(pos, stop_check=stop.is_set))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+        stop.set()
+        release.set()
+        worker.join(timeout=2.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result["score"], (None, None))

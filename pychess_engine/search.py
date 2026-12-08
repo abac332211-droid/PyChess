@@ -229,7 +229,10 @@ class Searcher:
             return 0
 
         if ply > 0 and self.syzygy is not None and self.pos.halfmove == 0:
-            tb = self.syzygy.probe_wdl_leaf(self.pos)
+            tb = self.syzygy.probe_wdl_leaf(self.pos, stop_check=lambda: self._abort)
+            if self._abort:
+                self.stop = True
+                return 0
             if tb is not None:
                 return tb
 
