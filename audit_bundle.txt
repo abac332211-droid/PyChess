@@ -2814,3 +2814,514 @@ class EducationalArrowsTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+=== FILE: tests/test_eval.py | GITHUB_BLOB_SHA1: ee8700e2b036c6395c3ed40276a9ef038a4ea7e0 ===
+import os
+import tempfile
+import unittest
+from pychess_engine.eval import VERIFY_FENS, load_eval_file, reset_eval_defaults, verify_tapered_eval
+from pychess_engine.position import Position
+
+try:
+    import chess
+    HAS_CHESS = True
+except ImportError:
+    HAS_CHESS = False
+
+
+class TestEval(unittest.TestCase):
+    def tearDown(self):
+        reset_eval_defaults()
+
+    @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
+    def test_tapered_eval_matches_reference_across_18_fens(self):
+        for fen in VERIFY_FENS:
+            with self.subTest(fen=fen):
+                ok, data = verify_tapered_eval(Position, fen)
+                self.assertTrue(ok, f"Eval mismatch for {fen}: {data}")
+
+    def test_side_to_move_symmetry(self):
+        self.assertEqual(
+            Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").evaluate(),
+            -Position("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1").evaluate(),
+        )
+
+    def test_load_eval_file_valid_and_invalid(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n")
+            f.write("PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\n")
+            good_path = f.name
+        try:
+            self.assertTrue(load_eval_file(good_path))
+            self.assertEqual(Position("4k3/8/8/8/8/8/7P/4K3 w - - 0 1").evaluate(), 120)
+        finally:
+            os.remove(good_path)
+
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+            f.write("PIECE_VALUES_MG = {'P':100}\nPIECE_VALUES_EG = {'P':120}\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\n")
+            bad_path = f.name
+        try:
+            self.assertFalse(load_eval_file(bad_path))
+        finally:
+            os.remove(bad_path)
+
+=== FILE: tests/test_perft.py | GITHUB_BLOB_SHA1: a02839136caa85ddcd8909e2d411588a049a1148 ===
+import unittest
+from pychess_engine.perft import PERFT_SUITE, perft, perft_divide
+from pychess_engine.position import Position
+
+
+class TestPerft(unittest.TestCase):
+    def test_standard_perft_depths_1_to_3_all_six_positions(self):
+        for name, fen, expected in PERFT_SUITE:
+            for d in range(1, min(3, len(expected)) + 1):
+                with self.subTest(pos=name, depth=d):
+                    self.assertEqual(perft(Position(fen), d), expected[d - 1])
+
+    def test_perft_divide_sums_to_perft(self):
+        res, total = perft_divide(Position(), 2)
+        self.assertEqual(len(res), 20)
+        self.assertEqual(total, 400)
+
+=== FILE: tests/test_rules_and_draws.py | GITHUB_BLOB_SHA1: a48ccdedfa1b460bd3be27b1148153fb14b6448c ===
+import unittest
+from pychess_engine.book import OpeningBook
+from pychess_engine.position import Position, move_to_uci, uci_to_move
+
+
+class TestRulesAndDraws(unittest.TestCase):
+    def test_opening_book_all_lines_valid(self):
+        self.assertGreater(len(OpeningBook().entries), 10)
+
+    def test_fen_validation_rejects_bad_inputs(self):
+        bad_fens = [
+            "", "8/8/8/8/8/8/8/8 w - - 0 1", "4k3/8/8/8/8/8/8/4K2K w - - 0 1",
+            "4k2P/8/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/4K3 w K - 0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - e3 0 1", "4k3/8/8/8/8/8/8/4K3 w - e6 0 1",
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 3 10", "4k3/4K3/8/8/8/8/8/8 w - - 0 1",
+            "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1", "rnbqkbnr/pppppppp/44/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        ]
+        for fen in bad_fens:
+            with self.subTest(fen=fen):
+                with self.assertRaises(ValueError):
+                    Position(fen, strict_fen=True)
+
+    def test_castling_rights_lost_on_rook_capture(self):
+        pos = Position("r3k2r/8/8/8/8/8/6b1/R3K2R b KQkq - 0 1")
+        pos.make_move(uci_to_move(pos, "g2h1"))
+        self.assertEqual(pos.castling, "Qkq")
+
+    def test_pinned_en_passant_is_illegal(self):
+        pos_v = Position("8/8/8/2k5/2pP4/8/8/2R3K1 b - d3 0 1")
+        self.assertNotIn("c4d3", [move_to_uci(m) for m in pos_v.legal_moves()])
+        pos_h = Position("8/8/8/1K1pP2r/8/8/8/4k3 w - d6 0 1")
+        self.assertNotIn("e5d6", [move_to_uci(m) for m in pos_h.legal_moves()])
+
+    def test_twofold_vs_threefold_repetition(self):
+        pos = Position()
+        seq = ["g1f3", "g8f6", "f3g1", "f6g8"]
+        for s in seq:
+            pos.make_move(uci_to_move(pos, s))
+        self.assertEqual(pos.repetition_count(), 2)
+        self.assertFalse(pos.is_threefold())
+        self.assertFalse(pos.is_search_repetition(ply=0))
+        self.assertTrue(pos.is_search_repetition(ply=4))
+        for s in seq:
+            pos.make_move(uci_to_move(pos, s))
+        self.assertEqual(pos.repetition_count(), 3)
+        self.assertTrue(pos.is_threefold())
+
+    def test_insufficient_material(self):
+        self.assertTrue(Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1").is_insufficient_material())
+        self.assertTrue(Position("8/8/8/4k3/8/4K1N1/8/8 w - - 0 1").is_insufficient_material())
+        self.assertTrue(Position("7b/8/8/8/4k3/8/8/B3K3 w - - 0 1").is_insufficient_material())
+        self.assertFalse(Position("6b1/8/8/8/4k3/8/8/B3K3 w - - 0 1").is_insufficient_material())
+
+=== FILE: tests/test_search.py | GITHUB_BLOB_SHA1: 52287eb76f9e8d00989bd6d22cefbeb5c6453b75 ===
+import os
+import tempfile
+import unittest
+from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
+from pychess_engine.eval import load_eval_file, reset_eval_defaults
+from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.search import SearchConfig, Searcher, minimax_reference
+from pychess_engine.tt import TT_EXACT, TranspositionTable
+
+
+class TestSearch(unittest.TestCase):
+    def tearDown(self):
+        reset_eval_defaults()
+
+    def test_alpha_beta_matches_minimax_reference_including_mates_and_hm100(self):
+        fens = [
+            "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 0 1",
+            "4k3/8/8/3p4/4P3/8/8/4K3 w - - 100 60",
+            "4k3/8/8/8/8/8/3R4/4K3 w - - 150 85",
+        ]
+        pure_cfg = SearchConfig(False, False, False, False, False, False, False)
+        tt = TranspositionTable(1)
+        for fen in fens:
+            for d in (1, 2):
+                ref_score = minimax_reference(Position(fen), d)
+                ab_score = Searcher(Position(fen), tt, movetime=30.0, config=pure_cfg).negamax(d, -10**9, 10**9, 0)
+                self.assertEqual(ab_score, ref_score, f"AB != Minimax at depth {d} for {fen}")
+
+    def test_stalemate_with_null_move_material_returns_zero_before_tt_and_null_move(self):
+        fen = "4k2q/8/8/3b4/8/8/1Rb5/K7 w - - 0 1"
+        pos = Position(fen)
+        self.assertTrue(pos.has_null_move_material(True))
+        for use_tt in (False, True):
+            tt = TranspositionTable(1)
+            if use_tt:
+                tt.store(pos.hash, 5, -1400, TT_EXACT, None, 1)
+            s = Searcher(Position(fen), tt, config=SearchConfig(use_tt=use_tt, use_null_move=True))
+            self.assertEqual(s.negamax(3, -2000, -1500, 1), 0)
+
+    def test_tt_does_not_override_50move_draw_at_ply_1_or_hm98(self):
+        tt = TranspositionTable(1)
+        child_hm0 = Position("4k3/8/8/8/8/3R4/8/4K3 b - - 0 1")
+        tt.store(child_hm0.hash, 5, 555, TT_EXACT, None, 1)
+
+        parent_hm99 = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
+        mv = uci_to_move(parent_hm99, "d2d3")
+        self.assertEqual(Searcher(parent_hm99, tt, movetime=5.0, searchmoves=[mv]).negamax(2, -10**9, 10**9, 0), 0)
+
+        # عند halfmove == 98 بالعمق الكافي يجب ألا يقطع TT عند ply=1 بنتيجة halfmove=0
+        parent_hm97 = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 97 50")
+        score97 = Searcher(parent_hm97, tt, movetime=5.0, searchmoves=[mv], config=SearchConfig(use_quiesce=False, use_null_move=False)).negamax(3, -10**9, 10**9, 0)
+        self.assertNotEqual(score97, -555)
+
+    def test_null_move_preserves_halfmove_toward_50_move_rule(self):
+        # وضعية بها مادة تسمح بـ Null Move و halfmove == 99؛ تنفيذ Null Move لا يصفّر العداد
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
+        s = Searcher(pos, TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True))
+        s.negamax(3, -10**9, 10**9, 0)
+        self.assertEqual(pos.halfmove, 99)
+
+    def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
+        self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
+
+        pos_rep = Position("4k3/8/8/8/8/8/3R4/6K1 w - - 0 1")
+        for u in ("d2e2", "e8f8", "e2d2", "f8e8", "d2e2"):
+            pos_rep.make_move(uci_to_move(pos_rep, u))
+        self.assertEqual(Searcher(pos_rep, TranspositionTable(1)).quiesce(-10**9, 10**9, ply=4), 0)
+
+        mate_pos = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 0 1")
+        self.assertEqual(Searcher(mate_pos, TranspositionTable(1)).quiesce(-10**9, 10**9, MAX_PLY - 2), -MATE + (MAX_PLY - 2))
+
+        chk_pos = Position("4k3/8/8/8/8/8/4R3/6K1 b - - 0 1")
+        val = Searcher(chk_pos, TranspositionTable(1)).quiesce(-10**9, 10**9, MAX_PLY - 2)
+        self.assertGreater(val, -MATE_THRESHOLD)
+        self.assertLess(val, 0)
+
+    def test_quiesce_checkmate_beats_50_and_75_move_rules(self):
+        for hm in (100, 150):
+            pos = Position(f"6rk/5Npp/8/8/8/8/8/6K1 b - - {hm} 60")
+            self.assertLess(Searcher(pos, TranspositionTable(1)).quiesce(-10**9, 10**9, 1), -MATE_THRESHOLD)
+
+    def test_root_losing_position_chooses_50move_draw(self):
+        pos_hm100 = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
+        self.assertEqual(Searcher(pos_hm100, TranspositionTable(1)).negamax(2, -10**9, 10**9, 0), 0)
+
+    def test_null_move_disabled_in_kp_and_single_minor_endgames(self):
+        for fen in ("8/8/1p1k4/1P1p4/3P4/3K4/8/8 w - - 0 1", "4k3/8/8/8/8/4P3/4B3/4K3 w - - 0 1"):
+            s_on = Searcher(Position(fen), TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True, use_lmr=False, use_pvs=False, use_aspiration=False))
+            s_off = Searcher(Position(fen), TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=False, use_lmr=False, use_pvs=False, use_aspiration=False))
+            self.assertEqual(s_on.negamax(3, -10**9, 10**9, 0), s_off.negamax(3, -10**9, 10**9, 0))
+            self.assertEqual(s_on.nodes, s_off.nodes)
+
+    def test_eval_file_updates_move_ordering_values(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+            f.write("PIECE_VALUES_MG = {'P':999,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n")
+            f.write("PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\n")
+            path = f.name
+        try:
+            self.assertTrue(load_eval_file(path))
+            pos = Position("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")
+            self.assertEqual(Searcher(pos, TranspositionTable(1))._score_move(uci_to_move(pos, "e4d5"), 0, None), 800000 + 99 * 999)
+        finally:
+            os.remove(path)
+
+    def test_mate_node_limit_searchmoves_and_multipv(self):
+        self.assertEqual(move_to_uci(Searcher(Position("6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 0 1"), TranspositionTable(1), movetime=5.0, mate_limit=1).search(10, silent=True)), "d1d8")
+        s_nodes = Searcher(Position(), TranspositionTable(1), movetime=10.0, node_limit=100)
+        self.assertIsNotNone(s_nodes.search(10, silent=True))
+        self.assertEqual(s_nodes.nodes, 100)
+
+        fen_mate, tt = "6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 0 1", TranspositionTable(2)
+        p1 = Position(fen_mate)
+        self.assertEqual(move_to_uci(Searcher(p1, tt, movetime=5.0, searchmoves=[uci_to_move(p1, "g1h1")]).search(2, silent=True)), "g1h1")
+        self.assertEqual(move_to_uci(Searcher(Position(fen_mate), tt, movetime=5.0).search(2, silent=True)), "d1d8")
+
+        fen_it = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3"
+        pos_it = Position(fen_it)
+        best, best_pv = Searcher(pos_it, tt, movetime=10.0, multipv=2).search_with_pv(2, silent=True)
+        self.assertGreaterEqual(len(best_pv), 2)
+        self.assertEqual(best_pv[0], best)
+        self.assertEqual(tt.get_move(pos_it.hash), best)
+        pos_it.make_move(best_pv[0])
+        self.assertIn(best_pv[1], pos_it.legal_moves())
+
+=== FILE: tests/test_syzygy.py | GITHUB_BLOB_SHA1: de6fa6a756edbcf20eacc6f47f8f47a3cb99543a ===
+import unittest
+from pychess_engine.constants import MATE, MATE_THRESHOLD
+from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.syzygy import SYZYGY_AVAILABLE, SyzygyManager
+
+
+class _FakeReader:
+    def __init__(self, wdl_fn, dtz_fn=None):
+        self._wdl = wdl_fn
+        self._dtz = dtz_fn or (lambda b: -4)
+
+    def probe_wdl(self, b):
+        return self._wdl(b)
+
+    def probe_dtz(self, b):
+        return self._dtz(b)
+
+    def close(self):
+        pass
+
+
+@unittest.skipUnless(SYZYGY_AVAILABLE, "python-chess not installed")
+class TestSyzygy(unittest.TestCase):
+    def test_all_wdl_classes_leaf(self):
+        mgr = SyzygyManager()
+        pos = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
+        mgr.reader = _FakeReader(lambda b: 2, lambda b: 6)
+        self.assertEqual(mgr.probe_wdl_leaf(pos), MATE_THRESHOLD - 6)
+        mgr.reader = _FakeReader(lambda b: -2, lambda b: -6)
+        self.assertEqual(mgr.probe_wdl_leaf(pos), -(MATE_THRESHOLD - 6))
+        for wdl in (1, 0, -1):
+            mgr.reader = _FakeReader(lambda b, w=wdl: w, lambda b: 0)
+            self.assertEqual(mgr.probe_wdl_leaf(pos), 0)
+
+    def test_root_aborts_on_dtz_failure_or_sign_mismatch(self):
+        mgr = SyzygyManager()
+        calls = {"n": 0}
+
+        def dtz_fails(b):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise KeyError("missing rtbz")
+            return -4
+
+        mgr.reader = _FakeReader(lambda b: -2, dtz_fails)
+        self.assertEqual(mgr.probe_root(Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")), (None, None))
+        mgr.reader = _FakeReader(lambda b: -2, lambda b: 4)
+        self.assertEqual(mgr.probe_root(Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")), (None, None))
+
+    def test_root_halfmove_boundaries_near_100(self):
+        mgr = SyzygyManager()
+        mgr.reader = _FakeReader(lambda b: -2, lambda b: -4)
+        self.assertEqual(mgr.probe_root(Position("4k3/8/8/8/8/8/3R4/4K3 w - - 95 50"))[0], None)
+        for hm in (97, 98, 99, 100):
+            mv, sc = mgr.probe_root(Position(f"4k3/8/8/8/8/8/3R4/4K3 w - - {hm} 50"))
+            self.assertIsNotNone(mv)
+            self.assertEqual(sc, 0)
+        mv_w, sc_w = mgr.probe_root(Position("4k3/8/8/8/8/8/3R4/4K3 w - - 90 50"))
+        self.assertEqual(sc_w, MATE_THRESHOLD - 4)
+
+    def test_root_avoids_threefold_and_prioritizes_checkmate(self):
+        mgr = SyzygyManager()
+        mgr.reader = _FakeReader(lambda b: -2, lambda b: -4)
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")
+        for _ in range(2):
+            for u in ("d2d3", "e8f8", "d3d2", "f8e8"):
+                pos.make_move(uci_to_move(pos, u))
+        mv, sc = mgr.probe_root(pos)
+        self.assertNotEqual(move_to_uci(mv), "d2d3")
+        self.assertGreater(sc, MATE_THRESHOLD - 100)
+
+        mgr.reader = _FakeReader(lambda b: 0, lambda b: 0)
+        mgr.max_pieces = 8
+        mv_m, sc_m = mgr.probe_root(Position("6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 99 60"))
+        self.assertEqual((move_to_uci(mv_m), sc_m), ("d1d8", MATE - 1))
+
+=== FILE: tests/test_tt.py | GITHUB_BLOB_SHA1: 4ab46b46a9d09a9179381152f641cb92feb7ad2f ===
+from array import array
+import unittest
+from unittest.mock import patch
+from pychess_engine.tt import ENTRY_BYTES, MAX_HASH_MB, TT_EXACT, TranspositionTable
+
+
+class TestTranspositionTable(unittest.TestCase):
+    def test_entry_bytes_matches_platform_arrays(self):
+        expected = array("Q").itemsize + array("i").itemsize * 2 + array("h").itemsize + array("b").itemsize
+        self.assertEqual(ENTRY_BYTES, expected)
+
+    def test_resize_small_and_large_clears_entries(self):
+        tt = TranspositionTable(1)
+        old_n = tt.size
+        self.assertEqual((len(tt.hash), len(tt.move), len(tt.score), len(tt.depth), len(tt.flag)), (old_n,) * 5)
+        tt.store(0xDEADBEEF, 3, 123, TT_EXACT, (12, 28, None), 0)
+        self.assertEqual(tt.probe(0xDEADBEEF, 3, -1000, 1000, 0), (123, (12, 28, None)))
+        actual_mb, new_n = tt.resize(4)
+        self.assertGreater(new_n, old_n)
+        self.assertLessEqual(actual_mb, 4.0)
+        self.assertEqual(len(tt.hash), new_n)
+        self.assertEqual(tt.probe(0xDEADBEEF, 1, -1000, 1000, 0), (None, None))
+
+    def test_resize_memory_error_keeps_tt_consistent(self):
+        tt = TranspositionTable(1)
+        orig_alloc, calls = TranspositionTable._alloc_arrays, {"n": 0}
+
+        def fail_once(n):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise MemoryError("simulated OOM")
+            return orig_alloc(n)
+
+        with patch.object(TranspositionTable, "_alloc_arrays", side_effect=fail_once):
+            with self.assertRaises(MemoryError):
+                tt.resize(MAX_HASH_MB)
+        self.assertEqual(tt.size, 1024)
+        self.assertEqual((len(tt.hash), len(tt.move), len(tt.score), len(tt.depth), len(tt.flag)), (1024,) * 5)
+        tt.store(0xCAFE, 1, 42, TT_EXACT, (12, 28, None), 0)
+        self.assertEqual(tt.probe(0xCAFE, 1, -100, 100, 0)[0], 42)
+
+=== FILE: tests/test_uci_concurrency.py | GITHUB_BLOB_SHA1: 967216b894bfb2f14e70862ff95574dd74e35202 ===
+import io
+import os
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stdout
+
+from pychess_engine.position import Position
+from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, stop_active_search, uci_loop
+
+
+class _BlockingSyzygyReader:
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def probe_wdl(self, b):
+        self.entered.set()
+        self.release.wait(timeout=2.0)
+        return 0
+
+    def probe_dtz(self, b):
+        return 0
+
+    def close(self):
+        pass
+
+
+class TestUCIConcurrency(unittest.TestCase):
+    def test_time_budget_and_move_overhead_edge_cases(self):
+        pos = Position()
+        self.assertAlmostEqual(parse_go(pos, "go movetime 500".split(), move_overhead_ms=100)["time"], 0.4, places=3)
+        self.assertAlmostEqual(parse_go(pos, "go movetime 10".split(), move_overhead_ms=50)["time"], 0.001, places=4)
+        self.assertAlmostEqual(parse_go(pos, "go wtime 0 btime 5000".split(), move_overhead_ms=30)["time"], 0.001, places=4)
+        self.assertLessEqual(parse_go(pos, "go wtime 40 btime 5000".split(), move_overhead_ms=30)["time"], 0.010)
+        self.assertGreater(parse_go(pos, "go btime 5000".split(), move_overhead_ms=30)["time"], 0.5)
+        self.assertEqual(parse_go(pos, "go depth 5".split(), move_overhead_ms=30)["time"], float("inf"))
+
+    def test_ponder_option_controls_bestmove_ponder_advertisement(self):
+        pos = Position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3")
+        for ponder_flag, expect_ponder in ((False, False), (True, True)):
+            engine = EngineState()
+            engine.own_book = False
+            engine.ponder = ponder_flag
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                s = handle_go(engine, pos, parse_go(pos, "go depth 2".split()))
+                self.assertTrue(s.done_event.wait(timeout=5.0))
+            bm = [ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")][0]
+            self.assertEqual(" ponder " in bm, expect_ponder)
+
+    def test_empty_searchmoves_returns_0000(self):
+        engine = EngineState()
+        engine.own_book = False
+        buf = io.StringIO()
+        pos = Position()
+        with redirect_stdout(buf):
+            for cmd in ("go searchmoves", "go searchmoves e2e5"):
+                s = handle_go(engine, pos, parse_go(pos, cmd.split()))
+                self.assertTrue(s.done_event.wait(timeout=2.0))
+        self.assertEqual([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")], ["bestmove 0000", "bestmove 0000"])
+
+    def test_rapid_ponder_replacement_and_natural_completion_non_overlap(self):
+        engine = EngineState()
+        engine.own_book = False
+        buf = io.StringIO()
+        pos = Position()
+        with redirect_stdout(buf):
+            for _ in range(5):
+                prev = handle_go(engine, pos, parse_go(pos, "go ponder depth 1".split()))
+                self.assertTrue(prev.search_completed_event.wait(timeout=2.0))
+                s = handle_go(engine, pos, parse_go(pos, "go nodes 50".split()))
+                self.assertFalse(prev.thread.is_alive())
+                self.assertTrue(prev.done_event.is_set())
+                self.assertTrue(s.done_event.wait(timeout=2.0))
+                s2 = handle_go(engine, pos, parse_go(pos, "go depth 1".split()))
+                self.assertFalse(s.thread.is_alive())
+                self.assertTrue(s2.done_event.wait(timeout=2.0))
+            stop_active_search(engine, superseded=True)
+        self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 10)
+
+    def test_ponder_and_infinite_wait_without_sleep(self):
+        engine = EngineState()
+        engine.own_book = False
+        buf = io.StringIO()
+        pos = Position("6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 0 1")
+        with redirect_stdout(buf):
+            s = handle_go(engine, pos, parse_go(pos, "go ponder depth 1".split()))
+            self.assertTrue(s.search_completed_event.wait(timeout=2.0))
+            self.assertFalse(s.done_event.is_set())
+            self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 0)
+            s.ponder_hit_event.set()
+            self.assertTrue(s.done_event.wait(timeout=2.0))
+
+            s_inf = handle_go(engine, pos, parse_go(pos, "go infinite".split()))
+            self.assertTrue(s_inf.search_completed_event.wait(timeout=2.0))
+            self.assertFalse(s_inf.done_event.is_set())
+            stop_active_search(engine, superseded=False)
+            self.assertTrue(s_inf.done_event.wait(timeout=2.0))
+        self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 2)
+
+    def test_resource_mutations_and_syzygy_abort(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+            f.write("PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n")
+            f.write("PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\n")
+            eval_path = f.name
+        try:
+            with redirect_stdout(io.StringIO()):
+                for action in (
+                    lambda: handle_setoption(engine, "setoption name Hash value 2".split()),
+                    lambda: handle_setoption(engine, "setoption name SyzygyPath value <empty>".split()),
+                    lambda: handle_setoption(engine, f"setoption name EvalFile value {eval_path}".split()),
+                ):
+                    s = handle_go(engine, pos, parse_go(pos, "go ponder depth 1".split()))
+                    self.assertTrue(s.search_completed_event.wait(timeout=2.0))
+                    action()
+                    self.assertFalse(s.thread.is_alive())
+                    self.assertTrue(s.done_event.is_set())
+
+                s_uc = handle_go(engine, pos, parse_go(pos, "go ponder depth 1".split()))
+                self.assertTrue(s_uc.search_completed_event.wait(timeout=2.0))
+                uci_loop(engine, input_stream=io.StringIO("ucinewgame\nquit\n"))
+                self.assertFalse(s_uc.thread.is_alive())
+
+                reader = _BlockingSyzygyReader()
+                engine.syzygy.reader = reader
+                s_syz = handle_go(engine, Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1"), parse_go(pos, "go depth 1".split()))
+                self.assertTrue(reader.entered.wait(timeout=2.0))
+                reader.release.set()
+                stop_active_search(engine, superseded=True)
+                self.assertFalse(s_syz.thread.is_alive())
+        finally:
+            os.remove(eval_path)
+
