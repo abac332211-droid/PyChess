@@ -125,5 +125,3 @@ if __name__ == "__main__":
             sys.exit(0 if run_selftest() else 1)
         sys.exit(2)
     uci_loop(EngineState())
-
-4. جميع ملفات tests/ (9 ملفات كاملة)
