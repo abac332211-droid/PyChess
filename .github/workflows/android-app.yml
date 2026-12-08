@@ -113,31 +113,6 @@ jobs:
           cat artifacts/apk/SHA256SUMS
           cat artifacts/aab/SHA256SUMS
 
-      - name: Test the app on an offline Android emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          disable-animations: true
-          script: |
-            adb shell svc wifi disable || true
-            adb shell svc data disable || true
-            gradle -p android --no-daemon :app:connectedDebugAndroidTest
-
-            # Install and launch the exact release APK attached below.
-            adb install -r artifacts/apk/PyChess-v0.1.0-test.apk
-            adb shell am force-stop org.abac332211.pychess
-            adb shell monkey -p org.abac332211.pychess 1
-            sleep 8
-            adb shell dumpsys activity activities > artifacts/reports/release-activity.txt
-            adb shell pidof org.abac332211.pychess > artifacts/reports/release-process.txt
-            adb logcat -d -t 5000 > artifacts/reports/emulator-logcat.txt
-            test -s artifacts/reports/release-process.txt
-            cp -R android/app/build/reports/androidTests artifacts/reports/ || true
-            cp -R android/app/build/outputs/androidTest-results artifacts/reports/ || true
-
       - name: Upload installable APK
         if: always() && hashFiles('artifacts/apk/PyChess-v0.1.0-test.apk') != ''
         uses: actions/upload-artifact@v4
@@ -155,6 +130,31 @@ jobs:
           path: artifacts/aab/
           if-no-files-found: error
           retention-days: 90
+
+      - name: Test the app on an offline Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: |
+            adb shell svc wifi disable || true
+            adb shell svc data disable || true
+            gradle -p android --no-daemon :app:connectedDebugAndroidTest --stacktrace
+
+            # Install and launch the exact release APK attached below.
+            adb install -r artifacts/apk/PyChess-v0.1.0-test.apk
+            adb shell am force-stop org.abac332211.pychess
+            adb shell monkey -p org.abac332211.pychess 1
+            sleep 8
+            adb shell dumpsys activity activities > artifacts/reports/release-activity.txt
+            adb shell pidof org.abac332211.pychess > artifacts/reports/release-process.txt
+            adb logcat -d -t 5000 > artifacts/reports/emulator-logcat.txt
+            test -s artifacts/reports/release-process.txt
+            cp -R android/app/build/reports/androidTests artifacts/reports/ || true
+            cp -R android/app/build/outputs/androidTest-results artifacts/reports/ || true
 
       - name: Upload build and emulator validation reports
         if: always()
