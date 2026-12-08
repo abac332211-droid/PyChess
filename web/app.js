@@ -756,7 +756,11 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         moves: state.moves.map(move => ({uci: move.uci, scoreText: move.scoreText, color: move.color})),
         legalMoves: state.legalMoves.map(move => move.uci),
         arrowsVisible: state.arrowsVisible,
-        activeRequestId: state.activeRequestId
+        activeRequestId: state.activeRequestId,
+        requestId: state.requestId,
+        selectedMove: state.selectedMove,
+        busy: state.busy,
+        lastMove: state.lastMove
       };
     }
   });

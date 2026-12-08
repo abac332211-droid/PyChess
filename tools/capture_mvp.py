@@ -238,6 +238,210 @@ def main():
             assert "اختر قطعة بيضاء ثم مربعًا قانونيًا" in page.locator("#move-list").inner_text()
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
+            # A delayed analysis response must not undo a Reset after it was completed.
+            page.reload(wait_until="networkidle")
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__delayNextAnalysis = true;
+              window.__analysisResponseCaptured = false;
+              window.__releaseDelayedAnalysis = null;
+              window.fetch = async (...args) => {
+                const response = await originalFetch(...args);
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze' && window.__delayNextAnalysis) {
+                  window.__delayNextAnalysis = false;
+                  window.__analysisResponseCaptured = true;
+                  await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
+                }
+                return response;
+              };
+            }""")
+            page.locator("#sq-e2").click()
+            page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
+            page.locator("#reset-board").click()
+            reset_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert reset_snapshot["fen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            assert reset_snapshot["moves"] == []
+            assert not reset_snapshot["busy"]
+            assert page.locator("#busy").is_hidden()
+            assert page.locator("#move-count").inner_text() == "0"
+            assert page.locator("#arrows .arrow-path").count() == 0
+            assert page.locator("#move-detail .empty-detail").count() == 1
+            assert page.locator("#toggle-arrows").is_disabled()
+            page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
+            page.wait_for_timeout(250)
+            reset_after = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert reset_after["fen"] == reset_snapshot["fen"]
+            assert reset_after["moves"] == []
+            assert reset_after["selectedMove"] is None
+            assert not reset_after["busy"]
+            assert page.locator("#busy").is_hidden()
+            assert page.locator("#move-count").inner_text() == "0"
+            assert page.locator("#arrows .arrow-path").count() == 0
+            assert page.locator("#move-detail .empty-detail").count() == 1
+            assert page.locator("#toggle-arrows").is_disabled()
+            evidence["reset_pending_analysis"] = {
+                "position_unchanged": True,
+                "old_moves_or_arrows_returned": False,
+                "busy_hidden": True,
+                "toggle_disabled_without_moves": True,
+            }
+
+            # Force deterministic out-of-order responses for A/B. The older
+            # request's cancel and body are released after the newer B response.
+            def install_ordered_fetch():
+                page.evaluate("""() => {
+                  const originalFetch = window.fetch.bind(window);
+                  window.__pendingAnalyzes = [];
+                  window.__pendingCancels = [];
+                  window.fetch = (input, init = {}) => {
+                    const url = typeof input === 'string' ? input : input.url;
+                    if (url === '/api/analyze') {
+                      const body = JSON.parse(init.body || '{}');
+                      return new Promise(resolve => {
+                        window.__pendingAnalyzes.push({
+                          body,
+                          resolve: () => {
+                            const from = body.from;
+                            const first = from === 'd2' ? 'd2d4' : 'e2e4';
+                            const second = from === 'd2' ? 'd2d3' : 'e2e3';
+                            const moves = [first, second].map((uci, index) => ({
+                              uci, from: uci.slice(0,2), to: uci.slice(2,4),
+                              score: {kind:'cp', value: index ? 20 : 50},
+                              scoreText: index ? '+0.20' : '+0.50',
+                              scoreShort: index ? '+0.20' : '+0.50',
+                              depth: 4, pv: [uci], reason: 'ordered response',
+                              color: index ? 'blue' : 'green',
+                              relativeLabel: index ? '−30 CP' : 'الأفضل لهذه القطعة',
+                              relativeText: 'اختبار ترتيب الطلبات'
+                            }));
+                            resolve(new Response(JSON.stringify({
+                              stale:false, complete:true, fen:body.fen,
+                              depth:4, legalMoveCount:2, moves, warning:null
+                            }), {status:200, headers:{'Content-Type':'application/json'}}));
+                          }
+                        });
+                      });
+                    }
+                    if (url === '/api/cancel') {
+                      const body = JSON.parse(init.body || '{}');
+                      return new Promise(resolve => {
+                        window.__pendingCancels.push({
+                          body,
+                          resolve: () => resolve(new Response(
+                            JSON.stringify({cancelled:true, stale:true}),
+                            {status:200, headers:{'Content-Type':'application/json'}}
+                          ))
+                        });
+                      });
+                    }
+                    return originalFetch(input, init);
+                  };
+                }""")
+            def begin_ab():
+                page.locator("#sq-e2").click()
+                page.wait_for_function("() => window.__pendingAnalyzes.length === 1")
+                a = page.evaluate("() => window.__pendingAnalyzes[0].body.requestId")
+                page.locator("#sq-d2").click()
+                page.wait_for_function("() => window.__pendingAnalyzes.length === 2")
+                b = page.evaluate("() => window.__pendingAnalyzes[1].body.requestId")
+                assert a != b
+                return a, b
+            def release_analysis(index):
+                page.evaluate("(i) => window.__pendingAnalyzes[i].resolve()", index)
+            def release_cancel():
+                page.evaluate("() => window.__pendingCancels.forEach(item => item.resolve())")
+            def assert_b_still_current():
+                snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                assert snapshot["selected"] == "d2", snapshot
+                assert snapshot["mode"] == "teach", snapshot
+                assert snapshot["selectedMove"] == "d2d4", snapshot
+                assert page.locator("#move-detail h2").inner_text() == "d2d4"
+                assert page.locator("#move-count").inner_text() == "2"
+                assert page.locator("#arrows .arrow-path").count() == 2
+                assert page.locator("#busy").is_hidden()
+            page.reload(wait_until="networkidle")
+            install_ordered_fetch()
+            a_id, b_id = begin_ab()
+            assert b_id > a_id
+            # B reaches the UI first; A then arrives late; finally cancel(A) arrives.
+            release_analysis(1)
+            page.wait_for_function("() => document.querySelector('#move-detail h2').textContent === 'd2d4'")
+            release_analysis(0)
+            page.wait_for_timeout(100)
+            release_cancel()
+            page.wait_for_timeout(100)
+            assert_b_still_current()
+            evidence["request_order_B_then_A_then_cancel_A"] = {
+                "request_a": a_id, "request_b": b_id,
+                "rendered_after_all_arrivals": "d2d4",
+                "newer_request_preserved": True,
+            }
+
+            # Repeat with cancel(A) delivered before the delayed A response.
+            page.reload(wait_until="networkidle")
+            install_ordered_fetch()
+            a_id2, b_id2 = begin_ab()
+            assert b_id2 > a_id2
+            release_cancel()
+            release_analysis(1)
+            page.wait_for_function("() => document.querySelector('#move-detail h2').textContent === 'd2d4'")
+            release_analysis(0)
+            page.wait_for_timeout(150)
+            assert_b_still_current()
+            evidence["request_order_cancel_A_then_B_then_A"] = {
+                "request_a": a_id2, "request_b": b_id2,
+                "rendered_after_all_arrivals": "d2d4",
+                "newer_request_preserved": True,
+            }
+
+            # Stub the terminal /api/play response with a non-empty engineMove.
+            # The terminal message must take precedence over the usual reply text.
+            page.reload(wait_until="networkidle")
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__terminalPayload = null;
+              window.fetch = (input, init = {}) => {
+                const url = typeof input === 'string' ? input : input.url;
+                if (url === '/api/play' && window.__terminalPayload) {
+                  return Promise.resolve(new Response(
+                    JSON.stringify(window.__terminalPayload),
+                    {status:200, headers:{'Content-Type':'application/json'}}
+                  ));
+                }
+                return originalFetch(input, init);
+              };
+            }""")
+            terminal_cases = [
+                ("checkmate", "اختبار: كش مات رغم engineMove"),
+                ("stalemate", "اختبار: جمود رغم engineMove"),
+            ]
+            for terminal_status, terminal_message in terminal_cases:
+                page.evaluate("""({fen, status, message}) => {
+                  window.__PYCHESS_TEST__.setPosition(fen, 'play');
+                  window.__terminalPayload = {
+                    fen, engineMove:'b8c6', status, message
+                  };
+                }""", {
+                    "fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                    "status":terminal_status,
+                    "message":terminal_message
+                })
+                page.locator("#sq-e2").click()
+                page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
+                page.locator("#sq-e4").click()
+                page.wait_for_function(
+                    "(message) => document.querySelector('#status').textContent === message",
+                    terminal_message, timeout=15000
+                )
+                assert "رد المحرك" not in page.locator("#status").inner_text()
+                assert page.locator("#sq-b8").evaluate("(el) => el.classList.contains('last-from')")
+                evidence["terminal_engine_reply_" + terminal_status] = {
+                    "engineMove": "b8c6",
+                    "message": page.locator("#status").inner_text(),
+                    "terminal_message_preceded_normal_reply": True,
+                }
+
             # Actual checkmate and stalemate results must be visible even without engineMove.
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",

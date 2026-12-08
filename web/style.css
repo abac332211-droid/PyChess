@@ -101,7 +101,14 @@ button, select { font: inherit; }
 .move-option .swatch { width: 8px; height: 8px; }
 .move-option strong { font-size: 13px; color: #263b33; direction: ltr; text-align: right; }
 .move-option .move-score { font-size: 12px; color: #42564c; direction: ltr; font-variant-numeric: tabular-nums; }
-.move-option small { color: #89948e; font-size: 10px; }
+.move-option small {
+  color: #89948e;
+  font-size: 10px;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .warning { color: #9a5a18; background: #fff8e9; border: 1px solid #f0ddad; padding: 8px; border-radius: 7px; font-size: 11px; line-height: 1.6; }
 .detail-block { min-height: 140px; }
 .empty-detail { margin: 0; color: #87928b; font-size: 12px; line-height: 1.8; }
