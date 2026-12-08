@@ -56,3 +56,17 @@ The workflow now prevents an incomplete source snapshot from receiving a mislead
 - [ ] Release artifact built and tested.
 
 **Decision:** source-completeness gate remains blocked. Do not merge or release. The next required input is the exact original v5.4.1 source archive or an immutable repository commit/tag that contains all eight files.
+
+
+## 5. Confirmation on the latest branch head
+
+After the evidence report and PR/README links were committed, GitHub Actions ran again against the then-current branch head:
+
+- Commit: `0ba45c8f0193a4c146d665e52b85fb32b41564ae`
+- Run: [Run #13 — 48021376860](https://github.com/abac332211-droid/PyChess/actions/runs/48021376860)
+- Python setup: CPython 3.12.16 — success.
+- Source completeness gate: **failure, exit code 1**.
+- All same eight baseline files: **missing**.
+- Dependent test matrix: **skipped**.
+
+The latest-head run confirms the blocker was not resolved by the documentation changes. No engine acceptance test was executed on this commit either.
