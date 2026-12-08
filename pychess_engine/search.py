@@ -70,7 +70,7 @@ class Searcher:
         self.mate_limit = mate_limit if (mate_limit is not None and mate_limit > 0) else None
         self.is_ponder = is_ponder
         self.is_infinite = is_infinite
-        self.output_stream = output_stream or sys.stdout
+        self.output_stream = output_stream
 
         self.stop = False
         self._abort = False
@@ -361,6 +361,7 @@ class Searcher:
                 return score
 
     def _print_info(self, d, pvs):
+        output_stream = self.output_stream if self.output_stream is not None else sys.stdout
         el = max(int((time.monotonic() - self.start) * 1000), 1)
         nps = self.nodes * 1000 // el
         for i, (score, pv) in enumerate(pvs):
@@ -368,10 +369,10 @@ class Searcher:
             mpv = f" multipv {i + 1}" if self.multipv > 1 else ""
             if abs(score) > MATE_THRESHOLD:
                 n = (MATE - abs(score) + 1) // 2
-                print(f"info depth {d}{mpv} score mate {n if score > 0 else -n} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=self.output_stream)
+                print(f"info depth {d}{mpv} score mate {n if score > 0 else -n} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=output_stream)
             else:
-                print(f"info depth {d}{mpv} score cp {score} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=self.output_stream)
-        self.output_stream.flush()
+                print(f"info depth {d}{mpv} score cp {score} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=output_stream)
+        output_stream.flush()
 
     def search_with_pv(self, max_depth=MAX_PLY, silent=False):
         max_depth = max(1, max_depth)
@@ -390,13 +391,14 @@ class Searcher:
             tb_move, tb_score = self.syzygy.probe_root(self.pos, stop_check=lambda: self._abort)
             if tb_move is not None:
                 if not silent:
+                    output_stream = self.output_stream if self.output_stream is not None else sys.stdout
                     if tb_score > MATE_THRESHOLD:
-                        print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=self.output_stream)
+                        print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=output_stream)
                     elif tb_score < -MATE_THRESHOLD:
-                        print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=self.output_stream)
+                        print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=output_stream)
                     else:
-                        print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}", file=self.output_stream)
-                    self.output_stream.flush()
+                        print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}", file=output_stream)
+                    output_stream.flush()
                 return tb_move, [tb_move]
 
         if self.mate_limit is not None:

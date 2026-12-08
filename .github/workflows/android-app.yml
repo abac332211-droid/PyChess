@@ -35,7 +35,7 @@ jobs:
           cache-dependency-path: requirements-test.txt
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4.0.2
 
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
