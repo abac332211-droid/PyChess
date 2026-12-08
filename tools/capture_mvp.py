@@ -175,6 +175,26 @@ def main():
                 assert promise == "a7a8" + promo, promise
             evidence["promotion_choices"] = ["Q", "R", "B", "N"]
 
+            # Relative signed labels must have a stable isolated direction inside RTL.
+            bidi_moves = [
+                fake_move("e2e4", 50, "+0.50", "green", "الأفضل لهذه القطعة"),
+                fake_move("e2e3", 20, "+0.20", "blue", "−30 CP"),
+            ]
+            page.evaluate(
+                "({fen, moves}) => window.__PYCHESS_TEST__.renderMoves(fen, 'e2', moves)",
+                {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "moves": bidi_moves},
+            )
+            negative_label = page.locator("#move-list .move-option small").nth(1)
+            bidi_style = negative_label.evaluate("""el => {
+              const style = getComputedStyle(el);
+              return {direction: style.direction, unicodeBidi: style.unicodeBidi,
+                text: el.textContent};
+            }""")
+            assert bidi_style["direction"] == "ltr", bidi_style
+            assert bidi_style["unicodeBidi"] == "isolate", bidi_style
+            assert "−30 CP" in bidi_style["text"], bidi_style
+            evidence["relative_label_bidi"] = bidi_style
+
             # Check the actual touch hit region in CSS pixels on a phone viewport.
             page.set_viewport_size({"width": 390, "height": 844})
             page.evaluate(
@@ -436,8 +456,12 @@ def main():
                 )
                 assert "رد المحرك" not in page.locator("#status").inner_text()
                 assert page.locator("#sq-b8").evaluate("(el) => el.classList.contains('last-from')")
+                terminal_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                assert terminal_snapshot["lastMove"]["from"] == "b8", terminal_snapshot
+                assert terminal_snapshot["lastMove"]["to"] == "c6", terminal_snapshot
                 evidence["terminal_engine_reply_" + terminal_status] = {
                     "engineMove": "b8c6",
+                    "lastMoveApplied": terminal_snapshot["lastMove"],
                     "message": page.locator("#status").inner_text(),
                     "terminal_message_preceded_normal_reply": True,
                 }

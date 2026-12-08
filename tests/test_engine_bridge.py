@@ -306,7 +306,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
 
         token2 = self.bridge._begin_request()
         result = self.bridge._run_search(
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w Kqkq - 0 1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
             1, None, 1, token2
         )
         second_session = self.bridge.session
