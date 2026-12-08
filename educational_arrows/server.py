@@ -217,6 +217,7 @@ class EngineBridge:
         self.active_search_id = None
         self._cancel_deadlines = {}
         self.request_search_ids = {}
+        self.cancelled_request_ids = set()
 
     @staticmethod
     def _pump_stdout(proc, process_id: int, output_queue: queue.Queue):
@@ -396,29 +397,42 @@ class EngineBridge:
             self._send_stop_if_active(target)
         return token
 
-    def _register_request(self, client_id, request_id, search_id):
+    def _begin_client_request(self, client_id, request_id):
         if client_id is None and request_id is None:
-            return None
+            return self._begin_request(), None, False
         if not isinstance(client_id, str) or not client_id or len(client_id) > 128:
             raise ValueError("clientId must be a non-empty string of at most 128 characters")
-        if isinstance(request_id, bool) or not isinstance(request_id, (int, str)):
-            raise ValueError("requestId must be an integer or string")
+        if isinstance(request_id, bool) or not isinstance(request_id, (int, str)) or str(request_id) == "":
+            raise ValueError("requestId must be a non-empty integer or string")
         key = (client_id, str(request_id))
         with self.state_lock:
-            self.request_search_ids[key] = search_id
-        return key
+            # Cancellation may arrive before the analysis HTTP handler is
+            # scheduled. Consume the tombstone without touching a newer search.
+            if key in self.cancelled_request_ids:
+                self.cancelled_request_ids.discard(key)
+                return None, key, True
+            self.generation += 1
+            token = self.generation
+            target = self.active_search_id
+            self.request_search_ids[key] = token
+        if target is not None:
+            self._send_stop_if_active(target)
+        return token, key, False
 
     def cancel_request(self, client_id, request_id):
-        if not isinstance(client_id, str) or not client_id:
+        if not isinstance(client_id, str) or not client_id or len(client_id) > 128:
             raise ValueError("clientId is required to cancel a specific request")
-        if isinstance(request_id, bool) or not isinstance(request_id, (int, str)):
+        if isinstance(request_id, bool) or not isinstance(request_id, (int, str)) or str(request_id) == "":
             raise ValueError("requestId is required to cancel a specific request")
         key = (client_id, str(request_id))
         with self.state_lock:
             search_id = self.request_search_ids.get(key)
             generation = self.generation
-        if search_id is None:
-            return {"cancelled": False, "stale": True, "generation": generation}
+            if search_id is None:
+                self.cancelled_request_ids.add(key)
+                if len(self.cancelled_request_ids) > 4096:
+                    self.cancelled_request_ids.pop()
+                return {"cancelled": True, "stale": False, "pending": True, "generation": generation}
         token = self.invalidate(search_id)
         return {"cancelled": token != generation, "stale": token == generation, "generation": token}
 
@@ -524,8 +538,9 @@ class EngineBridge:
                         self._cancel_deadlines.pop(expected_token, None)
 
     def analyze_moves(self, fen: str, moves: list[tuple], depth: int, client_id=None, request_id=None) -> dict:
-        token = self._begin_request()
-        request_key = self._register_request(client_id, request_id, token)
+        token, request_key, cancelled = self._begin_client_request(client_id, request_id)
+        if cancelled:
+            return {"stale": True, "generation": self.generation}
         uci_moves = [move_to_uci(move) for move in moves]
         try:
             search_token, infos, bestmove = self._run_search(
@@ -590,8 +605,9 @@ class EngineBridge:
         }
 
     def best_move(self, fen: str, depth: int = 4, client_id=None, request_id=None) -> str | None:
-        token = self._begin_request()
-        request_key = self._register_request(client_id, request_id, token)
+        token, request_key, cancelled = self._begin_client_request(client_id, request_id)
+        if cancelled:
+            raise StaleRequestError("Request was cancelled before it started")
         try:
             search_token, _infos, bestmove = self._run_search(fen, depth, None, 1, token)
         finally:
@@ -687,7 +703,6 @@ def play_payload(payload: dict) -> dict:
     uci = str(payload.get("move", ""))
     depth = parse_request_depth(payload, 4)
     client_id, request_id = request_identity(payload)
-    ENGINE.invalidate()
     pos = Position(fen, strict_fen=True)
     if pos.turn != "w":
         raise ValueError("وضع اللعب الحالي مخصص للاعب الأبيض ضد المحرك الأسود")
@@ -703,6 +718,8 @@ def play_payload(payload: dict) -> dict:
         status = "checkmate" if pos.in_check() else "stalemate"
     else:
         engine_move = ENGINE.best_move(human_fen, depth=depth, client_id=client_id, request_id=request_id)
+        if not engine_move:
+            raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
         if engine_move:
             reply = uci_to_move(pos, engine_move)
             if reply is None:
