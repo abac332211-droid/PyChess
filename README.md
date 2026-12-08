@@ -14,6 +14,7 @@
 - [سجل المراجعة الهندسية v5.4.1–v5.4.4](docs/ENGINEERING_AUDIT_V5.4.1-V5.4.4.md)
 - [قائمة تحقق الاعتماد](docs/ACCEPTANCE_CHECKLIST.md)
 - [ملاحظة نقص ملفات الأساس في لقطة v5.4.2](V5.4.2_BASELINE_GAPS.md)
+- [Issue: الموانع المتبقية قبل اعتماد v5.4.4](https://github.com/abac332211-droid/PyChess/issues/2)
 
 ## أبرز الموانع المفتوحة
 
