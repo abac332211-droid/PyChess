@@ -3,6 +3,9 @@ import http.client
 import json
 from http.server import ThreadingHTTPServer
 import queue
+import subprocess
+import tempfile
+from pathlib import Path
 import threading
 from unittest.mock import patch
 
@@ -244,6 +247,150 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(proc.stdin.commands, [])
         self.assertTrue(bridge._send_stop_if_current("1:2", 22))
         self.assertEqual(proc.stdin.commands, ["stop\\n"])
+
+
+    def test_real_uci_engine_analyzes_all_four_promotion_choices(self):
+        fen = "4k3/P7/8/8/8/8/8/4K3 w - - 0 1"
+        bridge = EngineBridge()
+        try:
+            _pos, moves = legal_moves_for_square(fen, "a7")
+            result = bridge.analyze_moves(fen, moves, 1)
+            self.assertTrue(result["complete"], result)
+            self.assertEqual(
+                {move["uci"] for move in result["moves"]},
+                {"a7a8q", "a7a8r", "a7a8b", "a7a8n"},
+            )
+            self.assertEqual({move["depth"] for move in result["moves"]}, {1})
+        finally:
+            bridge.close()
+
+    def test_fake_uci_engine_uses_only_complete_depth_groups(self):
+        script = """
+import sys
+for raw in sys.stdin:
+    command = raw.strip()
+    if command == "uci":
+        print("id name MultiPV fixture", flush=True)
+        print("uciok", flush=True)
+    elif command == "isready":
+        print("readyok", flush=True)
+    elif command.startswith("go "):
+        print("info depth 1 multipv 1 score cp 50 nodes 10 pv e2e4", flush=True)
+        print("info depth 1 multipv 2 score cp 40 nodes 10 pv e2e3", flush=True)
+        print("info depth 2 multipv 1 score cp 90 nodes 20 pv e2e4", flush=True)
+        print("bestmove e2e4", flush=True)
+    elif command == "quit":
+        break
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            engine_path = Path(directory) / "fake_uci.py"
+            engine_path.write_text(script, encoding="utf-8")
+            bridge = EngineBridge(engine_path)
+            try:
+                _pos, moves = legal_moves_for_square(START, "e2")
+                result = bridge.analyze_moves(START, moves, 2)
+                self.assertTrue(result["complete"])
+                self.assertEqual(result["depth"], 1)
+                self.assertEqual({move["depth"] for move in result["moves"]}, {1})
+                self.assertEqual({move["uci"] for move in result["moves"]}, {"e2e3", "e2e4"})
+            finally:
+                bridge.close()
+
+    def test_engine_handshake_failures_kill_process_and_clear_session(self):
+        sources = [
+            # uciok never arrives.
+            """import sys
+for raw in sys.stdin:
+    if raw.strip() == "uci":
+        print("id name no uciok", flush=True)
+""",
+            # uciok arrives but readyok never does.
+            """import sys
+for raw in sys.stdin:
+    command = raw.strip()
+    if command == "uci":
+        print("uciok", flush=True)
+""",
+        ]
+        real_popen = subprocess.Popen
+        for source in sources:
+            with self.subTest(source=source[:20]):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "bad_uci.py"
+                    path.write_text(source, encoding="utf-8")
+                    spawned = []
+                    def capture_popen(*args, **kwargs):
+                        process = real_popen(*args, **kwargs)
+                        spawned.append(process)
+                        return process
+                    bridge = EngineBridge(path)
+                    bridge.HANDSHAKE_TIMEOUT = 0.15
+                    try:
+                        with patch("educational_arrows.server.subprocess.Popen", side_effect=capture_popen):
+                            with self.assertRaises(TimeoutError):
+                                bridge._ensure_started()
+                        self.assertIsNone(bridge.session)
+                        self.assertEqual(len(spawned), 1)
+                        self.assertIsNotNone(spawned[0].poll())
+                    finally:
+                        bridge.close()
+
+    def test_search_timeout_without_bestmove_kills_session_then_recovers(self):
+        broken = """
+import sys
+for raw in sys.stdin:
+    command = raw.strip()
+    if command == "uci":
+        print("uciok", flush=True)
+    elif command == "isready":
+        print("readyok", flush=True)
+    elif command == "quit":
+        break
+    # go and stop deliberately produce no bestmove
+"""
+        healthy = """
+import sys
+for raw in sys.stdin:
+    command = raw.strip()
+    if command == "uci":
+        print("uciok", flush=True)
+    elif command == "isready":
+        print("readyok", flush=True)
+    elif command.startswith("go "):
+        print("info depth 1 multipv 1 score cp 25 nodes 3 pv e2e4", flush=True)
+        print("bestmove e2e4", flush=True)
+    elif command == "quit":
+        break
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recovering_uci.py"
+            path.write_text(broken, encoding="utf-8")
+            spawned = []
+            real_popen = subprocess.Popen
+            def capture_popen(*args, **kwargs):
+                process = real_popen(*args, **kwargs)
+                spawned.append(process)
+                return process
+            bridge = EngineBridge(path)
+            bridge.SEARCH_TIMEOUT = 0.15
+            bridge.STOP_TIMEOUT = 0.15
+            try:
+                with patch("educational_arrows.server.subprocess.Popen", side_effect=capture_popen):
+                    with self.assertRaises(TimeoutError):
+                        bridge.best_move(START, depth=1)
+                    self.assertIsNone(bridge.session)
+                    self.assertEqual(len(spawned), 1)
+                    self.assertIsNotNone(spawned[0].poll())
+
+                    path.write_text(healthy, encoding="utf-8")
+                    self.assertEqual(bridge.best_move(START, depth=1), "e2e4")
+                    self.assertEqual(len(spawned), 2)
+                    self.assertNotEqual(spawned[0].pid, spawned[1].pid)
+                bridge.close()
+                bridge.close()
+                self.assertIsNotNone(spawned[1].poll())
+            finally:
+                bridge.close()
 
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")
