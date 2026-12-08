@@ -779,7 +779,48 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, status: int, data: dict):
-        self._send(status, json.dumps(data, ensure_asci    def do_GET(self):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8")
+
+    @staticmethod
+    def _local_authority(value: str, required_port: int) -> bool:
+        try:
+            parsed = urlsplit("//" + value)
+            return (
+                parsed.hostname in ("127.0.0.1", "localhost")
+                and parsed.port == required_port
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.path == ""
+                and parsed.query == ""
+                and parsed.fragment == ""
+            )
+        except ValueError:
+            return False
+
+    def _local_headers_allowed(self) -> bool:
+        required_port = int(self.server.server_address[1])
+        if not self._local_authority(self.headers.get("Host", ""), required_port):
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        try:
+            parsed = urlsplit(origin)
+            return (
+                parsed.scheme == "http"
+                and parsed.hostname in ("127.0.0.1", "localhost")
+                and parsed.port == required_port
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.path in ("", "/")
+                and parsed.query == ""
+                and parsed.fragment == ""
+            )
+        except ValueError:
+            return False
+
+    def do_GET(self):
         path = urlparse(self.path).path
         if not self._local_headers_allowed():
             self._json(403, {"error": "Host or Origin is not permitted"})
@@ -814,10 +855,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(415, {"error": "Content-Type must be application/json"})
             return
         raw_length = self.headers.get("Content-Length")
-        try:
-            length = int(raw_length) if raw_length is not None and re.fullmatch(r"[0-9]+", raw_length) else 0
-        except ValueError:
-            length = 0
+        if raw_length is None or re.fullmatch(r"[0-9]+", raw_length) is None:
+            self._json(400, {"error": "Invalid request size"})
+            return
+        length = int(raw_length)
         if length > MAX_REQUEST_BYTES:
             self._json(413, {"error": "Request body is too large"})
             return
@@ -834,8 +875,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/cancel":
                 client_id, request_id = request_identity(payload)
                 if client_id is None or request_id is None:
-                    self._json(400, {"error": "clientId and requestId are required"})
-                    return
+                    raise ValueError("clientId and requestId are required")
                 self._json(200, ENGINE.cancel_request(client_id, request_id))
             elif path == "/api/legal":
                 self._json(200, legal_payload(payload.get("fen", START_FEN), payload.get("from", "")))
@@ -852,7 +892,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(504, {"error": str(exc)})
         except Exception as exc:
             self._json(502, {"error": "Engine/API failure", "detail": str(exc)})
-
 
 
 def main():

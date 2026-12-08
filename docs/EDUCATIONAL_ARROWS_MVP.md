@@ -72,7 +72,7 @@ The educational-arrows-mvp GitHub Actions workflow runs these checks and uses Pl
 7. exercise a normal white move and a real engine reply;
 8. save teaching/play screenshots, evidence JSON, tested commit SHA and SHA256SUMS in a commit-named educational-arrows-mvp-evidence artifact.
 
-The workflow runs compileall, unittest, selftest, full verify and perft on Python 3.10, 3.11 and 3.12. The browser evidence job runs on Python 3.12 only after the matrix succeeds. Browser dependencies are version-pinned in requirements-browser.txt. A successful Actions run for the exact tested commit and its commit-named artifact are required before screenshots can be described as verified runtime evidence.
+The workflow runs compileall, unittest, selftest, full verify and perft on Python 3.11 and 3.12. The browser evidence job runs on Python 3.12 only after the matrix succeeds. Browser dependencies are version-pinned in requirements-browser.txt. A successful Actions run for the exact tested commit and its commit-named artifact are required before screenshots can be described as verified runtime evidence.
 
 ## Source provenance
 

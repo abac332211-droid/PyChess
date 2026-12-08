@@ -4,7 +4,7 @@ This branch adds a small local educational interface on top of the repository's 
 
 ## Run
 
-CI-tested on Python 3.10, 3.11 and 3.12. No support claim is made for versions outside this matrix. From the repository root:
+CI-tested on Python 3.11 and 3.12. No support claim is made for versions outside this matrix. From the repository root:
 
 ~~~bash
 python -m educational_arrows.server
@@ -12,7 +12,7 @@ python -m educational_arrows.server
 
 Open http://127.0.0.1:8765. The runtime interface uses only the Python standard library; no web framework or external chess engine is downloaded.
 
-For development validation (Python 3.10–3.12):
+For development validation (Python 3.11–3.12):
 
 ~~~bash
 python -m pip install --require-hashes -r requirements-test.txt
@@ -27,7 +27,7 @@ python tools/capture_mvp.py
 
 The full python engine.py verify run requires the pinned chess==2.0.0 dependency in requirements-test.txt. Running python engine.py verify --partial can skip that reference comparison when the dependency is absent; PARTIAL is not equivalent to full verification and must not be reported as PASS.
 
-The browser runner is pinned in requirements-browser.txt. CI tests Python 3.10, 3.11 and 3.12; only those versions are declared validated. The Chromium evidence job runs on Python 3.12 after the complete matrix passes.
+The browser runner is pinned in requirements-browser.txt. CI tests Python 3.11 and 3.12; only those versions are declared validated. The Chromium evidence job runs on Python 3.12 after the complete matrix passes.
 
 ## What is included
 
