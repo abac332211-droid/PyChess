@@ -553,7 +553,7 @@ class EngineBridge:
                     self.active_token = expected_token
                     self.active_state = "running"
                     proc = session["process"]
-                    proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\\n")
+                    proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
                     proc.stdin.write("position fen " + fen + "\n")
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
