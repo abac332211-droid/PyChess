@@ -748,6 +748,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       updateArrowToggle();
     },
     choosePromotion,
+    selectPiece(square) { return selectEducationalPiece(square); },
     snapshot() {
       return {
         fen: state.fen,

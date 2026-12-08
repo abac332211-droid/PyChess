@@ -362,7 +362,10 @@ def main():
                 page.locator("#sq-e2").click()
                 page.wait_for_function("() => window.__pendingAnalyzes.length === 1")
                 a = page.evaluate("() => window.__pendingAnalyzes[0].body.requestId")
-                page.locator("#sq-d2").click()
+                # Invoke the normal piece-selection handler while A is pending.
+                # The UI click layer blocks extra clicks while busy; this controlled
+                # hook verifies request identity and cancellation ordering itself.
+                page.evaluate("() => { void window.__PYCHESS_TEST__.selectPiece('d2'); }")
                 page.wait_for_function("() => window.__pendingAnalyzes.length === 2")
                 b = page.evaluate("() => window.__pendingAnalyzes[1].body.requestId")
                 assert a != b
