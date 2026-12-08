@@ -1,3 +1,4 @@
+import re
 import sys
 import threading
 import time
@@ -39,35 +40,61 @@ def parse_go(pos, parts, move_overhead_ms=30):
     searchmoves_raw = []
     has_searchmoves = False
     i = 1
+    numeric_keys = {
+        "depth", "movetime", "wtime", "btime", "winc", "binc",
+        "movestogo", "nodes", "mate",
+    }
     while i < len(parts):
-        t = parts[i]
-        if t in ("depth", "movetime", "wtime", "btime", "winc", "binc", "movestogo", "nodes", "mate"):
-            try:
-                args[t] = int(parts[i + 1])
-            except (IndexError, ValueError):
-                pass
+        token = parts[i]
+        if token in numeric_keys:
+            if token in args:
+                raise ValueError(f"Duplicate go parameter: {token}")
+            if i + 1 >= len(parts) or parts[i + 1] in _GO_KEYWORDS:
+                raise ValueError(f"Missing numeric value for go parameter: {token}")
+            raw_value = parts[i + 1]
+            if re.fullmatch(r"[0-9]+", raw_value) is None:
+                raise ValueError(f"Invalid numeric value for go parameter: {token}")
+            value = int(raw_value)
+            if (token in ("depth", "nodes", "mate") and value < 1) or value < 0:
+                raise ValueError(f"Out-of-range value for go parameter: {token}")
+            args[token] = value
             i += 2
-        elif t == "searchmoves":
+        elif token == "searchmoves":
+            if has_searchmoves:
+                raise ValueError("Duplicate searchmoves parameter")
             has_searchmoves = True
             i += 1
             while i < len(parts) and parts[i] not in _GO_KEYWORDS:
                 searchmoves_raw.append(parts[i])
                 i += 1
-        elif t in ("infinite", "ponder"):
-            args[t] = True
+            if not searchmoves_raw:
+                raise ValueError("searchmoves requires at least one legal UCI move")
+        elif token in ("infinite", "ponder"):
+            if token in args:
+                raise ValueError(f"Duplicate go parameter: {token}")
+            args[token] = True
             i += 1
         else:
-            i += 1
+            raise ValueError(f"Unknown or malformed go parameter: {token}")
 
     searchmoves = None
     if has_searchmoves:
-        searchmoves = [m for s in searchmoves_raw if (m := uci_to_move(pos, s)) is not None]
+        searchmoves = []
+        seen_moves = set()
+        for raw_move in searchmoves_raw:
+            move = uci_to_move(pos, raw_move)
+            if move is None:
+                raise ValueError(f"Invalid or illegal searchmoves move: {raw_move}")
+            if move in seen_moves:
+                raise ValueError(f"Duplicate searchmoves move: {raw_move}")
+            seen_moves.add(move)
+            searchmoves.append(move)
 
     is_ponder = "ponder" in args
     is_infinite = "infinite" in args
-    depth = max(1, args["depth"]) if "depth" in args else MAX_PLY
+    depth = args["depth"] if "depth" in args else MAX_PLY
     raw_mate = args.get("mate")
-    mate_limit = raw_mate if (raw_mate is not None and raw_mate > 0) else None
+    mate_limit = raw_mate if raw_mate is not None else None
     overhead = max(0, int(move_overhead_ms))
 
     result = {
@@ -79,11 +106,11 @@ def parse_go(pos, parts, move_overhead_ms=30):
     def _compute_budget():
         time_key = "wtime" if pos.turn == "w" else "btime"
         inc_key = "winc" if pos.turn == "w" else "binc"
-        inc_sec = max(0, args.get(inc_key, 0)) / 1000.0
+        inc_sec = args.get(inc_key, 0) / 1000.0
         if time_key not in args:
             avail = max(0.001, 30.0 - overhead / 1000.0)
         else:
-            avail = max(1, max(0, args[time_key]) - overhead) / 1000.0
+            avail = max(1, args[time_key] - overhead) / 1000.0
         mtg = args.get("movestogo", 0)
         budget = (avail / 30.0 + inc_sec * 0.5) if mtg <= 0 else (avail / mtg + inc_sec * 0.5)
         if avail > 0.02:
@@ -107,7 +134,6 @@ def parse_go(pos, parts, move_overhead_ms=30):
     elif "depth" in args or "nodes" in args or mate_limit is not None:
         result["time"] = float("inf")
     return result
-
 
 def stop_active_search(engine, superseded=False):
     with engine.lock:
@@ -315,3 +341,5 @@ def uci_loop(engine=None, input_stream=None):
         except Exception as e:
             print(f"info string error: {e}", file=sys.stderr)
         sys.stdout.flush()
+    # EOF is a shutdown event too: cancel and join any active searcher.
+    stop_active_search(engine, superseded=True)

@@ -1,4 +1,5 @@
 import importlib.util
+import math
 import sys
 from .constants import START_FEN, TOTAL_PHASE, PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, PST_EG
 
@@ -94,25 +95,52 @@ def load_eval_file(path):
             raise ImportError(f"Cannot load {path}")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        required = "PNBRQK"
         for name in ("PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"):
             if not hasattr(mod, name):
                 raise ValueError(f"Missing {name}")
-        for pv_name, pv in (("PIECE_VALUES_MG", mod.PIECE_VALUES_MG), ("PIECE_VALUES_EG", mod.PIECE_VALUES_EG)):
-            for piece in "PNBRQK":
-                if piece not in pv or not isinstance(pv[piece], (int, float)):
-                    raise ValueError(f"{pv_name}['{piece}'] invalid")
-        for phase_name, pst in (("PST_MG", mod.PST_MG), ("PST_EG", mod.PST_EG)):
-            for piece in "PNBRQK":
-                if piece not in pst or len(pst[piece]) != 64:
-                    raise ValueError(f"{phase_name}['{piece}'] invalid")
-        CURRENT_VALUES_MG = dict(mod.PIECE_VALUES_MG)
-        CURRENT_VALUES_EG = dict(mod.PIECE_VALUES_EG)
-        CURRENT_PST_MG = {k: list(v) for k, v in mod.PST_MG.items()}
-        CURRENT_PST_EG = {k: list(v) for k, v in mod.PST_EG.items()}
+
+        def valid_number(value):
+            return (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+            )
+
+        staged_values = []
+        for name in ("PIECE_VALUES_MG", "PIECE_VALUES_EG"):
+            source = getattr(mod, name)
+            if not isinstance(source, dict):
+                raise ValueError(f"{name} must be a mapping")
+            staged = {}
+            for piece in required:
+                if piece not in source or not valid_number(source[piece]):
+                    raise ValueError(f"{name}['{piece}'] invalid")
+                staged[piece] = source[piece]
+            staged_values.append(staged)
+
+        staged_tables = []
+        for name in ("PST_MG", "PST_EG"):
+            source = getattr(mod, name)
+            if not isinstance(source, dict):
+                raise ValueError(f"{name} must be a mapping")
+            staged = {}
+            for piece in required:
+                table = source.get(piece)
+                if not isinstance(table, (list, tuple)) or len(table) != 64:
+                    raise ValueError(f"{name}['{piece}'] must contain 64 values")
+                if not all(valid_number(value) for value in table):
+                    raise ValueError(f"{name}['{piece}'] contains a non-numeric value")
+                staged[piece] = list(table)
+            staged_tables.append(staged)
+
+        # Mutate global evaluation state only after every value and table passed.
+        CURRENT_VALUES_MG, CURRENT_VALUES_EG = staged_values
+        CURRENT_PST_MG, CURRENT_PST_EG = staged_tables
         print(f"info string loaded eval from {path}", file=sys.stderr)
         return True
-    except Exception as e:
-        print(f"info string eval load failed: {e}", file=sys.stderr)
+    except Exception as exc:
+        print(f"info string eval load failed: {exc}", file=sys.stderr)
         return False
 
 

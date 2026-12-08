@@ -4,6 +4,7 @@ import tempfile
 from contextlib import redirect_stdout
 import unittest
 from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
+from pychess_engine import eval as eval_mod
 from pychess_engine.eval import load_eval_file, reset_eval_defaults
 from pychess_engine.position import Position, move_to_uci, uci_to_move
 from pychess_engine.search import SearchConfig, Searcher, minimax_reference
@@ -216,4 +217,44 @@ class TestSearch(unittest.TestCase):
         self.assertGreaterEqual(len(searcher.root_child_depths), 4)
         self.assertEqual(searcher.root_child_depths[:3], [2, 2, 2])
         self.assertEqual(searcher.root_child_depths[3], 1)
+
+    def test_eval_file_rejects_booleans_and_bad_tables_atomically(self):
+        valid_source = (
+            "PIECE_VALUES_MG = {'P':999,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n"
+            "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n"
+            "PST_MG = {p: [0]*64 for p in 'PNBRQK'}\n"
+            "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as valid:
+            valid.write(valid_source)
+            valid_path = valid.name
+        try:
+            self.assertTrue(load_eval_file(valid_path))
+            snapshot = (
+                eval_mod.CURRENT_VALUES_MG.copy(),
+                eval_mod.CURRENT_VALUES_EG.copy(),
+                {k: v[:] for k, v in eval_mod.CURRENT_PST_MG.items()},
+                {k: v[:] for k, v in eval_mod.CURRENT_PST_EG.items()},
+            )
+        finally:
+            os.remove(valid_path)
+
+        invalid_sources = [
+            valid_source.replace("'P':999", "'P':True"),
+            valid_source.replace("[0]*64", "[True] + [0]*63", 1),
+            valid_source.replace("[0]*64", "[0]*63", 1),
+            valid_source.replace("[0]*64", "['0'] + [0]*63", 1),
+        ]
+        for source in invalid_sources:
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as bad:
+                bad.write(source)
+                bad_path = bad.name
+            try:
+                self.assertFalse(load_eval_file(bad_path))
+                self.assertEqual(eval_mod.CURRENT_VALUES_MG, snapshot[0])
+                self.assertEqual(eval_mod.CURRENT_VALUES_EG, snapshot[1])
+                self.assertEqual(eval_mod.CURRENT_PST_MG, snapshot[2])
+                self.assertEqual(eval_mod.CURRENT_PST_EG, snapshot[3])
+            finally:
+                os.remove(bad_path)
 
