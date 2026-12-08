@@ -238,8 +238,7 @@ class Position:
             elif piece == "n":
                 bn += 1
             elif kind == "B":
-                bishop_colors.append((i // 8 + i % 8) & 1
-                                     )
+                bishop_colors.append((i // 8 + i % 8) & 1)
         total_minors = wn + bn + len(bishop_colors)
         if total_minors <= 1:
             return True

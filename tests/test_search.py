@@ -207,7 +207,7 @@ class TestSearch(unittest.TestCase):
 
         config = SearchConfig(
             use_tt=False, use_quiesce=False, use_null_move=False,
-            use_lmr=True, use_pvs=False, use_aspiration=False,
+            use_lmr=True, use_pvs=True, use_aspiration=False,
             use_killers_history=False,
         )
         searcher = RecordingSearcher(pos, TranspositionTable(1), config=config)
@@ -274,4 +274,34 @@ class TestSearch(unittest.TestCase):
         value = searcher._eval_best_evasion_leaf([(0, 1, None)], MAX_PLY - 1)
         self.assertEqual(value, 0)
         pos.unmake_move.assert_called_once()
+
+    def test_null_move_hash_drops_unusable_en_passant_square(self):
+        from pychess_engine.constants import compute_zobrist
+        from pychess_engine.position import Position, move_to_uci
+
+        pos = Position()
+        double_push = next(m for m in pos.legal_moves() if move_to_uci(m) == "e2e4")
+        pos.make_move(double_push)
+        self.assertEqual(pos.turn, "b")
+        self.assertGreaterEqual(pos.ep, 0)
+
+        class NullHashSearcher(Searcher):
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if not can_null:
+                    self.null_hash = self.pos.hash
+                    return alpha
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=True,
+            use_lmr=False, use_pvs=True, use_aspiration=False,
+            use_killers_history=False,
+        )
+        pos.evaluate = lambda: 100
+        searcher = NullHashSearcher(pos, TranspositionTable(1), config=config)
+        searcher.null_hash = None
+        searcher.negamax(3, 9, 10, 1)
+        self.assertIsNotNone(searcher.null_hash)
+        expected = compute_zobrist(pos.board, "w", pos.castling, -1)
+        self.assertEqual(searcher.null_hash, expected)
 

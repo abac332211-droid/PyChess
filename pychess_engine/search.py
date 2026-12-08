@@ -4,7 +4,7 @@ import threading
 import time
 
 from . import eval as eval_mod
-from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP
+from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, has_legal_ep_capture
 from .position import move_to_uci
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 
@@ -239,7 +239,11 @@ class Searcher:
                 and self.pos.evaluate() >= beta):
             saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
             saved_hm, saved_floor = self.pos.halfmove, self.pos.rep_floor
-            flipped = saved_h ^ Z_TURN ^ (Z_EP[saved_ep % 8] if saved_ep >= 0 else 0)
+            flipped = saved_h ^ Z_TURN ^ (
+                Z_EP[saved_ep % 8]
+                if saved_ep >= 0 and has_legal_ep_capture(self.pos.board, saved_t, saved_ep)
+                else 0
+            )
             self.pos.turn = "b" if saved_t == "w" else "w"
             self.pos.ep = -1
             self.pos.halfmove = saved_hm + 1

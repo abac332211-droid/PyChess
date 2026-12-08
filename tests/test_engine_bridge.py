@@ -249,13 +249,13 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
 
     def test_stop_timeout_kills_old_process_then_next_request_restarts_cleanly(self):
         self.set_mode("first_ignore_then_success")
+        self.bridge.SEARCH_TIMEOUT = 0.12
         token = self.bridge._begin_request()
         output, errors = [], []
         thread = threading.Thread(target=self.run_search_thread, args=(token, output, errors))
         thread.start()
         self.wait_for_log("CMD:go depth 1")
         old_process = self.bridge.process
-        self.bridge.SEARCH_TIMEOUT = 0.12
         thread.join(timeout=3.0)
         self.assertFalse(thread.is_alive())
         self.assertTrue(errors)
