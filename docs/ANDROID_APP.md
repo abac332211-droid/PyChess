@@ -39,7 +39,7 @@ No storage, camera, microphone, location, contacts or network-state permission i
 
 ## Build locally
 
-Requirements: JDK 17, Android SDK Platform 36 and Build Tools 36.0.0, Android command-line tools, Gradle 8.13, and Python 3.12 on PATH.
+Requirements: JDK 17 (Java and Kotlin bytecode target 17), Android SDK Platform 36 and Build Tools 36.0.0, Android command-line tools, Gradle 8.13, and Python 3.12 on PATH.
 
 From the repository root:
 
