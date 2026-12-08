@@ -1701,3 +1701,1116 @@ def uci_to_move(pos, s):
             return m
     return None
 
+
+=== FILE: pychess_engine/search.py | GITHUB_BLOB_SHA1: 16832f27b8972207bea7f20b055ff1fa4251501f ===
+from dataclasses import dataclass
+import sys
+import threading
+import time
+
+from . import eval as eval_mod
+from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP
+from .position import move_to_uci
+from .tt import TT_EXACT, TT_LOWER, TT_UPPER
+
+
+@dataclass
+class SearchConfig:
+    use_tt: bool = True
+    use_quiesce: bool = True
+    use_null_move: bool = True
+    use_lmr: bool = True
+    use_pvs: bool = True
+    use_aspiration: bool = True
+    use_killers_history: bool = True
+
+
+def minimax_reference(pos, depth, ply=0):
+    in_check = pos.in_check()
+    if depth <= 0:
+        if not pos.has_legal_move():
+            return -MATE + ply if in_check else 0
+        if pos.is_insufficient_material() or pos.halfmove >= 150:
+            return 0
+        if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
+            return 0
+        return pos.evaluate()
+    moves = pos.legal_moves()
+    if not moves:
+        return -MATE + ply if in_check else 0
+    if pos.is_insufficient_material() or pos.halfmove >= 150:
+        return 0
+    if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
+        return 0
+    best = -INF
+    for m in moves:
+        undo = pos.make_move(m)
+        val = -minimax_reference(pos, depth - 1, ply + 1)
+        pos.unmake_move(m, undo)
+        if val > best:
+            best = val
+    return best
+
+
+class Searcher:
+    def __init__(self, pos, tt, movetime=2.0, node_limit=None, multipv=1, syzygy=None,
+                 config=None, searchmoves=None, mate_limit=None, is_ponder=False,
+                 is_infinite=False, real_budget=None):
+        self.pos = pos
+        self.tt = tt
+        self.syzygy = syzygy
+        self.config = config if config is not None else SearchConfig()
+        self.nodes = 0
+        self.start = time.monotonic()
+        self.limit = movetime
+        self.node_limit = node_limit
+        self.real_budget = real_budget
+        self.searchmoves = set(searchmoves) if searchmoves is not None else None
+        self.mate_limit = mate_limit if (mate_limit is not None and mate_limit > 0) else None
+        self.is_ponder = is_ponder
+        self.is_infinite = is_infinite
+
+        self.stop = False
+        self._abort = False
+        self.superseded = False
+        self.search_completed_event = threading.Event()
+        self.ponder_hit_event = threading.Event()
+        self.done_event = threading.Event()
+        self.thread = None
+
+        self.best = None
+        self.multipv = max(1, multipv)
+        self.killers = [[None, None] for _ in range(MAX_PLY + 2)]
+        self.history = [[0] * 64 for _ in range(64)]
+        self.root_excluded = set()
+        self.prev_score = 0
+
+    def request_stop(self, superseded=False):
+        if superseded:
+            self.superseded = True
+        self._abort = True
+        self.ponder_hit_event.set()
+
+    def _tick(self):
+        self.nodes += 1
+        if self._abort:
+            self.stop = True
+            return
+        if self.node_limit is not None and self.nodes >= self.node_limit:
+            self.stop = True
+            return
+        if (self.nodes & 1023) == 0 and time.monotonic() - self.start > self.limit:
+            self.stop = True
+
+    def _score_move(self, m, ply, tt_move):
+        if m == tt_move:
+            return 1000000
+        vals = eval_mod.CURRENT_VALUES_MG
+        b = self.pos.board
+        frm, to, promo = m
+        if promo:
+            return 900000 + vals[promo.upper()]
+        victim = b[to]
+        if victim != "." and victim.upper() != "K":
+            return 800000 + 100 * vals[victim.upper()] - vals[b[frm].upper()]
+        if b[frm].upper() == "P" and to == self.pos.ep:
+            return 800000 + 100 * vals["P"] - vals["P"]
+        if self.config.use_killers_history and ply < len(self.killers):
+            if m == self.killers[ply][0]:
+                return 700000
+            if m == self.killers[ply][1]:
+                return 699000
+        return self.history[frm][to] if self.config.use_killers_history else 0
+
+    def _eval_best_evasion_leaf(self, evasions, ply):
+        best = -INF
+        for m in evasions:
+            undo = self.pos.make_move(m)
+            opp_in_check = self.pos.in_check()
+            if not self.pos.has_legal_move():
+                val = -(-MATE + ply + 1) if opp_in_check else 0
+            elif self.pos.is_insufficient_material() or self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply + 1):
+                val = 0
+            elif opp_in_check:
+                val = 0
+            else:
+                val = -self.pos.evaluate()
+            self.pos.unmake_move(m, undo)
+            if val > best:
+                best = val
+        return best
+
+    def quiesce(self, alpha, beta, ply):
+        self._tick()
+        if self.stop:
+            return 0
+        in_check = self.pos.in_check()
+        if in_check:
+            moves = self.pos.legal_moves()
+            if not moves:
+                return -MATE + ply
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+                return 0
+            if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
+                return 0
+            if ply >= MAX_PLY - 2:
+                return self._eval_best_evasion_leaf(moves, ply)
+        else:
+            if not self.pos.has_legal_move():
+                return 0
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+                return 0
+            if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
+                return 0
+            if ply >= MAX_PLY - 2:
+                return self.pos.evaluate()
+            stand = self.pos.evaluate()
+            if stand >= beta:
+                return beta
+            if stand > alpha:
+                alpha = stand
+            moves = self.pos.legal_moves(True)
+            if not moves:
+                return alpha
+
+        moves.sort(key=lambda m: self._score_move(m, ply, None), reverse=True)
+        for m in moves:
+            undo = self.pos.make_move(m)
+            s = -self.quiesce(-beta, -alpha, ply + 1)
+            self.pos.unmake_move(m, undo)
+            if self.stop:
+                return 0
+            if s >= beta:
+                return beta
+            if s > alpha:
+                alpha = s
+        return alpha
+
+    def _set_root_fallback_best(self, moves):
+        cands = [m for m in moves if (self.searchmoves is None or m in self.searchmoves) and m not in self.root_excluded]
+        if cands:
+            self.best = cands[0]
+
+    def negamax(self, depth, alpha, beta, ply, can_null=True):
+        self._tick()
+        if self.stop:
+            return 0
+        in_check = self.pos.in_check()
+        if ply >= MAX_PLY - 2:
+            return self.quiesce(alpha, beta, ply)
+        if ply > 0:
+            mdp = MATE - ply
+            alpha = max(alpha, -mdp)
+            beta = min(beta, mdp)
+            if alpha >= beta:
+                return alpha
+        if depth <= 0:
+            if self.config.use_quiesce:
+                return self.quiesce(alpha, beta, ply)
+            if not self.pos.has_legal_move():
+                return -MATE + ply if in_check else 0
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+                return 0
+            if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
+                return 0
+            return self.pos.evaluate()
+        if in_check and self.config.use_quiesce:
+            depth += 1
+
+        moves = self.pos.legal_moves()
+        if not moves:
+            return -MATE + ply if in_check else 0
+        if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+            if ply == 0:
+                self._set_root_fallback_best(moves)
+            return 0
+        if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
+            return 0
+
+        if ply > 0 and self.syzygy is not None and self.pos.halfmove == 0:
+            tb = self.syzygy.probe_wdl_leaf(self.pos)
+            if tb is not None:
+                return tb
+
+        tt_score, tt_move = (None, None)
+        if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
+            tt_score, tt_move = self.tt.probe(self.pos.hash, depth, alpha, beta, ply)
+            # عند الاقتراب من قاعدة الـ 50 نقلة نستخدم tt_move للترتيب فقط دون قطع بنتيجة مخزنة قديمة
+            if ply > 0 and tt_score is not None and self.pos.halfmove < 90:
+                return tt_score
+
+        if (self.config.use_null_move and can_null and not in_check and depth >= 3 and ply > 0
+                and abs(beta) < MATE_THRESHOLD and self.pos.has_null_move_material(self.pos.turn == "w")
+                and self.pos.evaluate() >= beta):
+            saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
+            saved_hm, saved_floor = self.pos.halfmove, self.pos.rep_floor
+            flipped = saved_h ^ Z_TURN ^ (Z_EP[saved_ep % 8] if saved_ep >= 0 else 0)
+            self.pos.turn = "b" if saved_t == "w" else "w"
+            self.pos.ep = -1
+            self.pos.halfmove = saved_hm + 1
+            self.pos.hash = flipped
+            self.pos.history.append(flipped)
+            self.pos.rep_floor = len(self.pos.history) - 1
+            s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
+            self.pos.history.pop()
+            self.pos.rep_floor = saved_floor
+            self.pos.turn, self.pos.ep, self.pos.halfmove, self.pos.hash = saved_t, saved_ep, saved_hm, saved_h
+            if self.stop:
+                return 0
+            if s >= beta:
+                return beta
+
+        if ply == 0 and self.searchmoves is not None:
+            moves = [m for m in moves if m in self.searchmoves]
+            if not moves:
+                return 0
+
+        moves.sort(key=lambda m: self._score_move(m, ply, tt_move), reverse=True)
+        best_score, best_move, orig_alpha = -INF, None, alpha
+        for i, m in enumerate(moves):
+            if ply == 0 and m in self.root_excluded:
+                continue
+            b = self.pos.board
+            is_quiet = b[m[1]] == "." and m[2] is None and not (b[m[0]].upper() == "P" and m[1] == self.pos.ep)
+            undo = self.pos.make_move(m)
+            R = 1 + (i >= 8) if (self.config.use_lmr and depth >= 3 and i >= 3 and is_quiet and not in_check and m != tt_move) else 0
+            first_root = ply == 0 and len(self.root_excluded) > 0 and best_move is None
+            if not self.config.use_pvs or i == 0 or first_root:
+                s = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
+            else:
+                s = -self.negamax(depth - 1 - R, -alpha - 1, -alpha, ply + 1)
+                if not self.stop and R > 0 and s > alpha:
+                    s = -self.negamax(depth - 1, -alpha - 1, -alpha, ply + 1)
+                if not self.stop and alpha < s < beta:
+                    s = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
+            self.pos.unmake_move(m, undo)
+            if self.stop:
+                return 0
+            if s > best_score:
+                best_score, best_move = s, m
+                if ply == 0:
+                    self.best = m
+            if s > alpha:
+                alpha = s
+            if alpha >= beta:
+                if is_quiet and self.config.use_killers_history:
+                    if self.killers[ply][0] != m:
+                        self.killers[ply][1], self.killers[ply][0] = self.killers[ply][0], m
+                    v = self.history[m[0]][m[1]] + depth * depth
+                    if v > HISTORY_CAP:
+                        for r in range(64):
+                            for c in range(64):
+                                self.history[r][c] >>= 1
+                        v = depth * depth
+                    self.history[m[0]][m[1]] = v
+                break
+
+        if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
+            flag = TT_UPPER if best_score <= orig_alpha else (TT_LOWER if best_score >= beta else TT_EXACT)
+            self.tt.store(self.pos.hash, depth, best_score, flag, best_move, ply)
+        return best_score
+
+    def extract_pv(self, max_len=20, first_move=None):
+        pv, undos, seen = [], [], set()
+        if first_move is not None:
+            if first_move not in self.pos.legal_moves():
+                return pv
+            seen.add(self.pos.hash)
+            pv.append(first_move)
+            undos.append((first_move, self.pos.make_move(first_move)))
+        while len(pv) < max_len:
+            if self.pos.hash in seen:
+                break
+            seen.add(self.pos.hash)
+            m = self.tt.get_move(self.pos.hash)
+            if m is None or m not in self.pos.legal_moves():
+                break
+            pv.append(m)
+            undos.append((m, self.pos.make_move(m)))
+        while undos:
+            m, undo = undos.pop()
+            self.pos.unmake_move(m, undo)
+        return pv
+
+    def _aspiration(self, d):
+        delta = 25
+        a, b = max(-INF, self.prev_score - delta), min(INF, self.prev_score + delta)
+        while True:
+            score = self.negamax(d, a, b, 0)
+            if self.stop:
+                return score
+            if score <= a:
+                a = max(-INF, a - delta)
+                delta *= 2
+            elif score >= b:
+                b = min(INF, b + delta)
+                delta *= 2
+            else:
+                return score
+
+    def _print_info(self, d, pvs):
+        el = max(int((time.monotonic() - self.start) * 1000), 1)
+        nps = self.nodes * 1000 // el
+        for i, (score, pv) in enumerate(pvs):
+            pv_str = " ".join(move_to_uci(m) for m in pv) if pv else ""
+            mpv = f" multipv {i + 1}" if self.multipv > 1 else ""
+            if abs(score) > MATE_THRESHOLD:
+                n = (MATE - abs(score) + 1) // 2
+                print(f"info depth {d}{mpv} score mate {n if score > 0 else -n} nodes {self.nodes} nps {nps} time {el} pv {pv_str}")
+            else:
+                print(f"info depth {d}{mpv} score cp {score} nodes {self.nodes} nps {nps} time {el} pv {pv_str}")
+        sys.stdout.flush()
+
+    def search_with_pv(self, max_depth=MAX_PLY, silent=False):
+        max_depth = max(1, max_depth)
+        if self.node_limit is not None and self.node_limit <= 0:
+            legal = self.pos.legal_moves()
+            m0 = legal[0] if legal else None
+            return m0, ([m0] if m0 else [])
+        legal_root = self.pos.legal_moves()
+        if not legal_root:
+            return None, []
+        if self.searchmoves is not None:
+            legal_root = [m for m in legal_root if m in self.searchmoves]
+            if not legal_root:
+                return None, []
+        if self.syzygy is not None and self.multipv == 1 and self.searchmoves is None:
+            tb_move, tb_score = self.syzygy.probe_root(self.pos, stop_check=lambda: self._abort)
+            if tb_move is not None:
+                if not silent:
+                    if tb_score > MATE_THRESHOLD:
+                        print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}")
+                    elif tb_score < -MATE_THRESHOLD:
+                        print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}")
+                    else:
+                        print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}")
+                    sys.stdout.flush()
+                return tb_move, [tb_move]
+
+        if self.mate_limit is not None:
+            max_depth = min(max_depth, 2 * self.mate_limit)
+
+        effective_mpv = min(self.multipv, len(legal_root))
+        best, best_pv, self.prev_score = None, [], 0
+        for d in range(1, max_depth + 1):
+            iter_start = time.monotonic()
+            pvs = []
+            if effective_mpv == 1:
+                self.best = None
+                score = self._aspiration(d) if (self.config.use_aspiration and d >= 4) else self.negamax(d, -INF, INF, 0)
+                if self.stop:
+                    if best is None and self.best is not None:
+                        best, best_pv = self.best, [self.best]
+                    break
+                self.prev_score = score
+                if self.best:
+                    best = self.best
+                pv = self.extract_pv(first_move=best) if self.config.use_tt else ([best] if best else [])
+                best_pv = pv
+                pvs.append((score, pv))
+            else:
+                self.root_excluded = set()
+                for pv_idx in range(effective_mpv):
+                    if self.stop:
+                        break
+                    self.best = None
+                    score = self._aspiration(d) if (self.config.use_aspiration and d >= 4 and pv_idx == 0) else self.negamax(d, -INF, INF, 0)
+                    if self.stop or self.best is None:
+                        break
+                    pv = self.extract_pv(first_move=self.best) if self.config.use_tt else [self.best]
+                    pvs.append((score, pv))
+                    if pv_idx == 0:
+                        self.prev_score = score
+                    self.root_excluded.add(self.best)
+                self.root_excluded = set()
+                if pvs and pvs[0][1]:
+                    best, best_pv = pvs[0][1][0], pvs[0][1]
+
+            if pvs and not silent:
+                self._print_info(d, pvs)
+            if self.mate_limit is not None and pvs:
+                top_score = pvs[0][0]
+                if top_score > MATE_THRESHOLD and (MATE - top_score + 1) // 2 <= self.mate_limit:
+                    break
+            iter_time = time.monotonic() - iter_start
+            if time.monotonic() - self.start + iter_time * 2 > self.limit:
+                break
+
+        if best is None:
+            best = self.best if self.best is not None else legal_root[0]
+            best_pv = [best] if best is not None else []
+        elif not best_pv:
+            best_pv = [best]
+        return best, best_pv
+
+    def search(self, max_depth=MAX_PLY, silent=False):
+        best, _ = self.search_with_pv(max_depth=max_depth, silent=silent)
+        return best
+
+=== FILE: pychess_engine/syzygy.py | GITHUB_BLOB_SHA1: a89f025bc5a4c28d9d6a920bebecd65036713654 ===
+import sys
+from .constants import INF, MATE, MATE_THRESHOLD
+from .position import uci_to_move
+
+try:
+    import chess
+    import chess.syzygy
+    SYZYGY_AVAILABLE = True
+except ImportError:
+    chess = None
+    SYZYGY_AVAILABLE = False
+
+
+class SyzygyManager:
+    def __init__(self, max_pieces=5):
+        self.path = None
+        self.reader = None
+        self.max_pieces = max_pieces
+
+    def set_path(self, path):
+        if not SYZYGY_AVAILABLE:
+            print("info string Syzygy: python-chess not available", file=sys.stderr)
+            return False
+        try:
+            if self.reader is not None:
+                self.reader.close()
+            if path and path.lower() != "<empty>":
+                self.reader = chess.syzygy.open_tablebase(path)
+                self.path = path
+                print(f"info string Syzygy loaded: {path}", file=sys.stderr)
+                return True
+            self.reader = None
+            self.path = None
+            return True
+        except Exception as e:
+            print(f"info string Syzygy failed: {e}", file=sys.stderr)
+            self.reader = None
+            self.path = None
+            return False
+
+    def probe_wdl_leaf(self, pos):
+        if self.reader is None or pos.castling or pos.halfmove != 0 or not SYZYGY_AVAILABLE:
+            return None
+        n = sum(1 for p in pos.board if p != ".")
+        if n > self.max_pieces:
+            return None
+        if n <= 2:
+            return 0
+        try:
+            b = chess.Board(pos.to_fen())
+            wdl = self.reader.probe_wdl(b)
+            if wdl == 2:
+                dtz = None
+                try:
+                    dtz = self.reader.probe_dtz(b)
+                except Exception:
+                    pass
+                mag = abs(dtz) if (dtz is not None and dtz > 0) else 500
+                return MATE_THRESHOLD - mag
+            if wdl == -2:
+                dtz = None
+                try:
+                    dtz = self.reader.probe_dtz(b)
+                except Exception:
+                    pass
+                mag = abs(dtz) if (dtz is not None and dtz < 0) else 500
+                return -(MATE_THRESHOLD - mag)
+            return 0
+        except Exception:
+            return None
+
+    def probe_root(self, pos, stop_check=None):
+        if self.reader is None or pos.castling or not SYZYGY_AVAILABLE:
+            return None, None
+        n = sum(1 for p in pos.board if p != ".")
+        if n < 3 or n > self.max_pieces:
+            return None, None
+        try:
+            board = chess.Board(pos.to_fen())
+        except Exception:
+            return None, None
+
+        best_move, best_score = None, -INF
+        for uci_mv in list(board.legal_moves):
+            if stop_check is not None and stop_check():
+                return None, None
+            m = uci_to_move(pos, uci_mv.uci())
+            if m is None:
+                return None, None
+            board.push(uci_mv)
+            if board.is_checkmate():
+                board.pop()
+                return m, MATE - 1
+            try:
+                wdl_opp = self.reader.probe_wdl(board)
+            except Exception:
+                board.pop()
+                return None, None
+            wdl_us = -wdl_opp
+            dtz_opp = None
+            if wdl_us in (2, -2):
+                try:
+                    dtz_opp = self.reader.probe_dtz(board)
+                except Exception:
+                    board.pop()
+                    return None, None
+                if (wdl_opp == -2 and (dtz_opp is None or dtz_opp >= 0)) or (wdl_opp == 2 and (dtz_opp is None or dtz_opp <= 0)):
+                    board.pop()
+                    return None, None
+            board.pop()
+
+            undo = pos.make_move(m)
+            is_draw = pos.is_threefold() or pos.halfmove >= 100 or pos.is_insufficient_material()
+            hm_after = pos.halfmove
+            pos.unmake_move(m, undo)
+
+            if is_draw:
+                sc = 0
+            elif wdl_us == 2:
+                total_hm = hm_after + abs(dtz_opp)
+                if total_hm > 100:
+                    sc = 0
+                elif total_hm >= 99:
+                    return None, None
+                else:
+                    sc = MATE_THRESHOLD - abs(dtz_opp)
+            elif wdl_us == -2:
+                total_hm = hm_after + abs(dtz_opp)
+                if total_hm > 100:
+                    sc = 0
+                elif total_hm >= 99:
+                    return None, None
+                else:
+                    sc = -(MATE_THRESHOLD - abs(dtz_opp))
+            else:
+                sc = 0
+
+            if sc > best_score:
+                best_score, best_move = sc, m
+        return best_move, best_score
+
+=== FILE: pychess_engine/tt.py | GITHUB_BLOB_SHA1: c6aa3f1a98149053b86b9721aa48c75b85d9eeb2 ===
+from array import array
+from .constants import MATE_THRESHOLD
+
+TT_EXACT, TT_LOWER, TT_UPPER = 0, 1, 2
+_PROMO_MAP = {None: 0, "N": 1, "B": 2, "R": 3, "Q": 4, "n": 5, "b": 6, "r": 7, "q": 8}
+_PROMO_REV = [None, "N", "B", "R", "Q", "n", "b", "r", "q"]
+ENTRY_BYTES = array("Q").itemsize + array("i").itemsize * 2 + array("h").itemsize + array("b").itemsize
+MAX_HASH_MB = 4096
+
+
+def encode_move(m):
+    return -1 if m is None else (m[0] * 64 + m[1]) * 9 + _PROMO_MAP[m[2]]
+
+
+def decode_move(v):
+    if v < 0:
+        return None
+    pv = v % 9
+    v //= 9
+    return (v // 64, v % 64, _PROMO_REV[pv])
+
+
+class TranspositionTable:
+    def __init__(self, mb=32):
+        self.size = 0
+        self.mask = 0
+        self.hash = array("Q")
+        self.move = array("i")
+        self.score = array("i")
+        self.depth = array("h")
+        self.flag = array("b")
+        self.resize(mb)
+
+    @staticmethod
+    def _alloc_arrays(n):
+        return (
+            array("Q", bytes(array("Q").itemsize * n)),
+            array("i", [-1]) * n,
+            array("i", bytes(array("i").itemsize * n)),
+            array("h", bytes(array("h").itemsize * n)),
+            array("b", bytes(array("b").itemsize * n)),
+        )
+
+    def resize(self, mb):
+        mb = max(1, min(int(mb), MAX_HASH_MB))
+        n = 1024
+        while (n * 2) * ENTRY_BYTES <= mb * 1024 * 1024:
+            n *= 2
+        try:
+            new_h, new_m, new_s, new_d, new_f = self._alloc_arrays(n)
+        except MemoryError as exc:
+            self.hash, self.move, self.score, self.depth, self.flag = (
+                array("Q"), array("i"), array("i"), array("h"), array("b")
+            )
+            fb = 1024
+            new_h, new_m, new_s, new_d, new_f = self._alloc_arrays(fb)
+            self.size, self.mask = fb, fb - 1
+            self.hash, self.move, self.score, self.depth, self.flag = new_h, new_m, new_s, new_d, new_f
+            raise MemoryError(f"TT resize to {mb}MB failed; reverted safely to {fb} entries") from exc
+
+        self.size, self.mask = n, n - 1
+        self.hash, self.move, self.score, self.depth, self.flag = new_h, new_m, new_s, new_d, new_f
+        return (n * ENTRY_BYTES) / (1024.0 * 1024.0), n
+
+    def clear(self):
+        n = self.size
+        self.hash[:] = array("Q", bytes(array("Q").itemsize * n))
+        self.move[:] = array("i", [-1]) * n
+        self.score[:] = array("i", bytes(array("i").itemsize * n))
+        self.depth[:] = array("h", bytes(array("h").itemsize * n))
+        self.flag[:] = array("b", bytes(array("b").itemsize * n))
+
+    def probe(self, h, depth, alpha, beta, ply):
+        idx = h & self.mask
+        if self.hash[idx] != h:
+            return None, None
+        move = decode_move(self.move[idx])
+        if self.depth[idx] < depth:
+            return None, move
+        score = self.score[idx]
+        if score > MATE_THRESHOLD:
+            score -= ply
+        elif score < -MATE_THRESHOLD:
+            score += ply
+        flag = self.flag[idx]
+        if flag == TT_EXACT:
+            return score, move
+        if flag == TT_LOWER and score >= beta:
+            return score, move
+        if flag == TT_UPPER and score <= alpha:
+            return score, move
+        return None, move
+
+    def store(self, h, depth, score, flag, move, ply):
+        if score > MATE_THRESHOLD:
+            score += ply
+        elif score < -MATE_THRESHOLD:
+            score -= ply
+        idx = h & self.mask
+        if self.hash[idx] == h and self.depth[idx] > depth:
+            return
+        self.hash[idx] = h
+        self.depth[idx] = min(depth, 32000)
+        self.score[idx] = score
+        self.flag[idx] = flag
+        self.move[idx] = encode_move(move)
+
+    def get_move(self, h):
+        idx = h & self.mask
+        return None if self.hash[idx] != h else decode_move(self.move[idx])
+
+=== FILE: pychess_engine/uci.py | GITHUB_BLOB_SHA1: 09f77c960e0ffa05a08f2fef12f03da0254c898f ===
+import sys
+import threading
+import time
+
+from .book import OpeningBook
+from .constants import MAX_PLY, START_FEN
+from .eval import load_eval_file
+from .position import Position, clone_position, move_to_uci, uci_to_move
+from .search import Searcher, SearchConfig
+from .syzygy import SyzygyManager
+from .tt import MAX_HASH_MB, TranspositionTable
+
+_GO_KEYWORDS = {
+    "searchmoves", "ponder", "wtime", "btime", "winc", "binc",
+    "movestogo", "depth", "nodes", "mate", "movetime", "infinite",
+}
+
+
+class EngineState:
+    def __init__(self):
+        self.hash_mb = 32
+        self.multipv = 1
+        self.deterministic = False
+        self.own_book = True
+        self.move_overhead_ms = 30
+        self.threads = 1
+        self.chess960 = False
+        self.ponder = False
+        self.tt = TranspositionTable(self.hash_mb)
+        self.syzygy = SyzygyManager(max_pieces=5)
+        self.book = OpeningBook()
+        self.config = SearchConfig()
+        self.active_searcher = None
+        self.lock = threading.Lock()
+
+
+def parse_go(pos, parts, move_overhead_ms=30):
+    args = {}
+    searchmoves_raw = []
+    has_searchmoves = False
+    i = 1
+    while i < len(parts):
+        t = parts[i]
+        if t in ("depth", "movetime", "wtime", "btime", "winc", "binc", "movestogo", "nodes", "mate"):
+            try:
+                args[t] = int(parts[i + 1])
+            except (IndexError, ValueError):
+                pass
+            i += 2
+        elif t == "searchmoves":
+            has_searchmoves = True
+            i += 1
+            while i < len(parts) and parts[i] not in _GO_KEYWORDS:
+                searchmoves_raw.append(parts[i])
+                i += 1
+        elif t in ("infinite", "ponder"):
+            args[t] = True
+            i += 1
+        else:
+            i += 1
+
+    searchmoves = None
+    if has_searchmoves:
+        searchmoves = [m for s in searchmoves_raw if (m := uci_to_move(pos, s)) is not None]
+
+    is_ponder = "ponder" in args
+    is_infinite = "infinite" in args
+    depth = max(1, args["depth"]) if "depth" in args else MAX_PLY
+    raw_mate = args.get("mate")
+    mate_limit = raw_mate if (raw_mate is not None and raw_mate > 0) else None
+    overhead = max(0, int(move_overhead_ms))
+
+    result = {
+        "depth": depth, "time": 2.0, "node_limit": args.get("nodes"),
+        "mate_limit": mate_limit, "searchmoves": searchmoves,
+        "is_ponder": is_ponder, "is_infinite": is_infinite, "real_budget": None,
+    }
+
+    def _compute_budget():
+        time_key = "wtime" if pos.turn == "w" else "btime"
+        inc_key = "winc" if pos.turn == "w" else "binc"
+        inc_sec = max(0, args.get(inc_key, 0)) / 1000.0
+        if time_key not in args:
+            avail = max(0.001, 30.0 - overhead / 1000.0)
+        else:
+            avail = max(1, max(0, args[time_key]) - overhead) / 1000.0
+        mtg = args.get("movestogo", 0)
+        budget = (avail / 30.0 + inc_sec * 0.5) if mtg <= 0 else (avail / mtg + inc_sec * 0.5)
+        if avail > 0.02:
+            return max(0.02, min(budget, avail * 0.5, 15.0))
+        return max(0.001, min(budget, avail))
+
+    if is_ponder:
+        result["time"] = float("inf")
+        if "movetime" in args:
+            result["real_budget"] = max(0.001, (args["movetime"] - overhead) / 1000.0)
+        elif "wtime" in args or "btime" in args:
+            result["real_budget"] = _compute_budget()
+        else:
+            result["real_budget"] = 5.0
+    elif is_infinite:
+        result["time"] = float("inf")
+    elif "movetime" in args:
+        result["time"] = max(0.001, (args["movetime"] - overhead) / 1000.0)
+    elif "wtime" in args or "btime" in args:
+        result["time"] = _compute_budget()
+    elif "depth" in args or "nodes" in args or mate_limit is not None:
+        result["time"] = float("inf")
+    return result
+
+
+def stop_active_search(engine, superseded=False):
+    with engine.lock:
+        old = engine.active_searcher
+    if old is None:
+        return
+    old.request_stop(superseded=superseded)
+    thread = old.thread
+    if thread is not None and thread is not threading.current_thread():
+        thread.join()
+    old.done_event.wait()
+    with engine.lock:
+        if engine.active_searcher is old:
+            engine.active_searcher = None
+
+
+def handle_go(engine, pos, go_info):
+    stop_active_search(engine, superseded=True)
+    pos_copy = clone_position(pos)
+    is_ponder = go_info["is_ponder"]
+    is_infinite = go_info.get("is_infinite", False)
+
+    if not is_ponder and not is_infinite and engine.own_book and go_info["searchmoves"] is None:
+        bm = engine.book.probe(pos_copy, deterministic=engine.deterministic)
+        if bm is not None:
+            print("info string book move")
+            print(f"bestmove {move_to_uci(bm)}")
+            sys.stdout.flush()
+            return None
+
+    searcher = Searcher(
+        pos_copy, engine.tt, movetime=go_info["time"], node_limit=go_info["node_limit"],
+        multipv=engine.multipv, syzygy=engine.syzygy, config=engine.config,
+        searchmoves=go_info["searchmoves"], mate_limit=go_info["mate_limit"],
+        is_ponder=is_ponder, is_infinite=is_infinite,
+        real_budget=go_info["real_budget"] if is_ponder else None,
+    )
+    with engine.lock:
+        engine.active_searcher = searcher
+
+    def run():
+        try:
+            best, best_pv = searcher.search_with_pv(max_depth=go_info["depth"])
+            searcher.search_completed_event.set()
+            if (is_ponder or is_infinite) and not searcher._abort and not searcher.ponder_hit_event.is_set():
+                searcher.ponder_hit_event.wait()
+            if searcher.superseded:
+                return
+            el = max(int((time.monotonic() - searcher.start) * 1000), 1)
+            print(f"info nodes {searcher.nodes} time {el}")
+            pm = f" ponder {move_to_uci(best_pv[1])}" if (engine.ponder and best and len(best_pv) > 1) else ""
+            print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}")
+            sys.stdout.flush()
+        finally:
+            searcher.search_completed_event.set()
+            with engine.lock:
+                if engine.active_searcher is searcher:
+                    engine.active_searcher = None
+            searcher.done_event.set()
+
+    t = threading.Thread(target=run, daemon=True)
+    searcher.thread = t
+    t.start()
+    return searcher
+
+
+def handle_setoption(engine, tokens):
+    if len(tokens) < 4 or tokens[0].lower() != "setoption" or tokens[1].lower() != "name":
+        return
+    try:
+        value_idx = next(i for i in range(2, len(tokens)) if tokens[i].lower() == "value")
+    except StopIteration:
+        return
+    name = " ".join(tokens[2:value_idx]).lower().strip()
+    value = " ".join(tokens[value_idx + 1:]).strip()
+    if not name or not value:
+        return
+
+    if name in ("hash", "syzygypath", "evalfile"):
+        stop_active_search(engine, superseded=True)
+
+    if name == "hash":
+        try:
+            req_mb = int(value)
+        except ValueError:
+            return
+        if req_mb < 1 or req_mb > MAX_HASH_MB:
+            print(f"info string Hash={req_mb} out of bounds [1, {MAX_HASH_MB}]; clamping", file=sys.stderr)
+        mb = max(1, min(req_mb, MAX_HASH_MB))
+        try:
+            actual_mb, n = engine.tt.resize(mb)
+            engine.hash_mb = mb
+            print(f"info string Hash={mb}MB requested -> {actual_mb:.1f}MB allocated ({n} entries, {100 * actual_mb / mb:.0f}%)", file=sys.stderr)
+        except MemoryError as e:
+            print(f"info string {e}", file=sys.stderr)
+    elif name == "multipv":
+        try:
+            engine.multipv = max(1, min(int(value), 64))
+        except ValueError:
+            pass
+    elif name == "deterministic":
+        engine.deterministic = value.lower() in ("true", "1")
+    elif name == "ownbook":
+        engine.own_book = value.lower() in ("true", "1")
+    elif name == "syzygypath":
+        engine.syzygy.set_path(value if value != "<empty>" else None)
+    elif name == "uci_chess960":
+        if value.lower() in ("true", "1"):
+            print("info string Chess960 not supported; ignoring", file=sys.stderr)
+        engine.chess960 = False
+    elif name == "threads":
+        try:
+            req = max(1, int(value))
+        except ValueError:
+            req = 1
+        if req > 1:
+            print("info string Threads > 1 not supported in Python; clamped to 1", file=sys.stderr)
+        engine.threads = 1
+    elif name == "ponder":
+        engine.ponder = value.lower() in ("true", "1")
+    elif name == "move overhead":
+        try:
+            engine.move_overhead_ms = max(0, int(value))
+        except ValueError:
+            pass
+    elif name == "evalfile":
+        if value and value != "<empty>":
+            load_eval_file(value)
+
+
+def uci_loop(engine=None, input_stream=None):
+    if engine is None:
+        engine = EngineState()
+    if input_stream is None:
+        input_stream = sys.stdin
+
+    pos = Position()
+    for raw in input_stream:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            parts = line.split()
+            cmd = parts[0]
+            if line == "uci":
+                print("id name PyChess v5.4.5")
+                print("id author You")
+                print(f"option name Hash type spin default 32 min 1 max {MAX_HASH_MB}")
+                print("option name Threads type spin default 1 min 1 max 1")
+                print("option name MultiPV type spin default 1 min 1 max 64")
+                print("option name Ponder type check default false")
+                print("option name OwnBook type check default true")
+                print("option name Deterministic type check default false")
+                print("option name Move Overhead type spin default 30 min 0 max 5000")
+                print("option name SyzygyPath type string default <empty>")
+                print("option name EvalFile type string default <empty>")
+                print("uciok")
+            elif line == "isready":
+                print("readyok")
+            elif line == "ucinewgame":
+                stop_active_search(engine, superseded=True)
+                engine.tt.clear()
+                pos = Position()
+            elif cmd == "setoption":
+                handle_setoption(engine, parts)
+            elif line == "register":
+                print("registration ok")
+            elif line == "d":
+                print(f"FEN: {pos.to_fen()}\nHash: {pos.hash:016x}")
+                for r in range(8):
+                    print(" ".join(pos.board[r * 8:(r + 1) * 8]))
+            elif cmd == "position":
+                tmp_pos = Position(START_FEN, strict_fen=True)
+                if "fen" in parts:
+                    idx = parts.index("fen")
+                    fp = []
+                    for t in parts[idx + 1:]:
+                        if t == "moves":
+                            break
+                        fp.append(t)
+                    tmp_pos.load_fen(" ".join(fp), strict=True)
+                if "moves" in parts:
+                    for mv in parts[parts.index("moves") + 1:]:
+                        m = uci_to_move(tmp_pos, mv)
+                        if m is None:
+                            raise ValueError(f"Illegal move in position command: {mv}")
+                        tmp_pos.make_move(m)
+                pos = tmp_pos
+            elif cmd == "go":
+                handle_go(engine, pos, parse_go(pos, parts, move_overhead_ms=engine.move_overhead_ms))
+            elif line == "ponderhit":
+                with engine.lock:
+                    s = engine.active_searcher
+                if s is not None and s.is_ponder:
+                    if s.real_budget is not None:
+                        s.start = time.monotonic()
+                        s.limit = s.real_budget
+                        s.real_budget = None
+                    s.ponder_hit_event.set()
+            elif line == "stop":
+                stop_active_search(engine, superseded=False)
+            elif line == "quit":
+                stop_active_search(engine, superseded=True)
+                break
+        except Exception as e:
+            print(f"info string error: {e}", file=sys.stderr)
+        sys.stdout.flush()
+
+=== FILE: requirements-test.txt | GITHUB_BLOB_SHA1: 9bcefaf99d7106294cc00e7f02728b747220596b ===
+chess==2.0.0 --hash=sha256:9380ec671a1a3234cbbded1605381f5e7ff3a975fdf276b28bff1faa73c65033
+
+=== FILE: tests/__init__.py | GITHUB_BLOB_SHA1: 8b137891791fe96927ad78e64b0aad7bded08bdc ===
+
+
+=== FILE: tests/test_educational_arrows.py | GITHUB_BLOB_SHA1: d18788e9895e1fcfde9140ea290e5c913a004d85 ===
+import unittest
+
+from educational_arrows.server import (
+    EngineBridge,
+    classify_candidates,
+    legal_moves_for_square,
+    parse_info_line,
+    score_text,
+)
+from pychess_engine.position import move_to_uci
+
+START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+
+class EducationalArrowsTests(unittest.TestCase):
+    def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
+        _pos, moves = legal_moves_for_square(START, "e2")
+        self.assertEqual({move_to_uci(move) for move in moves}, {"e2e3", "e2e4"})
+
+    def test_wrong_side_piece_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "side to move"):
+            legal_moves_for_square(START, "e7")
+
+    def test_empty_square_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "No piece"):
+            legal_moves_for_square(START, "e4")
+
+    def test_score_bands_do_not_call_every_alternative_bad(self):
+        candidates = [
+            {"uci": "a2a3", "score": {"kind": "cp", "value": 30}},
+            {"uci": "a2a4", "score": {"kind": "cp", "value": 0}},
+            {"uci": "b2b3", "score": {"kind": "cp", "value": -80}},
+            {"uci": "b2b4", "score": {"kind": "cp", "value": -220}},
+        ]
+        ordered = classify_candidates(candidates)
+        self.assertEqual([item["color"] for item in ordered], ["green", "blue", "yellow", "red"])
+        self.assertEqual(ordered[1]["gapCp"], 30)
+
+    def test_positive_and_negative_mate_scores_are_labelled(self):
+        self.assertIn("لصالحك", score_text({"kind": "mate", "value": 2}))
+        self.assertIn("ضدك", score_text({"kind": "mate", "value": -3}))
+        self.assertIn("الآن", score_text({"kind": "mate", "value": 0}))
+
+    def test_mate_wins_are_ordered_by_mate_distance_not_centipawns(self):
+        candidates = [
+            {"uci": "a2a3", "score": {"kind": "cp", "value": 500}},
+            {"uci": "a2a4", "score": {"kind": "mate", "value": 4}},
+            {"uci": "b2b3", "score": {"kind": "mate", "value": 1}},
+            {"uci": "b2b4", "score": {"kind": "mate", "value": -3}},
+        ]
+        ordered = classify_candidates(candidates)
+        self.assertEqual([item["uci"] for item in ordered], ["b2b3", "a2a4", "a2a3", "b2b4"])
+        self.assertEqual(ordered[1]["gapMate"], 3)
+        self.assertIsNone(ordered[1]["gapCp"])
+        self.assertIsNone(ordered[2]["gapCp"])
+        self.assertIn("لا يثبت المات", ordered[2]["relativeText"])
+        self.assertEqual(ordered[3]["color"], "red")
+
+    def test_mate_loss_lines_prefer_longer_resistance_without_cp_gap(self):
+        candidates = [
+            {"uci": "a2a3", "score": {"kind": "mate", "value": -2}},
+            {"uci": "a2a4", "score": {"kind": "mate", "value": -8}},
+        ]
+        ordered = classify_candidates(candidates)
+        self.assertEqual([item["uci"] for item in ordered], ["a2a4", "a2a3"])
+        self.assertEqual(ordered[1]["gapMate"], 6)
+        self.assertIsNone(ordered[1]["gapCp"])
+        self.assertIn("قبل أفضل خط مقاومة", ordered[1]["relativeText"])
+
+    def test_uci_info_line_is_parsed_with_pv_and_multipv(self):
+        parsed = parse_info_line("info depth 4 multipv 2 score cp -32 nodes 100 pv e2e4 e7e5")
+        self.assertEqual(parsed["depth"], 4)
+        self.assertEqual(parsed["multipv"], 2)
+        self.assertEqual(parsed["score"], {"kind": "cp", "value": -32})
+        self.assertEqual(parsed["pv"], ["e2e4", "e7e5"])
+
+    def test_new_generation_invalidates_old_search_result(self):
+        bridge = EngineBridge()
+        older = bridge._begin_request()
+        newer = bridge._begin_request()
+        self.assertFalse(bridge.token_is_current(older))
+        self.assertTrue(bridge.token_is_current(newer))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
