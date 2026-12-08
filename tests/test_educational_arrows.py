@@ -20,9 +20,16 @@ class EducationalArrowsTests(unittest.TestCase):
         bridge = EngineBridge()
         try:
             _pos, moves = legal_moves_for_square(START, "e2")
+            captured = {}
+            original_run = bridge._run_search
+            def capture_run(*args, **kwargs):
+                value = original_run(*args, **kwargs)
+                captured["by_depth"] = value[1]
+                return value
+            bridge._run_search = capture_run
             result = bridge.analyze_moves(START, moves, 2)
             self.assertFalse(result.get("stale"))
-            self.assertTrue(result["complete"])
+            self.assertTrue(result["complete"], f"analysis={result!r}; by_depth={captured.get('by_depth')!r}")
             self.assertEqual(result["legalMoveCount"], 2)
             self.assertEqual({item["uci"] for item in result["moves"]}, {"e2e3", "e2e4"})
             self.assertTrue(all(item["scoreShort"] for item in result["moves"]))
@@ -38,7 +45,7 @@ class EducationalArrowsTests(unittest.TestCase):
         new_queue = queue.Queue()
         class FakeStdout:
             def __iter__(self):
-                yield "old-session-line\\n"
+                yield "old-session-line\n"
         proc = type("FakeProc", (), {"stdout": FakeStdout()})()
         reader = threading.Thread(target=bridge._pump_stdout, args=(proc, old_queue, 1))
         reader.start()
