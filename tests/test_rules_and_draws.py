@@ -54,7 +54,7 @@ class TestRulesAndDraws(unittest.TestCase):
 
     def test_two_same_colour_bishops_vs_bare_king_are_insufficient(self):
         same_colour = Position("8/7k/8/8/3B4/8/1B6/4K3 w - - 0 1")
-        opposite_colour = Position("8/7k/8/8/3B4/8/2B5/4K3 w - - 0 1")
+        opposite_colour = Position("8/7k/8/8/2BB4/8/8/4K3 w - - 0 1")
         self.assertTrue(same_colour.is_insufficient_material())
         self.assertFalse(opposite_colour.is_insufficient_material())
 
