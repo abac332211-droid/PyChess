@@ -14,8 +14,11 @@ from educational_arrows.server import (
     parse_depth,
     validate_bind_host,
     Handler,
+    move_facts,
+    accept_client_request,
+    CLIENT_REQUESTS,
 )
-from pychess_engine.position import move_to_uci
+from pychess_engine.position import Position, move_to_uci, uci_to_move
 
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
@@ -165,6 +168,81 @@ class EducationalArrowsTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+
+    def test_move_facts_special_moves_and_position_restoration(self):
+        cases = [
+            ("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1", "e4d5", "تلتقط"),
+            ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6", "تلتقط"),
+            ("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q", "ترقية"),
+            ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1", "التبييت"),
+            ("4k3/8/8/8/8/8/4R3/4K3 w - - 0 1", "e2e7", "كش"),
+        ]
+        for fen, uci, expected in cases:
+            with self.subTest(move=uci):
+                pos = Position(fen, strict_fen=True)
+                before_fen, before_hash = pos.to_fen(), pos.hash
+                move = uci_to_move(pos, uci)
+                self.assertIsNotNone(move)
+                self.assertIn(expected, move_facts(pos, move))
+                self.assertEqual(pos.to_fen(), before_fen)
+                self.assertEqual(pos.hash, before_hash)
+        quiet = Position("4k3/8/8/8/8/8/8/4K3 w - - 0 1", strict_fen=True)
+        before_fen, before_hash = quiet.to_fen(), quiet.hash
+        self.assertIn("لا توجد سمة تكتيكية مباشرة", move_facts(quiet, uci_to_move(quiet, "e1d1")))
+        self.assertEqual(quiet.to_fen(), before_fen)
+        self.assertEqual(quiet.hash, before_hash)
+
+    def test_old_client_cancel_cannot_cancel_newer_analysis(self):
+        class FakeEngine:
+            def __init__(self):
+                self.sequence = 0
+                self.cancelled = []
+            def _begin_request(self):
+                self.sequence += 1
+                return self.sequence
+            def cancel_token(self, token):
+                self.cancelled.append(token)
+                return True
+        fake = FakeEngine()
+        session_id = "race-test-session-0001"
+        CLIENT_REQUESTS.pop(session_id, None)
+        try:
+            with patch("educational_arrows.server.ENGINE", fake):
+                first = accept_client_request({"clientSessionId": session_id, "requestId": 1}, "analyze")
+                second = accept_client_request({"clientSessionId": session_id, "requestId": 2}, "analyze")
+                stale = accept_client_request({
+                    "clientSessionId": session_id, "requestId": 3, "targetRequestId": 1
+                }, "cancel")
+                self.assertTrue(first["engineToken"] < second["engineToken"])
+                self.assertTrue(stale["stale"])
+                self.assertEqual(fake.cancelled, [])
+                valid = accept_client_request({
+                    "clientSessionId": session_id, "requestId": 4, "targetRequestId": 2
+                }, "cancel")
+                self.assertTrue(valid["cancelled"])
+                self.assertEqual(fake.cancelled, [second["engineToken"]])
+        finally:
+            CLIENT_REQUESTS.pop(session_id, None)
+
+    def test_bridge_stop_identity_does_not_stop_new_search(self):
+        class Sink:
+            def __init__(self): self.commands = []
+            def write(self, value): self.commands.append(value)
+            def flush(self): pass
+        class Proc:
+            def __init__(self): self.stdin = Sink()
+            def poll(self): return None
+        bridge = EngineBridge()
+        proc = Proc()
+        bridge.session = {"id": 1, "process": proc, "dead": False, "active_session_id": 1}
+        bridge.active_search_id = "1:2"
+        bridge.active_token = 22
+        bridge.active_state = "running"
+        self.assertFalse(bridge._send_stop_if_current("1:1", 11))
+        self.assertEqual(proc.stdin.commands, [])
+        self.assertTrue(bridge._send_stop_if_current("1:2", 22))
+        self.assertEqual(proc.stdin.commands, ["stop\\n"])
 
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")

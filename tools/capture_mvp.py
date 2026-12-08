@@ -34,7 +34,7 @@ def main():
     port = int(os.environ.get("PCHESS_PORT", "8765"))
     base_url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
-        [sys.executable, "-m", "educational_arrows.server", "--port", str(port)],
+        [sys.executable, "-m", "educational_arrows.server", "--port", str(port), "--test-mode"],
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
@@ -47,6 +47,7 @@ def main():
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url, wait_until="networkidle")
+            page.wait_for_function("() => typeof window.__pychessTestSetPosition === 'function'", timeout=10000)
             for square, expected in [("a1", "dark"), ("h1", "light"), ("a8", "light"), ("h8", "dark")]:
                 actual = page.locator("#sq-" + square).get_attribute("class").split()
                 assert expected in actual, f"{square} expected {expected} square but got {actual}"
@@ -140,6 +141,96 @@ def main():
                 timeout=120000,
             )
             evidence["play_mode"] = page.locator("#status").inner_text()
+
+            # Test-only local position hook enables promotion and terminal scenarios.
+            promotion_fen = "4k3/P7/8/8/8/8/8/4K3 w - - 0 1"
+            page.locator("#mode-teach").click()
+            page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", promotion_fen)
+            page.locator("#sq-a7").click()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('#arrows .arrow-hit')].length === 4",
+                timeout=120000,
+            )
+            promotion_uci = ["a7a8q", "a7a8r", "a7a8b", "a7a8n"]
+            for uci in promotion_uci:
+                selector = "#arrows .arrow-hit[data-uci='" + uci + "']"
+                assert page.locator(selector).count() == 1, f"Missing promotion arrow {uci}"
+                page.locator(selector).click()
+                assert page.locator("#move-detail h2").inner_text() == uci
+            promo_labels = sorted(page.locator("#arrows .promotion-label").all_text_contents())
+            assert promo_labels == ["B", "N", "Q", "R"], f"Promotion labels incorrect: {promo_labels}"
+            evidence["promotion_arrows"] = {"uci": promotion_uci, "labels": promo_labels, "natural_clicks": 4}
+
+            # Exercise all promotion choices as actual play requests.
+            page.locator("#mode-play").click()
+            promotion_responses = []
+            def capture_play_response(response):
+                if response.url.endswith("/api/play"):
+                    try:
+                        promotion_responses.append(response.json())
+                    except Exception:
+                        pass
+            page.on("response", capture_play_response)
+            for promotion in ("q", "r", "b", "n"):
+                page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", promotion_fen)
+                page.locator("#sq-a7").click()
+                page.locator("#sq-a8 .legal-dot").wait_for(timeout=10000)
+                page.locator("#sq-a8").click()
+                page.locator("#promotion-dialog").wait_for(state="visible", timeout=5000)
+                page.locator("[data-promotion='" + promotion + "']").click()
+                page.wait_for_function(
+                    "() => document.querySelector('#status').textContent.includes('رد المحرك')",
+                    timeout=120000,
+                )
+                actual = promotion_responses[-1].get("humanMove") if promotion_responses else None
+                assert actual == "a7a8" + promotion, f"Expected a7a8{promotion}, got {actual}"
+            evidence["play_promotions"] = [item["humanMove"] for item in promotion_responses[-4:]]
+
+            # Cancel closes the dialog without submitting a move.
+            page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", promotion_fen)
+            page.locator("#sq-a7").click()
+            page.locator("#sq-a8 .legal-dot").wait_for(timeout=10000)
+            page.locator("#sq-a8").click()
+            page.locator("#promotion-dialog").wait_for(state="visible", timeout=5000)
+            before_count = len(promotion_responses)
+            page.locator("#promotion-cancel").click()
+            page.locator("#promotion-dialog").wait_for(state="hidden", timeout=5000)
+            assert len(promotion_responses) == before_count, "Cancel unexpectedly committed a promotion"
+            evidence["promotion_cancel"] = "dialog closed without a play request"
+
+            # White pawn move allows the engine to deliver a forced mate in reply.
+            mate_fen = "8/8/8/8/8/5kq1/P7/7K w - - 0 1"
+            page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", mate_fen)
+            page.locator("#sq-a2").click()
+            page.locator("#sq-a3 .legal-dot").wait_for(timeout=10000)
+            page.locator("#sq-a3").click()
+            page.wait_for_function(
+                "() => document.querySelector('#status').textContent.includes('كش مات')",
+                timeout=120000,
+            )
+            assert "رد المحرك" in page.locator("#status").inner_text(), "Expected checkmate after engine reply"
+            evidence["engine_checkmate"] = page.locator("#status").inner_text()
+
+            # Sliding rook rays on the same files/ranks have distinct hit targets.
+            sliding_fen = "7k/8/8/8/3R4/8/8/7K w - - 0 1"
+            page.locator("#mode-teach").click()
+            page.evaluate("(fen) => window.__pychessTestSetPosition(fen)", sliding_fen)
+            page.locator("#depth").select_option("2")
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => document.querySelectorAll('#arrows .arrow-hit').length > 8",
+                timeout=120000,
+            )
+            slider_moves = page.locator("#arrows .arrow-hit").evaluate_all("(nodes) => nodes.map(n => n.dataset.uci)")
+            assert len(slider_moves) == len(set(slider_moves)), "Duplicate rook arrows"
+            for uci in slider_moves:
+                page.locator("#arrows .arrow-hit[data-uci='" + uci + "']").click()
+                assert page.locator("#move-detail h2").inner_text() == uci
+            evidence["slider_arrows"] = {"count": len(slider_moves), "natural_clicks": len(slider_moves)}
+
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.locator("#board").is_visible() and page.locator(".legend").is_visible()
+            evidence["mobile_viewport"] = "390x844"
             browser.close()
         if errors:
             raise AssertionError("Browser runtime errors: " + "; ".join(errors))

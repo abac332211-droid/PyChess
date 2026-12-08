@@ -300,12 +300,13 @@ async function analyzeSelected() {
       renderMoveList();
       showMove(state.moves[0].uci);
       $("status").textContent = result.complete
-        ? "عُثر على " + result.legalMoveCount + " نقلة قانونية لهذه القطعة"
-        : "ظهرت النقلات التي قيّمها المحرك فقط؛ بعض النقلات لم تحصل على تقييم.";
+        ? legalMoveCountText(result.legalMoveCount)
+        : "لم يكتمل تحليل جميع النقلات القانونية لهذه القطعة عند عمق واحد؛ لم تُعرض أسهم جزئية.";
     } else {
       $("move-list").className = "move-list empty";
-      $("move-list").textContent = "لا توجد نقلات قانونية لهذه القطعة في هذا الوضع";
-      $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">لا توجد نقلة لعرضها</p>';
+      $("move-list").textContent = result.warning || "لا توجد نقلات قانونية لهذه القطعة في هذا الوضع";
+      $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">' +
+        escapeHtml(result.warning || "لا توجد نقلة قانونية لعرضها") + '</p>';
       drawArrows();
     }
   } catch (error) {
@@ -319,6 +320,14 @@ async function analyzeSelected() {
     if (state.activeAnalysisRequestId === apiRequestId) state.activeAnalysisRequestId = null;
     if (request === state.requestId) setBusy(false);
   }
+}
+
+function legalMoveCountText(count) {
+  if (count === 0) return "لا توجد نقلات قانونية لهذه القطعة";
+  if (count === 1) return "نقلة قانونية واحدة لهذه القطعة";
+  if (count === 2) return "نقلتان قانونيتان لهذه القطعة";
+  if (count >= 3 && count <= 10) return count + " نقلات قانونية لهذه القطعة";
+  return count + " نقلة قانونية لهذه القطعة";
 }
 
 function colorDot(color) { return '<i class="swatch ' + escapeHtml(color) + '"></i>'; }
@@ -365,7 +374,7 @@ function showMove(uci) {
   }
   $("move-detail").innerHTML =
     '<div class="panel-title"><h2>' + escapeHtml(move.uci) +
-    '</h2><span class="depth-pill">عمق ' + move.depth + '</span></div>' +
+    '</h2><span class="depth-pill">عمق ' + escapeHtml(move.depth) + '</span></div>' +
     '<p class="rank-statement">' + escapeHtml(rankText) + '</p>' +
     '<div class="score-caption">التقييم المطلق للموقف بحسب المحرك، من جهة اللاعب صاحب الدور</div>' +
     '<div class="detail-score">' + escapeHtml(move.scoreText) + '</div>' +
