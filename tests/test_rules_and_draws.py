@@ -48,5 +48,5 @@ class TestRulesAndDraws(unittest.TestCase):
     def test_insufficient_material(self):
         self.assertTrue(Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1").is_insufficient_material())
         self.assertTrue(Position("8/8/8/4k3/8/4K1N1/8/8 w - - 0 1").is_insufficient_material())
-        self.assertTrue(Position("7b/8/8/4k3/8/4K3/8/B7 w - - 0 1").is_insufficient_material())
-        self.assertFalse(Position("6b1/8/8/4k3/8/4K3/8/B7 w - - 0 1").is_insufficient_material())
+        self.assertTrue(Position("7b/8/8/8/4k3/8/8/B3K3 w - - 0 1").is_insufficient_material())
+        self.assertFalse(Position("6b1/8/8/8/4k3/8/8/B3K3 w - - 0 1").is_insufficient_material())
