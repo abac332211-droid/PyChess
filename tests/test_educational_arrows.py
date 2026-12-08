@@ -392,6 +392,109 @@ for raw in sys.stdin:
             finally:
                 bridge.close()
 
+
+    def test_real_uci_mate_win_and_mate_loss_scores_remain_typed(self):
+        bridge = EngineBridge()
+        try:
+            win_fen = "6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 0 1"
+            win_pos = Position(win_fen, strict_fen=True)
+            win_move = uci_to_move(win_pos, "d1d8")
+            self.assertIsNotNone(win_move)
+            won = bridge.analyze_moves(win_fen, [win_move], 1)
+            self.assertTrue(won["complete"], won)
+            self.assertEqual(won["moves"][0]["score"]["kind"], "mate")
+            self.assertGreater(won["moves"][0]["score"]["value"], 0)
+            self.assertTrue(won["moves"][0]["scoreShort"].startswith("M+"))
+
+            loss_fen = "3q2k1/8/8/8/8/8/P4PPP/6K1 w - - 0 1"
+            loss_pos = Position(loss_fen, strict_fen=True)
+            loss_move = uci_to_move(loss_pos, "a2a3")
+            self.assertIsNotNone(loss_move)
+            lost = bridge.analyze_moves(loss_fen, [loss_move], 2)
+            self.assertTrue(lost["complete"], lost)
+            self.assertEqual(lost["moves"][0]["score"]["kind"], "mate")
+            self.assertLess(lost["moves"][0]["score"]["value"], 0)
+            self.assertTrue(lost["moves"][0]["scoreShort"].startswith("M-"))
+        finally:
+            bridge.close()
+
+    def test_early_readyok_does_not_finish_search_before_bestmove(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "go-started"
+            script = f"""
+import sys
+from pathlib import Path
+marker = Path({str(marker)!r})
+for raw in sys.stdin:
+    command = raw.strip()
+    if command == "uci":
+        print("uciok", flush=True)
+    elif command == "isready":
+        print("readyok", flush=True)
+    elif command.startswith("go "):
+        marker.write_text("started")
+        print("readyok", flush=True)
+    elif command == "stop":
+        print("bestmove e2e4", flush=True)
+    elif command == "quit":
+        break
+"""
+            engine_path = Path(directory) / "early_readyok.py"
+            engine_path.write_text(script, encoding="utf-8")
+            bridge = EngineBridge(engine_path)
+            bridge.SEARCH_TIMEOUT = 10.0
+            results = []
+            worker = threading.Thread(target=lambda: results.append(bridge.best_move(START, depth=1)))
+            worker.start()
+            deadline = time.monotonic() + 4.0
+            while not marker.exists() and time.monotonic() < deadline:
+                threading.Event().wait(0.01)
+            self.assertTrue(marker.exists(), "fake UCI engine never received go")
+            with bridge.state_lock:
+                token = bridge.active_token
+            self.assertIsNotNone(token)
+            self.assertTrue(bridge.cancel_token(token))
+            worker.join(timeout=4.0)
+            try:
+                self.assertFalse(worker.is_alive(), "search did not finish after stop/bestmove")
+                self.assertEqual(results, [None], "cancelled search should not publish a best move")
+                self.assertIsNotNone(bridge.session)
+                self.assertTrue(bridge.session["ready"], "isready/readyok should run after bestmove")
+            finally:
+                bridge.close()
+
+    def test_http_rejects_invalid_depth_values_with_400(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_port
+        try:
+            invalid = [None, True, False, 2.5, [], {}, 0, 9, "2.5"]
+            for request_id, depth in enumerate(invalid, start=1):
+                payload = {
+                    "clientSessionId": "depth-http-session-0001",
+                    "requestId": request_id,
+                    "fen": START,
+                    "from": "e2",
+                    "depth": depth,
+                }
+                body = json.dumps(payload).encode("utf-8")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("POST", "/api/analyze", body=body, headers={
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "Content-Type": "application/json; charset=utf-8",
+                })
+                response = conn.getresponse()
+                data = json.loads(response.read().decode("utf-8"))
+                self.assertEqual(response.status, 400, f"depth={depth!r}, response={data}")
+                conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")
         self.assertEqual({move_to_uci(move) for move in moves}, {"e2e3", "e2e4"})
