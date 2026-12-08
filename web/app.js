@@ -53,7 +53,7 @@ function renderBoard() {
     const square = squareName(index);
     const cell = document.createElement("button");
     cell.type = "button";
-    cell.className = "square " + ((row + file) % 2 === 0 ? "dark" : "light");
+    cell.className = "square " + ((row + file) % 2 === 1 ? "dark" : "light");
     cell.dataset.square = square;
     cell.id = "sq-" + square;
     cell.setAttribute("role", "gridcell");
@@ -97,31 +97,118 @@ function coord(square) {
   return { x: file * 100 + 50, y: row * 100 + 50 };
 }
 function drawArrows() {
-  arrowsEl.innerHTML = "";
+  arrowsEl.replaceChildren();
   arrowLayer.style.display = state.arrowsVisible && state.mode === "teach" ? "block" : "none";
   if (!state.arrowsVisible || state.mode !== "teach" || !state.moves.length || !state.selected) return;
+
   const ns = "http://www.w3.org/2000/svg";
-  state.moves.forEach((move) => {
+  const groups = new Map();
+  for (const move of state.moves) {
+    const dx = move.to.charCodeAt(0) - move.from.charCodeAt(0);
+    const dy = Number(move.to[1]) - Number(move.from[1]);
+    const divisor = Math.max(1, Math.abs(dx), Math.abs(dy));
+    const key = (dx / divisor) + ":" + (dy / divisor);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(move);
+  }
+
+  const geometry = new Map();
+  for (const group of groups.values()) {
+    group.sort((a, b) => {
+      const da = Math.hypot(
+        a.to.charCodeAt(0) - a.from.charCodeAt(0),
+        Number(a.to[1]) - Number(a.from[1])
+      );
+      const db = Math.hypot(
+        b.to.charCodeAt(0) - b.from.charCodeAt(0),
+        Number(b.to[1]) - b.from[1]
+      );
+      return da - db || String(a.promotion || "").localeCompare(String(b.promotion || ""));
+    });
+    group.forEach((move, index) => {
+      const lane = (index - (group.length - 1) / 2) * 10;
+      geometry.set(move.uci, lane);
+    });
+  }
+
+  const ordered = [...state.moves].sort((a, b) => {
+    if (a.uci === state.selectedMove) return 1;
+    if (b.uci === state.selectedMove) return -1;
+    return 0;
+  });
+
+  for (const move of ordered) {
     const a = coord(move.from);
     const b = coord(move.to);
-    const line = document.createElementNS(ns, "path");
-    line.setAttribute("d", "M " + a.x + " " + a.y + " L " + b.x + " " + b.y);
-    line.setAttribute("class", "arrow-path " + move.color + (state.selectedMove === move.uci ? " active" : ""));
-    line.setAttribute("marker-end", "url(#head-" + move.color + ")");
-    line.dataset.uci = move.uci;
-    line.addEventListener("click", (event) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = Math.max(1, Math.hypot(dx, dy));
+    const ux = dx / length;
+    const uy = dy / length;
+    const px = -uy;
+    const py = ux;
+    const lane = geometry.get(move.uci) || 0;
+
+    const sx = a.x + ux * 18 + px * lane * 0.25;
+    const sy = a.y + uy * 18 + py * lane * 0.25;
+    const ex = b.x - ux * 22 + px * lane;
+    const ey = b.y - uy * 22 + py * lane;
+    const cx = (sx + ex) / 2 + px * lane * 0.9;
+    const cy = (sy + ey) / 2 + py * lane * 0.9;
+    const d = "M " + sx.toFixed(1) + " " + sy.toFixed(1) +
+      " Q " + cx.toFixed(1) + " " + cy.toFixed(1) +
+      " " + ex.toFixed(1) + " " + ey.toFixed(1);
+    const active = state.selectedMove === move.uci;
+
+    const hit = document.createElementNS(ns, "path");
+    hit.setAttribute("d", d);
+    hit.setAttribute("class", "arrow-hit");
+    hit.setAttribute("tabindex", "0");
+    hit.setAttribute("role", "button");
+    hit.setAttribute("aria-label", "اختيار النقلة " + move.uci);
+    hit.dataset.uci = move.uci;
+    hit.addEventListener("click", (event) => {
       event.stopPropagation();
       showMove(move.uci);
     });
-    arrowsEl.appendChild(line);
+    hit.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        showMove(move.uci);
+      }
+    });
+    arrowsEl.appendChild(hit);
+
+    const visual = document.createElementNS(ns, "path");
+    visual.setAttribute("d", d);
+    visual.setAttribute("class", "arrow-path " + move.color + (active ? " active" : ""));
+    visual.setAttribute("marker-end", "url(#head-" + move.color + ")");
+    visual.setAttribute("aria-hidden", "true");
+    visual.style.pointerEvents = "none";
+    arrowsEl.appendChild(visual);
 
     const label = document.createElementNS(ns, "text");
-    label.setAttribute("x", b.x);
-    label.setAttribute("y", b.y - 15);
+    const lx = sx * 0.22 + cx * 0.18 + ex * 0.6 + px * 12;
+    const ly = sy * 0.22 + cy * 0.18 + ey * 0.6 + py * 12;
+    label.setAttribute("x", lx.toFixed(1));
+    label.setAttribute("y", ly.toFixed(1));
     label.setAttribute("class", "arrow-label");
-    label.textContent = move.scoreText;
+    label.setAttribute("direction", "ltr");
+    label.textContent = move.scoreShort || move.scoreText || "";
+    label.style.pointerEvents = "none";
     arrowsEl.appendChild(label);
-  });
+
+    if (move.promotion) {
+      const promo = document.createElementNS(ns, "text");
+      promo.setAttribute("x", (ex + px * 20).toFixed(1));
+      promo.setAttribute("y", (ey + py * 20).toFixed(1));
+      promo.setAttribute("class", "promotion-label");
+      promo.setAttribute("direction", "ltr");
+      promo.textContent = String(move.promotion).toUpperCase();
+      promo.style.pointerEvents = "none";
+      arrowsEl.appendChild(promo);
+    }
+  }
 }
 
 function setBusy(value) {

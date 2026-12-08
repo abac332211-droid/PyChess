@@ -47,19 +47,22 @@ def main():
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url, wait_until="networkidle")
+            for square, expected in [("a1", "dark"), ("h1", "light"), ("a8", "light"), ("h8", "dark")]:
+                actual = page.locator("#sq-" + square).get_attribute("class").split()
+                assert expected in actual, f"{square} expected {expected} square but got {actual}"
             page.locator("#sq-e2").click()
             page.locator("#move-list .move-option").nth(1).wait_for(timeout=120000)
             page.wait_for_function(
-                "() => document.querySelectorAll('#arrows .arrow-path').length === 2",
+                "() => document.querySelectorAll('#arrows .arrow-hit').length === 2",
                 timeout=120000,
             )
             page.locator("#busy").wait_for(state="hidden", timeout=15000)
             options = page.locator("#move-list .move-option")
             assert options.count() == 2, f"Expected two legal e2 pawn moves, got {options.count()}"
             # Select the SVG arrow itself, not only the text row below the board.
-            arrow = page.locator("#arrows .arrow-path").first
+            arrow = page.locator("#arrows .arrow-hit").first
             clicked_uci = arrow.get_attribute("data-uci")
-            arrow.click(force=True)
+            arrow.click()
             page.wait_for_function(
                 "() => document.querySelector('#move-detail h2')?.textContent?.trim().length > 0",
                 timeout=10000,
@@ -77,7 +80,7 @@ def main():
                 "position": "start position",
                 "selected_piece": "e2",
                 "legal_move_count": options.count(),
-                "arrows_rendered": page.locator("#arrows .arrow-path").count(),
+                "arrows_rendered": page.locator("#arrows .arrow-hit").count(),
                 "svg_arrow_clicked": clicked_uci,
                 "detail_move": detail_uci,
                 "selected_pv": pv_text,
@@ -90,7 +93,7 @@ def main():
             # Changing the selected piece must replace, not mix, the old arrow set.
             page.locator("#sq-d2").click()
             page.wait_for_function(
-                "() => { const p = [...document.querySelectorAll('#arrows .arrow-path')]; "
+                "() => { const p = [...document.querySelectorAll('#arrows .arrow-hit')]; "
                 "return p.length === 2 && p.every(x => x.dataset.uci.startsWith('d2')); }",
                 timeout=120000,
             )
