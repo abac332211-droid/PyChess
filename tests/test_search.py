@@ -258,3 +258,20 @@ class TestSearch(unittest.TestCase):
             finally:
                 os.remove(bad_path)
 
+    def test_eval_best_evasion_leaf_keeps_neutral_value_when_reply_is_check(self):
+        from unittest.mock import Mock
+        from pychess_engine.search import MAX_PLY
+
+        pos = Mock()
+        pos.make_move.return_value = object()
+        pos.in_check.return_value = True
+        pos.has_legal_move.return_value = True
+        pos.is_insufficient_material.return_value = False
+        pos.halfmove = 0
+        pos.is_search_repetition.return_value = False
+        pos.evaluate.side_effect = AssertionError("A checked side must not be statically evaluated at the ply cap")
+        searcher = Searcher(pos, TranspositionTable(1))
+        value = searcher._eval_best_evasion_leaf([(0, 1, None)], MAX_PLY - 1)
+        self.assertEqual(value, 0)
+        pos.unmake_move.assert_called_once()
+

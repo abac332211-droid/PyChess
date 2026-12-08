@@ -255,7 +255,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         thread.start()
         self.wait_for_log("CMD:go depth 1")
         old_process = self.bridge.process
-        self.bridge.invalidate(token)
+        self.bridge.SEARCH_TIMEOUT = 0.12
         thread.join(timeout=3.0)
         self.assertFalse(thread.is_alive())
         self.assertTrue(errors)
