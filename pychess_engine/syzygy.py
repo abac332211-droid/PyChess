@@ -111,8 +111,18 @@ class SyzygyManager:
         except Exception:
             return None, None
 
+        legal_moves = list(board.legal_moves)
+        if not legal_moves:
+            return None, None
+        # python-chess documents probe_wdl() for positions immediately after
+        # a zeroing move (capture or pawn move). A root shortcut must compare
+        # every legal move, so decline the shortcut if even one move is quiet.
+        # The regular search then handles the mixed set without invalid probes.
+        if any(not board.is_zeroing(move) for move in legal_moves):
+            return None, None
+
         best_move, best_score = None, -INF
-        for uci_mv in list(board.legal_moves):
+        for uci_mv in legal_moves:
             if stop_check is not None and stop_check():
                 return None, None
             m = uci_to_move(pos, uci_mv.uci())
