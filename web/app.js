@@ -105,6 +105,8 @@ function cancelActiveRequest() {
     state.requestController = null;
   }
   state.requestId += 1;
+  state.busy = false;
+  $("busy").hidden = true;
   if (activeId !== null) {
     postJson("/api/cancel", {clientId: CLIENT_ID, requestId: activeId}).catch(() => {});
   }
@@ -274,7 +276,7 @@ function drawArrows() {
 
   const scale = Math.max(boardEl.getBoundingClientRect().width / 800, 0.1);
   const laneStep = 9 / scale; // 9 CSS px, independent of board size.
-  const maxHitWidth = 32;     // CSS px, not SVG viewBox units.
+  const maxHitWidth = 36;     // CSS px, not SVG viewBox units.
   const acceptedTargets = [];
   let requiresListAlternative = false;
 
@@ -311,16 +313,27 @@ function drawArrows() {
     if (hasOverlap) {
       requiresListAlternative = true;
     } else {
-      const hit = document.createElementNS(ns, "path");
-      hit.setAttribute("d", "M " + hitStart.x + " " + hitStart.y + " L " + hitEnd.x + " " + hitEnd.y);
+      const selectMove = event => {
+        event.stopPropagation();
+        showMove(move.uci);
+      };
+      const hitPath = document.createElementNS(ns, "path");
+      hitPath.setAttribute("d", "M " + hitStart.x + " " + hitStart.y + " L " + hitEnd.x + " " + hitEnd.y);
+      hitPath.setAttribute("class", "arrow-hit-path");
+      hitPath.dataset.uci = move.uci;
+      hitPath.addEventListener("click", selectMove);
+      arrowsEl.appendChild(hitPath);
+
+      const hit = document.createElementNS(ns, "circle");
+      hit.setAttribute("cx", (hitStart.x + hitEnd.x) / 2);
+      hit.setAttribute("cy", (hitStart.y + hitEnd.y) / 2);
+      hit.setAttribute("r", (maxHitWidth / 2) / scale);
       hit.setAttribute("class", "arrow-hit");
       hit.dataset.uci = move.uci;
       hit.setAttribute("aria-label", "Select move " + move.uci);
       hit.setAttribute("role", "button");
-      hit.addEventListener("click", event => {
-        event.stopPropagation();
-        showMove(move.uci);
-      });
+      hit.setAttribute("tabindex", "0");
+      hit.addEventListener("click", selectMove);
       hit.addEventListener("keydown", event => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();

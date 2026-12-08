@@ -107,6 +107,9 @@ def main():
             evidence["svg_arrow_clicked"] = clickable
             evidence["alternative_visible"] = True
             evidence["depth_visible"] = page.locator("#move-detail .depth-pill").inner_text()
+            screenshot = ARTIFACTS / "educational-arrows-mvp.png"
+            page.screenshot(path=str(screenshot), full_page=True)
+            evidence["teaching_screenshot"] = str(screenshot.relative_to(ROOT))
 
             # Verify rows, columns and diagonals are all drawn from integer grid vectors.
             geometry_fen = "7k/8/8/8/3R4/8/8/K7 w - - 0 1"
@@ -157,7 +160,6 @@ def main():
             assert page.locator("#move-list .move-option").count() == 4
             assert "ترقية" in page.locator("#arrows .arrow-label").inner_text()
             for promo in ("q", "r", "b", "n"):
-                page.evaluate("() => window.__PYCHESS_TEST__.choosePromotion")
                 # Exercise the actual promotion chooser, not a hard-coded queen default.
                 promise = page.evaluate("""async promo => {
                   const moves = ['q','r','b','n'].map(p => ({
@@ -179,12 +181,17 @@ def main():
             )
             hit_metrics = page.evaluate("""() => {
               const hit = document.querySelector('#arrows .arrow-hit');
-              if (!hit) return null;
-              const style = getComputedStyle(hit);
-              return {strokeWidth: style.strokeWidth, vectorEffect: style.vectorEffect,
+              const hitPath = document.querySelector('#arrows .arrow-hit-path');
+              if (!hit || !hitPath) return null;
+              const rect = hit.getBoundingClientRect();
+              const style = getComputedStyle(hitPath);
+              return {hitBoxWidth: rect.width, hitBoxHeight: rect.height,
+                strokeWidth: style.strokeWidth, vectorEffect: style.vectorEffect,
                 boardWidth: document.querySelector('#board').getBoundingClientRect().width};
             }""")
-            assert hit_metrics and hit_metrics["strokeWidth"] == "32px", hit_metrics
+            assert hit_metrics and 34 <= hit_metrics["hitBoxWidth"] <= 38, hit_metrics
+            assert hit_metrics["hitBoxWidth"] == hit_metrics["hitBoxHeight"], hit_metrics
+            assert hit_metrics["strokeWidth"] == "36px", hit_metrics
             assert hit_metrics["vectorEffect"] == "non-scaling-stroke", hit_metrics
             evidence["mobile_touch_target"] = hit_metrics
 
@@ -266,9 +273,9 @@ def main():
 
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))
-            screenshot = ARTIFACTS / "educational-arrows-mvp.png"
-            page.screenshot(path=str(screenshot), full_page=True)
-            evidence["screenshot"] = str(screenshot.relative_to(ROOT))
+            play_screenshot = ARTIFACTS / "educational-arrows-play.png"
+            page.screenshot(path=str(play_screenshot), full_page=True)
+            evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
             browser.close()
 
         evidence["javascript_errors"] = errors
