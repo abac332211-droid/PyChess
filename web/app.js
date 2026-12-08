@@ -126,7 +126,7 @@ function drawArrows() {
       return da - db || String(a.promotion || "").localeCompare(String(b.promotion || ""));
     });
     group.forEach((move, index) => {
-      const lane = (index - (group.length - 1) / 2) * 10;
+      const lane = (index - (group.length - 1) / 2) * 26;
       geometry.set(move.uci, lane);
     });
   }
@@ -149,8 +149,8 @@ function drawArrows() {
     const py = ux;
     const lane = geometry.get(move.uci) || 0;
 
-    const sx = a.x + ux * 18 + px * lane * 0.25;
-    const sy = a.y + uy * 18 + py * lane * 0.25;
+    const sx = a.x + ux * 18 + px * lane;
+    const sy = a.y + uy * 18 + py * lane;
     const ex = b.x - ux * 22 + px * lane;
     const ey = b.y - uy * 22 + py * lane;
     const cx = (sx + ex) / 2 + px * lane * 0.9;
