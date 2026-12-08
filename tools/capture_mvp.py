@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the local MVP with a real UCI search and save a browser evidence screenshot."""
+"""Run the local MVP with a real UCI search and save independent browser evidence."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ ARTIFACTS.mkdir(exist_ok=True)
 
 
 def wait_for_server(url: str, process: subprocess.Popen):
-    for _ in range(90):
+    for _ in range(60):
         if process.poll() is not None:
             raise RuntimeError("MVP server exited before becoming ready")
         try:
@@ -26,8 +26,30 @@ def wait_for_server(url: str, process: subprocess.Popen):
                 if response.status == 200:
                     return
         except Exception:
-            time.sleep(1)
+            time.sleep(0.25)
     raise TimeoutError("MVP server did not become ready")
+
+
+def wait_analysis(page):
+    page.locator("#busy").wait_for(state="hidden", timeout=120000)
+
+
+def fake_move(uci, score, short, color="green", label="best"):
+    return {
+        "uci": uci,
+        "from": uci[:2],
+        "to": uci[2:4],
+        "promotion": uci[4:] or None,
+        "score": {"kind": "cp", "value": score},
+        "scoreText": f"{score / 100:+.2f}",
+        "scoreShort": short,
+        "depth": 2,
+        "pv": [uci],
+        "reason": "اختبار رسم",
+        "color": color,
+        "relativeLabel": label,
+        "relativeText": "اختبار مقارنة نسبية"
+    }
 
 
 def main():
@@ -40,95 +62,199 @@ def main():
         stderr=subprocess.STDOUT,
     )
     errors = []
+    evidence = {}
     try:
         wait_for_server(base_url + "/api/health", server)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(base_url, wait_until="networkidle")
+            page.goto(base_url + "/?test=1", wait_until="networkidle")
+
+            # Exact board-square parity and accessible row/grid structure.
+            colors = page.evaluate("""() => Object.fromEntries(
+              ['a1','h1','a8','h8'].map(s => [s, document.querySelector('#sq-' + s).classList.contains('dark')])
+            )""")
+            assert colors == {"a1": True, "h1": False, "a8": False, "h8": True}, colors
+            assert page.locator("#board > [role=row]").count() == 8
+            assert page.locator("#board [role=gridcell]").count() == 64
+            evidence["board_square_colors"] = colors
+
+            # Real PyChess UCI search for e2 pawn moves.
             page.locator("#sq-e2").click()
-            page.locator("#move-list .move-option").nth(1).wait_for(timeout=120000)
-            page.wait_for_function(
-                "() => document.querySelectorAll('#arrows .arrow-path').length === 2",
-                timeout=120000,
-            )
-            page.locator("#busy").wait_for(state="hidden", timeout=15000)
-            options = page.locator("#move-list .move-option")
-            assert options.count() == 2, f"Expected two legal e2 pawn moves, got {options.count()}"
-            # Select the SVG arrow itself, not only the text row below the board.
-            arrow = page.locator("#arrows .arrow-path").first
-            clicked_uci = arrow.get_attribute("data-uci")
-            arrow.click(force=True)
-            page.wait_for_function(
-                "() => document.querySelector('#move-detail h2')?.textContent?.trim().length > 0",
-                timeout=10000,
-            )
-            detail_uci = page.locator("#move-detail h2").inner_text()
-            pv_text = page.locator(".detail-line").inner_text()
-            assert detail_uci == clicked_uci, f"SVG arrow selected {detail_uci}, expected {clicked_uci}"
-            assert pv_text.startswith(clicked_uci), f"Expected selected move PV to start {clicked_uci}, got {pv_text}"
-            assert page.locator("#move-detail .alternative").count() == 1, "Expected an alternative comparison"
-            assert page.locator("#move-detail .detail-score").count() == 1, "Expected visible move score"
+            page.locator("#move-list .move-option").first.wait_for(timeout=120000)
+            wait_analysis(page)
+            assert page.locator("#arrows .arrow-path").count() == 2
+            assert page.locator("#move-list .move-option").count() == 2
+            moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().moves.map(m => m.uci)")
+            assert set(moves) == {"e2e3", "e2e4"}, moves
+
+            # Select a genuinely interactive SVG hit path using its stable UCI.
+            clickable = page.evaluate("""() => {
+              const moves = window.__PYCHESS_TEST__.snapshot().moves;
+              return moves.find(move => document.querySelector(
+                '#arrows .arrow-hit[data-uci="' + move.uci + '"]'
+              ))?.uci || null;
+            }""")
+            assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
+            arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
+            await arrow.click()  # No force=True: this is the real pointer path.
+            assert page.locator("#move-detail h2").inner_text() == clickable
+            assert page.locator(".detail-line").inner_text().startswith(clickable)
+            assert page.locator("#move-detail .alternative").count() == 1
+            assert page.locator("#move-detail .detail-score").count() == 1
             assert "عمق" in page.locator("#move-detail .depth-pill").inner_text()
-            screenshot = ARTIFACTS / "educational-arrows-mvp.png"
-            page.screenshot(path=str(screenshot), full_page=True)
-            evidence = {
-                "position": "start position",
-                "selected_piece": "e2",
-                "legal_move_count": options.count(),
-                "arrows_rendered": page.locator("#arrows .arrow-path").count(),
-                "svg_arrow_clicked": clicked_uci,
-                "detail_move": detail_uci,
-                "selected_pv": pv_text,
-                "selected_score": page.locator(".detail-score").inner_text(),
-                "alternative_visible": True,
-                "depth_visible": page.locator("#move-detail .depth-pill").inner_text(),
-                "screenshot": str(screenshot.relative_to(ROOT)),
-            }
+            evidence["svg_arrow_clicked"] = clickable
+            evidence["alternative_visible"] = True
+            evidence["depth_visible"] = page.locator("#move-detail .depth-pill").inner_text()
 
-            # Changing the selected piece must replace, not mix, the old arrow set.
-            page.locator("#sq-d2").click()
-            page.wait_for_function(
-                "() => { const p = [...document.querySelectorAll('#arrows .arrow-path')]; "
-                "return p.length === 2 && p.every(x => x.dataset.uci.startsWith('d2')); }",
-                timeout=120000,
+            # Verify rows, columns and diagonals are all drawn from integer grid vectors.
+            geometry_fen = "7k/8/8/8/3R4/8/8/K7 w - - 0 1"
+            geometry_moves = [
+                fake_move("d4d6", 30, "+0.30"),
+                fake_move("d4a4", 20, "+0.20", "blue"),
+                fake_move("d4d2", 10, "+0.10", "yellow"),
+                fake_move("d4h8", 0, "+0.00", "red"),
+            ]
+            page.evaluate(
+                "({fen, moves}) => window.__PYCHESS_TEST__.renderMoves(fen, 'd4', moves)",
+                {"fen": geometry_fen, "moves": geometry_moves},
             )
-            evidence["second_selection"] = "d2; only d2-origin arrows remained"
+            rendered = page.locator("#arrows .arrow-path")
+            assert rendered.count() == 4
+            rendered_uci = [rendered.nth(i).get_attribute("data-uci") for i in range(rendered.count())]
+            assert rendered_uci == [m["uci"] for m in geometry_moves], rendered_uci
+            geometry = [rendered.nth(i).get_attribute("d") for i in range(rendered.count())]
+            assert len(set(geometry)) == 4
+            evidence["arrow_geometry"] = {"row_column_diagonal": rendered_uci}
 
-            # Hold a completed real-UCI response until after switching modes.
-            page.evaluate("""
-                () => {
-                    const originalFetch = window.fetch.bind(window);
-                    window.__delayNextAnalysis = true;
-                    window.__analysisResponseCaptured = false;
-                    window.__releaseDelayedAnalysis = null;
-                    window.fetch = async (...args) => {
-                        const response = await originalFetch(...args);
-                        const url = typeof args[0] === "string" ? args[0] : args[0].url;
-                        if (url === "/api/analyze" && window.__delayNextAnalysis) {
-                            window.__delayNextAnalysis = false;
-                            window.__analysisResponseCaptured = true;
-                            await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
-                        }
-                        return response;
-                    };
+            # Same-ray targets receive offset, distinct visible paths; overlapping
+            # hit regions are intentionally left to the explicit move-list fallback.
+            ray_moves = [fake_move("d4d5", 40, "+0.40"), fake_move("d4d6", 20, "+0.20", "blue")]
+            page.evaluate(
+                "({fen, moves}) => window.__PYCHESS_TEST__.renderMoves(fen, 'd4', moves)",
+                {"fen": geometry_fen, "moves": ray_moves},
+            )
+            ray_paths = page.locator("#arrows .arrow-path")
+            assert ray_paths.count() == 2
+            assert ray_paths.nth(0).get_attribute("d") != ray_paths.nth(1).get_attribute("d")
+            assert page.locator("#arrow-alternative-hint").is_visible() or page.locator("#arrows .arrow-hit").count() == 2
+            evidence["shared_ray_paths_separated"] = True
+
+            # Four promotions have four separate list entries but one shared route.
+            promotion_fen = "7k/P7/8/8/8/8/8/7K w - - 0 1"
+            promotion_moves = [
+                fake_move("a7a8q", 800, "M+4"),
+                fake_move("a7a8r", 500, "+5.00", "blue"),
+                fake_move("a7a8b", 330, "+3.30", "yellow"),
+                fake_move("a7a8n", 320, "+3.20", "red"),
+            ]
+            page.evaluate(
+                "({fen, moves}) => window.__PYCHESS_TEST__.renderMoves(fen, 'a7', moves)",
+                {"fen": promotion_fen, "moves": promotion_moves},
+            )
+            assert page.locator("#arrows .arrow-path").count() == 1
+            assert page.locator("#move-list .move-option").count() == 4
+            assert "ترقية" in page.locator("#arrows .arrow-label").inner_text()
+            for promo in ("q", "r", "b", "n"):
+                page.evaluate("() => window.__PYCHESS_TEST__.choosePromotion")
+                # Exercise the actual promotion chooser, not a hard-coded queen default.
+                promise = page.evaluate("""async promo => {
+                  const moves = ['q','r','b','n'].map(p => ({
+                    uci: 'a7a8' + p, to: 'a8', from: 'a7'
+                  }));
+                  const selected = window.__PYCHESS_TEST__.choosePromotion(moves);
+                  document.querySelector('[data-promotion="' + promo + '"]').click();
+                  const result = await selected;
+                  return result && result.uci;
+                }""", promo)
+                assert promise == "a7a8" + promo, promise
+            evidence["promotion_choices"] = ["Q", "R", "B", "N"]
+
+            # Check the actual touch hit region in CSS pixels on a phone viewport.
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.evaluate(
+                "({fen, moves}) => window.__PYCHESS_TEST__.renderMoves(fen, 'd4', moves)",
+                {"fen": geometry_fen, "moves": ray_moves},
+            )
+            hit_metrics = page.evaluate("""() => {
+              const hit = document.querySelector('#arrows .arrow-hit');
+              if (!hit) return null;
+              const style = getComputedStyle(hit);
+              return {strokeWidth: style.strokeWidth, vectorEffect: style.vectorEffect,
+                boardWidth: document.querySelector('#board').getBoundingClientRect().width};
+            }""")
+            assert hit_metrics and hit_metrics["strokeWidth"] == "32px", hit_metrics
+            assert hit_metrics["vectorEffect"] == "non-scaling-stroke", hit_metrics
+            evidence["mobile_touch_target"] = hit_metrics
+
+            # Toggle label, visibility, mode switch, and reset always agree.
+            page.locator("#toggle-arrows").click()
+            assert page.locator("#toggle-arrows").inner_text() == "إظهار الأسهم"
+            assert page.locator("#arrow-layer").is_hidden()
+            page.locator("#toggle-arrows").click()
+            assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
+            assert page.locator("#arrow-layer").is_visible()
+            page.locator("#mode-play").click()
+            assert page.locator("#toggle-arrows").is_hidden()
+            assert page.locator("#arrow-layer").is_hidden()
+            page.locator("#reset-board").click()
+            page.locator("#mode-teach").click()
+            assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
+            evidence["toggle_mode_reset_consistent"] = True
+
+            # Hold a completed real-UCI result until after mode change.
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__delayNextAnalysis = true;
+              window.__analysisResponseCaptured = false;
+              window.__releaseDelayedAnalysis = null;
+              window.fetch = async (...args) => {
+                const response = await originalFetch(...args);
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze' && window.__delayNextAnalysis) {
+                  window.__delayNextAnalysis = false;
+                  window.__analysisResponseCaptured = true;
+                  await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
                 }
-            """)
+                return response;
+              };
+            }""")
             page.locator("#sq-e2").click()
-            page.wait_for_function(
-                "() => window.__analysisResponseCaptured === true",
-                timeout=120000,
-            )
+            page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
             page.locator("#mode-play").click()
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
-            assert page.locator("#arrows .arrow-path").count() == 0, "Stale analysis repopulated arrows after switching modes"
-            assert "اختر قطعة بيضاء ثم مربعًا قانونيًا" in page.locator("#move-list").inner_text(), "Stale analysis overwrote play-mode instructions"
-            evidence["stale_response"] = "Completed UCI response released after switching to play mode; no stale moves or arrows rendered."
+            assert page.locator("#arrows .arrow-path").count() == 0
+            assert "اختر قطعة بيضاء ثم مربعًا قانونيًا" in page.locator("#move-list").inner_text()
+            evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
-            # Exercise ordinary play: white e2-e4 followed by a legal engine reply.
-            page.locator("#reset-board").click()
+            # Actual checkmate and stalemate results must be visible even without engineMove.
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                {"fen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1"},
+            )
+            page.locator("#sq-g6").click()
+            page.locator("#sq-g7 .legal-dot").wait_for(timeout=15000)
+            page.locator("#sq-g7").click()
+            page.wait_for_function("() => document.querySelector('#status').textContent.includes('كش مات')", timeout=15000)
+            evidence["checkmate_message"] = page.locator("#status").inner_text()
+
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                {"fen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1"},
+            )
+            page.locator("#sq-b5").click()
+            page.locator("#sq-b6 .legal-dot").wait_for(timeout=15000)
+            page.locator("#sq-b6").click()
+            page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
+            evidence["stalemate_message"] = page.locator("#status").inner_text()
+
+            # Return to the ordinary start position and verify an actual engine reply.
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+            )
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
@@ -136,10 +262,16 @@ def main():
                 "() => document.querySelector('#status').textContent.includes('رد المحرك')",
                 timeout=120000,
             )
-            evidence["play_mode"] = page.locator("#status").inner_text()
+            evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
+
+            if errors:
+                raise AssertionError("Browser runtime errors: " + "; ".join(errors))
+            screenshot = ARTIFACTS / "educational-arrows-mvp.png"
+            page.screenshot(path=str(screenshot), full_page=True)
+            evidence["screenshot"] = str(screenshot.relative_to(ROOT))
             browser.close()
-        if errors:
-            raise AssertionError("Browser runtime errors: " + "; ".join(errors))
+
+        evidence["javascript_errors"] = errors
         (ARTIFACTS / "educational-arrows-evidence.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8"
         )

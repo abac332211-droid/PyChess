@@ -209,12 +209,20 @@ function orientation(a, b, c) {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
 function segmentsIntersect(a, b, c, d) {
+  const eps = 1e-7;
+  const onSegment = (p, q, r) =>
+    q.x <= Math.max(p.x, r.x) + eps && q.x + eps >= Math.min(p.x, r.x) &&
+    q.y <= Math.max(p.y, r.y) + eps && q.y + eps >= Math.min(p.y, r.y);
   const o1 = orientation(a, b, c);
   const o2 = orientation(a, b, d);
   const o3 = orientation(c, d, a);
   const o4 = orientation(c, d, b);
-  return ((o1 <= 0 && o2 >= 0) || (o1 >= 0 && o2 <= 0)) &&
-    ((o3 <= 0 && o4 >= 0) || (o3 >= 0 && o4 <= 0));
+  if (((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+      ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))) return true;
+  return (Math.abs(o1) <= eps && onSegment(a, c, b)) ||
+    (Math.abs(o2) <= eps && onSegment(a, d, b)) ||
+    (Math.abs(o3) <= eps && onSegment(c, a, d)) ||
+    (Math.abs(o4) <= eps && onSegment(c, b, d));
 }
 function segmentDistance(a, b, c, d) {
   if (segmentsIntersect(a, b, c, d)) return 0;
@@ -700,6 +708,46 @@ $("reset-board").addEventListener("click", resetBoard);
 $("depth").addEventListener("change", () => {
   if (state.mode === "teach" && state.selected) analyzeSelected();
 });
+
+
+if (new URLSearchParams(window.location.search).get("test") === "1") {
+  window.__PYCHESS_TEST__ = Object.freeze({
+    setPosition(fen, mode = "teach") {
+      setMode(mode);
+      state.fen = fen;
+      state.selected = null;
+      state.moves = [];
+      state.legalMoves = [];
+      state.selectedMove = null;
+      state.lastMove = null;
+      renderBoard();
+    },
+    renderMoves(fen, from, moves) {
+      setMode("teach");
+      state.fen = fen;
+      state.selected = from;
+      state.moves = moves;
+      state.selectedMove = moves.length ? moves[0].uci : null;
+      state.arrowsVisible = true;
+      renderBoard();
+      renderMoveList();
+      if (moves.length) showMove(moves[0].uci);
+      updateArrowToggle();
+    },
+    choosePromotion,
+    snapshot() {
+      return {
+        fen: state.fen,
+        mode: state.mode,
+        selected: state.selected,
+        moves: state.moves.map(move => ({uci: move.uci, scoreText: move.scoreText, color: move.color})),
+        legalMoves: state.legalMoves.map(move => move.uci),
+        arrowsVisible: state.arrowsVisible,
+        activeRequestId: state.activeRequestId
+      };
+    }
+  });
+}
 
 renderBoard();
 updateArrowToggle();
