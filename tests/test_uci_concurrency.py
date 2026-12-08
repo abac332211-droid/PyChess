@@ -49,16 +49,45 @@ class TestUCIConcurrency(unittest.TestCase):
             bm = [ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")][0]
             self.assertEqual(" ponder " in bm, expect_ponder)
 
-    def test_empty_searchmoves_returns_0000(self):
+    def test_empty_or_illegal_searchmoves_are_rejected(self):
+        pos = Position()
+        for command in ("go searchmoves", "go searchmoves e2e5", "go depth searchmoves e2e4"):
+            with self.subTest(command=command):
+                with self.assertRaises(ValueError):
+                    parse_go(pos, command.split())
+
+    def test_go_parser_rejects_missing_or_malformed_numeric_arguments(self):
+        pos = Position()
+        commands = (
+            "go depth", "go depth searchmoves e2e4", "go depth abc",
+            "go depth 2.5", "go depth -1", "go movetime",
+            "go movetime fast", "go wtime btime 3000",
+            "go searchmoves e2e4 e2e4",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                with self.assertRaises(ValueError):
+                    parse_go(pos, command.split())
+
+    def test_searchmoves_are_validated_and_work_with_depth(self):
+        parsed = parse_go(Position(), "go depth 3 searchmoves e2e4 d2d4".split())
+        self.assertEqual(parsed["depth"], 3)
+        self.assertEqual(
+            [tuple(map(str, move)) for move in parsed["searchmoves"]],
+            [tuple(map(str, move)) for move in (Position().legal_moves()[1], Position().legal_moves()[3])],
+        )
+
+    def test_unexpected_stdin_eof_stops_and_joins_ponder_search(self):
         engine = EngineState()
         engine.own_book = False
-        buf = io.StringIO()
         pos = Position()
-        with redirect_stdout(buf):
-            for cmd in ("go searchmoves", "go searchmoves e2e5"):
-                s = handle_go(engine, pos, parse_go(pos, cmd.split()))
-                self.assertTrue(s.done_event.wait(timeout=2.0))
-        self.assertEqual([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")], ["bestmove 0000", "bestmove 0000"])
+        with redirect_stdout(io.StringIO()):
+            searcher = handle_go(engine, pos, parse_go(pos, "go ponder depth 1".split()))
+            self.assertTrue(searcher.search_completed_event.wait(timeout=3.0))
+            self.assertFalse(searcher.done_event.is_set())
+            uci_loop(engine, input_stream=io.StringIO(""))
+        self.assertTrue(searcher.done_event.is_set())
+        self.assertFalse(searcher.thread.is_alive())
 
     def test_rapid_ponder_replacement_and_natural_completion_non_overlap(self):
         engine = EngineState()
