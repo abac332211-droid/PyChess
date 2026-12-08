@@ -4,6 +4,7 @@ import json
 from http.server import ThreadingHTTPServer
 import queue
 import threading
+from unittest.mock import patch
 
 from educational_arrows.server import (
     EngineBridge,
@@ -176,7 +177,7 @@ class EducationalArrowsTests(unittest.TestCase):
             ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6", "تلتقط"),
             ("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q", "ترقية"),
             ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1", "التبييت"),
-            ("4k3/8/8/8/8/8/4R3/4K3 w - - 0 1", "e2e7", "كش"),
+            ("7k/8/8/8/8/8/4R3/4K3 w - - 0 1", "e2h2", "كش"),
         ]
         for fen, uci, expected in cases:
             with self.subTest(move=uci):
