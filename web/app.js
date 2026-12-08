@@ -5,16 +5,36 @@ const PIECES = {
   K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
   k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟"
 };
+const PROMOTIONS = [
+  {value: "q", label: "وزير", glyph: "♕"},
+  {value: "r", label: "قلعة", glyph: "♖"},
+  {value: "b", label: "فيل", glyph: "♗"},
+  {value: "n", label: "حصان", glyph: "♘"}
+];
+const CLIENT_ID = (typeof crypto !== "undefined" && crypto.randomUUID)
+  ? crypto.randomUUID()
+  : "browser-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+
 const state = {
-  fen: START_FEN, mode: "teach", selected: null, moves: [], legalMoves: [],
-  selectedMove: null, arrowsVisible: true, requestId: 0, busy: false,
-  lastMove: null, analysisController: null
+  fen: START_FEN,
+  mode: "teach",
+  selected: null,
+  moves: [],
+  legalMoves: [],
+  selectedMove: null,
+  arrowsVisible: true,
+  requestId: 0,
+  activeRequestId: null,
+  requestController: null,
+  busy: false,
+  lastMove: null
 };
 
 const $ = (id) => document.getElementById(id);
 const boardEl = $("board");
 const arrowsEl = $("arrows");
 const arrowLayer = $("arrow-layer");
+const promotionDialog = $("promotion-picker");
 
 function fenPieces(fen) {
   const rows = fen.split(" ")[0].split("/");
@@ -22,67 +42,138 @@ function fenPieces(fen) {
   rows.forEach((row, r) => {
     let file = 0;
     for (const ch of row) {
-      if (/\d/.test(ch)) file += Number(ch);
+      if (/[1-8]/.test(ch)) file += Number(ch);
       else { pieces[r * 8 + file] = ch; file += 1; }
     }
   });
   return pieces;
 }
-function sideToMove() { return (state.fen.split(" ")[1] || "w") === "w" ? "الأبيض" : "الأسود"; }
-function squareIndex(square) { return (8 - Number(square[1])) * 8 + square.charCodeAt(0) - 97; }
-function squareName(index) { return String.fromCharCode(97 + index % 8) + String(8 - Math.floor(index / 8)); }
+function sideToMove() {
+  return (state.fen.split(" ")[1] || "w") === "w" ? "الأبيض" : "الأسود";
+}
+function squareIndex(square) {
+  return (8 - Number(square[1])) * 8 + square.charCodeAt(0) - 97;
+}
+function squareName(index) {
+  return String.fromCharCode(97 + index % 8) + String(8 - Math.floor(index / 8));
+}
 function currentTurnIsWhite() { return state.fen.split(" ")[1] === "w"; }
-function isOwnPiece(piece) { return piece !== "." && (piece === piece.toUpperCase()) === currentTurnIsWhite(); }
+function isOwnPiece(piece) {
+  return piece !== "." && (piece === piece.toUpperCase()) === currentTurnIsWhite();
+}
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (ch) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[ch]);
+}
+function formatMoveCount(count) {
+  const number = new Intl.NumberFormat("ar").format(count);
+  if (count === 0) return "لا توجد نقلات قانونية";
+  if (count === 1) return "نقلة قانونية واحدة";
+  if (count === 2) return "نقلتان قانونيتان";
+  if (count >= 3 && count <= 10) return number + " نقلات قانونية";
+  return number + " نقلة قانونية";
+}
+
+async function postJson(url, payload, signal) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload),
+    signal
+  });
+  let data;
+  try {
+    data = await response.json();
+  } catch (_) {
+    data = {};
+  }
+  if (!response.ok) {
+    const error = new Error(data.error || "تعذر إكمال الطلب");
+    error.status = response.status;
+    error.stale = response.status === 409 || data.stale === true;
+    throw error;
+  }
+  return data;
+}
+
+function cancelActiveRequest() {
+  const activeId = state.activeRequestId;
+  state.activeRequestId = null;
+  if (state.requestController) {
+    state.requestController.abort();
+    state.requestController = null;
+  }
+  state.requestId += 1;
+  if (activeId !== null) {
+    postJson("/api/cancel", {clientId: CLIENT_ID, requestId: activeId}).catch(() => {});
+  }
+  return state.requestId;
+}
+function isCurrentRequest(request, fen, mode, square) {
+  return request === state.requestId &&
+    fen === state.fen &&
+    mode === state.mode &&
+    (square === undefined || square === state.selected);
 }
 
 function renderBoard() {
   const pieces = fenPieces(state.fen);
   const legalTargets = new Set(state.mode === "play" ? state.legalMoves.map(m => m.to) : []);
   boardEl.innerHTML = "";
-  pieces.forEach((piece, index) => {
-    const row = Math.floor(index / 8);
-    const file = index % 8;
-    const square = squareName(index);
-    const cell = document.createElement("button");
-    cell.type = "button";
-    cell.className = "square " + ((row + file) % 2 === 0 ? "dark" : "light");
-    cell.dataset.square = square;
-    cell.id = "sq-" + square;
-    cell.setAttribute("role", "gridcell");
-    cell.setAttribute("aria-label", square + (piece === "." ? " empty" : " " + piece));
-    if (state.selected === square) cell.classList.add("selected");
-    if (state.lastMove && state.lastMove.from === square) cell.classList.add("last-from");
-    if (state.lastMove && state.lastMove.to === square) cell.classList.add("last-to");
-    if (piece !== ".") {
-      const span = document.createElement("span");
-      span.className = "piece " + (piece === piece.toUpperCase() ? "white" : "black");
-      span.textContent = PIECES[piece] || piece;
-      cell.appendChild(span);
+  for (let row = 0; row < 8; row += 1) {
+    const rowEl = document.createElement("div");
+    rowEl.className = "board-row";
+    rowEl.setAttribute("role", "row");
+    for (let file = 0; file < 8; file += 1) {
+      const index = row * 8 + file;
+      const piece = pieces[index];
+      const square = squareName(index);
+      const cell = document.createElement("button");
+      cell.type = "button";
+      // With a1 dark: a8/h1 are light and h8 is dark.
+      cell.className = "square " + ((row + file) % 2 === 1 ? "dark" : "light");
+      cell.dataset.square = square;
+      cell.id = "sq-" + square;
+      cell.setAttribute("role", "gridcell");
+      cell.setAttribute("aria-label", square + (piece === "." ? " empty" : " " + piece));
+      cell.setAttribute("aria-pressed", String(state.selected === square));
+      if (state.selected === square) cell.classList.add("selected");
+      if (state.lastMove && state.lastMove.from === square) cell.classList.add("last-from");
+      if (state.lastMove && state.lastMove.to === square) cell.classList.add("last-to");
+      if (piece !== ".") {
+        const span = document.createElement("span");
+        span.className = "piece " + (piece === piece.toUpperCase() ? "white" : "black");
+        span.textContent = PIECES[piece] || piece;
+        span.setAttribute("aria-hidden", "true");
+        cell.appendChild(span);
+      }
+      if (legalTargets.has(square)) {
+        const dot = document.createElement("span");
+        dot.className = "legal-dot";
+        dot.setAttribute("aria-hidden", "true");
+        cell.appendChild(dot);
+        cell.setAttribute("aria-label", square + " legal move target");
+      }
+      if (row === 7) {
+        const coord = document.createElement("span");
+        coord.className = "coord file";
+        coord.textContent = String.fromCharCode(97 + file);
+        coord.setAttribute("aria-hidden", "true");
+        cell.appendChild(coord);
+      }
+      if (file === 0) {
+        const coord = document.createElement("span");
+        coord.className = "coord rank";
+        coord.textContent = String(8 - row);
+        coord.setAttribute("aria-hidden", "true");
+        cell.appendChild(coord);
+      }
+      cell.addEventListener("click", () => onSquareClick(square));
+      rowEl.appendChild(cell);
     }
-    if (legalTargets.has(square)) {
-      const dot = document.createElement("span");
-      dot.className = "legal-dot";
-      cell.appendChild(dot);
-    }
-    if (row === 7) {
-      const coord = document.createElement("span");
-      coord.className = "coord file";
-      coord.textContent = String.fromCharCode(97 + file);
-      cell.appendChild(coord);
-    }
-    if (file === 0) {
-      const coord = document.createElement("span");
-      coord.className = "coord rank";
-      coord.textContent = String(8 - row);
-      cell.appendChild(coord);
-    }
-    cell.addEventListener("click", () => onSquareClick(square));
-    boardEl.appendChild(cell);
-  });
+    boardEl.appendChild(rowEl);
+  }
   $("position-label").textContent = "الدور: " + sideToMove();
   drawArrows();
 }
@@ -90,40 +181,170 @@ function renderBoard() {
 function coord(square) {
   const file = square.charCodeAt(0) - 97;
   const row = 8 - Number(square[1]);
-  return { x: file * 100 + 50, y: row * 100 + 50 };
+  return {x: file * 100 + 50, y: row * 100 + 50};
+}
+function gcd(a, b) {
+  a = Math.abs(a);
+  b = Math.abs(b);
+  while (b) [a, b] = [b, a % b];
+  return a || 1;
+}
+function rayKey(move) {
+  const a = coord(move.from);
+  const b = coord(move.to);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const divisor = gcd(dx, dy);
+  return move.from + ":" + (dx / divisor) + ":" + (dy / divisor);
+}
+function distancePointToSegment(p, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length2 = dx * dx + dy * dy;
+  if (length2 === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+function orientation(a, b, c) {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+function segmentsIntersect(a, b, c, d) {
+  const o1 = orientation(a, b, c);
+  const o2 = orientation(a, b, d);
+  const o3 = orientation(c, d, a);
+  const o4 = orientation(c, d, b);
+  return ((o1 <= 0 && o2 >= 0) || (o1 >= 0 && o2 <= 0)) &&
+    ((o3 <= 0 && o4 >= 0) || (o3 >= 0 && o4 <= 0));
+}
+function segmentDistance(a, b, c, d) {
+  if (segmentsIntersect(a, b, c, d)) return 0;
+  return Math.min(
+    distancePointToSegment(a, c, d),
+    distancePointToSegment(b, c, d),
+    distancePointToSegment(c, a, b),
+    distancePointToSegment(d, a, b)
+  );
+}
+function groupedArrowMoves(moves) {
+  // Promotion variants share one visible route; the move list keeps Q/R/B/N distinct.
+  const byRoute = new Map();
+  for (const move of moves) {
+    const key = move.from + ":" + move.to;
+    const list = byRoute.get(key) || [];
+    list.push(move);
+    byRoute.set(key, list);
+  }
+  return [...byRoute.values()].map(list => ({
+    move: list[0],
+    promotionCount: list.length,
+    variants: list
+  }));
 }
 function drawArrows() {
   arrowsEl.innerHTML = "";
-  arrowLayer.style.display = state.arrowsVisible && state.mode === "teach" ? "block" : "none";
-  if (!state.arrowsVisible || state.mode !== "teach" || !state.moves.length || !state.selected) return;
+  const visible = state.arrowsVisible && state.mode === "teach";
+  arrowLayer.style.display = visible ? "block" : "none";
+  arrowLayer.setAttribute("aria-hidden", String(!visible));
+  $("arrow-alternative-hint").hidden = true;
+  if (!visible || !state.moves.length || !state.selected) return;
+
   const ns = "http://www.w3.org/2000/svg";
-  state.moves.forEach((move) => {
+  const grouped = groupedArrowMoves(state.moves);
+  const rayGroups = new Map();
+  for (const entry of grouped) {
+    const key = rayKey(entry.move);
+    const lane = rayGroups.get(key) || [];
+    lane.push(entry);
+    rayGroups.set(key, lane);
+  }
+  const laneOffsets = new Map();
+  for (const entries of rayGroups.values()) {
+    entries.forEach((entry, index) => {
+      laneOffsets.set(entry.move.uci, index - (entries.length - 1) / 2);
+    });
+  }
+
+  const scale = Math.max(boardEl.getBoundingClientRect().width / 800, 0.1);
+  const laneStep = 9 / scale; // 9 CSS px, independent of board size.
+  const maxHitWidth = 32;     // CSS px, not SVG viewBox units.
+  const acceptedTargets = [];
+  let requiresListAlternative = false;
+
+  grouped.forEach(({move, promotionCount, variants}) => {
     const a = coord(move.from);
     const b = coord(move.to);
-    const line = document.createElementNS(ns, "path");
-    line.setAttribute("d", "M " + a.x + " " + a.y + " L " + b.x + " " + b.y);
-    line.setAttribute("class", "arrow-path " + move.color + (state.selectedMove === move.uci ? " active" : ""));
-    line.setAttribute("marker-end", "url(#head-" + move.color + ")");
-    line.dataset.uci = move.uci;
-    line.addEventListener("click", (event) => {
-      event.stopPropagation();
-      showMove(move.uci);
-    });
-    arrowsEl.appendChild(line);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = Math.hypot(dx, dy);
+    if (!length) return;
+    const divisor = gcd(dx, dy);
+    const ux = dx / divisor;
+    const uy = dy / divisor;
+    const unitLength = Math.hypot(ux, uy);
+    const offset = (laneOffsets.get(move.uci) || 0) * laneStep;
+    const px = -uy / unitLength;
+    const py = ux / unitLength;
+    const start = {x: a.x + px * offset, y: a.y + py * offset};
+    const end = {x: b.x + px * offset, y: b.y + py * offset};
+
+    const visiblePath = document.createElementNS(ns, "path");
+    visiblePath.setAttribute("d", "M " + start.x + " " + start.y + " L " + end.x + " " + end.y);
+    visiblePath.setAttribute("class", "arrow-path " + move.color + (state.selectedMove === move.uci ? " active" : ""));
+    visiblePath.setAttribute("marker-end", "url(#head-" + move.color + ")");
+    visiblePath.dataset.uci = move.uci;
+    visiblePath.setAttribute("aria-hidden", "true");
+    arrowsEl.appendChild(visiblePath);
+
+    const hitStart = {x: start.x + (end.x - start.x) * 0.28, y: start.y + (end.y - start.y) * 0.28};
+    const hitEnd = {x: start.x + (end.x - start.x) * 0.82, y: start.y + (end.y - start.y) * 0.82};
+    const hasOverlap = acceptedTargets.some(segment =>
+      segmentDistance(hitStart, hitEnd, segment.start, segment.end) * scale < maxHitWidth + 2
+    );
+    if (hasOverlap) {
+      requiresListAlternative = true;
+    } else {
+      const hit = document.createElementNS(ns, "path");
+      hit.setAttribute("d", "M " + hitStart.x + " " + hitStart.y + " L " + hitEnd.x + " " + hitEnd.y);
+      hit.setAttribute("class", "arrow-hit");
+      hit.dataset.uci = move.uci;
+      hit.setAttribute("aria-label", "Select move " + move.uci);
+      hit.setAttribute("role", "button");
+      hit.addEventListener("click", event => {
+        event.stopPropagation();
+        showMove(move.uci);
+      });
+      hit.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          showMove(move.uci);
+        }
+      });
+      arrowsEl.appendChild(hit);
+      acceptedTargets.push({start: hitStart, end: hitEnd});
+    }
 
     const label = document.createElementNS(ns, "text");
-    label.setAttribute("x", b.x);
-    label.setAttribute("y", b.y - 15);
+    label.setAttribute("x", end.x + px * 7);
+    label.setAttribute("y", end.y + py * 7 - 12);
     label.setAttribute("class", "arrow-label");
-    label.textContent = move.scoreText;
+    label.textContent = promotionCount > 1 ? "ترقية ×" + promotionCount : (move.scoreShort || move.scoreText || "");
     arrowsEl.appendChild(label);
   });
+  $("arrow-alternative-hint").hidden = !requiresListAlternative;
 }
 
+function updateArrowToggle() {
+  const button = $("toggle-arrows");
+  button.textContent = state.arrowsVisible ? "إخفاء الأسهم" : "إظهار الأسهم";
+  button.setAttribute("aria-pressed", String(state.arrowsVisible));
+  button.hidden = state.mode === "play";
+  button.disabled = state.mode !== "teach" || state.moves.length === 0;
+  drawArrows();
+}
 function setBusy(value) {
   state.busy = value;
   $("busy").hidden = !value;
-  $("toggle-arrows").disabled = value && !state.moves.length;
+  updateArrowToggle();
 }
 function clearAnalysis(message) {
   state.moves = [];
@@ -134,32 +355,23 @@ function clearAnalysis(message) {
   $("move-list").textContent = message || "اختر قطعة من الرقعة لبدء التحليل";
   $("analysis-depth").textContent = "لم يبدأ التحليل";
   $("analysis-warning").hidden = true;
-  $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>';
-  $("toggle-arrows").disabled = true;
-  drawArrows();
-}
-
-async function postJson(url, payload, signal) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(data.error || "تعذر إكمال الطلب");
-    error.status = response.status;
-    throw error;
-  }
-  return data;
+  $("arrow-alternative-hint").hidden = true;
+  $("move-detail").innerHTML =
+    '<div class="panel-title"><h2>تفاصيل النقلة</h2></div>' +
+    '<p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>';
+  updateArrowToggle();
 }
 
 async function analyzeSelected() {
   if (!state.selected || state.mode !== "teach") return;
+  cancelActiveRequest();
   const request = ++state.requestId;
   const fenAtStart = state.fen;
   const squareAtStart = state.selected;
+  const modeAtStart = state.mode;
+  const controller = new AbortController();
+  state.requestController = controller;
+  state.activeRequestId = request;
   state.moves = [];
   state.selectedMove = null;
   $("move-list").className = "move-list empty";
@@ -168,50 +380,57 @@ async function analyzeSelected() {
   $("analysis-warning").hidden = true;
   $("analysis-depth").textContent = "قيد التحليل";
   setBusy(true);
-  drawArrows();
-  const controller = new AbortController();
-  state.analysisController = controller;
   try {
     const result = await postJson("/api/analyze", {
-      fen: fenAtStart, from: squareAtStart, depth: Number($("depth").value)
+      fen: fenAtStart,
+      from: squareAtStart,
+      depth: Number($("depth").value),
+      clientId: CLIENT_ID,
+      requestId: request
     }, controller.signal);
-    if (request !== state.requestId || fenAtStart !== state.fen || squareAtStart !== state.selected) return;
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart, squareAtStart)) return;
     if (result.stale) return;
     state.moves = result.moves || [];
     $("move-count").textContent = String(state.moves.length);
     $("analysis-depth").textContent = "عمق " + result.depth;
-    $("toggle-arrows").disabled = state.moves.length === 0;
     if (result.warning) {
       $("analysis-warning").textContent = result.warning;
       $("analysis-warning").hidden = false;
     }
     if (state.moves.length) {
-      // The server orders typed CP/mate scores without mixing their units.
       renderMoveList();
       showMove(state.moves[0].uci);
       $("status").textContent = result.complete
-        ? "عُثر على " + result.legalMoveCount + " نقلة قانونية لهذه القطعة"
-        : "ظهرت النقلات التي قيّمها المحرك فقط؛ بعض النقلات لم تحصل على تقييم.";
+        ? "عُثر على " + formatMoveCount(result.legalMoveCount)
+        : "أظهر المحرك نتائج جزئية غير مكتملة؛ لا تعتمدها تصنيفًا نهائيًا.";
     } else {
       $("move-list").className = "move-list empty";
-      $("move-list").textContent = "لا توجد نقلات قانونية لهذه القطعة في هذا الوضع";
-      $("move-detail").innerHTML = '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">لا توجد نقلة لعرضها</p>';
+      $("move-list").textContent = result.complete
+        ? "لا توجد نقلات قانونية لهذه القطعة في هذا الوضع"
+        : "لم يكتمل أي عمق MultiPV؛ أعد التحليل أو اختر عمقًا آخر.";
+      $("move-detail").innerHTML =
+        '<div class="panel-title"><h2>تفاصيل النقلة</h2></div><p class="empty-detail">لا توجد مجموعة مكتملة لعرضها</p>';
       drawArrows();
     }
   } catch (error) {
-    if (error.name === "AbortError") return;
-    if (request !== state.requestId) return;
+    if (error.name === "AbortError" || error.stale) return;
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart, squareAtStart)) return;
     $("move-list").className = "move-list empty";
     $("move-list").textContent = error.message;
     $("analysis-depth").textContent = "تعذر التحليل";
     $("status").textContent = error.message;
   } finally {
-    if (request === state.requestId) setBusy(false);
+    if (request === state.requestId) {
+      if (state.activeRequestId === request) state.activeRequestId = null;
+      if (state.requestController === controller) state.requestController = null;
+      setBusy(false);
+    }
   }
 }
 
-function colorDot(color) { return '<i class="swatch ' + escapeHtml(color) + '"></i>'; }
-
+function colorDot(color) {
+  return '<i class="swatch ' + escapeHtml(color) + '"></i>';
+}
 function renderMoveList() {
   const list = $("move-list");
   list.className = "move-list";
@@ -221,15 +440,15 @@ function renderMoveList() {
     button.type = "button";
     button.className = "move-option" + (state.selectedMove === move.uci ? " active" : "");
     button.dataset.uci = move.uci;
+    button.setAttribute("aria-pressed", String(state.selectedMove === move.uci));
     const difference = index === 0 ? "الأفضل لهذه القطعة" : (move.relativeLabel || "نتيجة مختلفة");
     button.innerHTML = colorDot(move.color) + "<strong>" + escapeHtml(move.uci) +
-      "</strong><span class=\"move-score\">" + escapeHtml(move.scoreText) +
+      "</strong><span class=\"move-score\" dir=\"ltr\">" + escapeHtml(move.scoreText) +
       "</span><small>" + escapeHtml(difference) + "</small>";
     button.addEventListener("click", () => showMove(move.uci));
     list.appendChild(button);
   });
 }
-
 function showMove(uci) {
   const move = state.moves.find(item => item.uci === uci);
   if (!move) return;
@@ -254,74 +473,137 @@ function showMove(uci) {
   }
   $("move-detail").innerHTML =
     '<div class="panel-title"><h2>' + escapeHtml(move.uci) +
-    '</h2><span class="depth-pill">عمق ' + move.depth + '</span></div>' +
+    '</h2><span class="depth-pill">عمق ' + escapeHtml(move.depth) + '</span></div>' +
     '<p class="rank-statement">' + escapeHtml(rankText) + '</p>' +
     '<div class="score-caption">التقييم المطلق للموقف بحسب المحرك، من جهة اللاعب صاحب الدور</div>' +
-    '<div class="detail-score">' + escapeHtml(move.scoreText) + '</div>' +
+    '<div class="detail-score" dir="ltr">' + escapeHtml(move.scoreText) + '</div>' +
     '<p class="detail-copy"><strong>الأفضلية النسبية داخل نقلات هذه القطعة:</strong> ' + escapeHtml(diffText) + '</p>' +
-    '<div class="detail-line">' + escapeHtml(pv || "لم يُرجع المحرك خطًا رئيسيًا") + '</div>' +
+    '<div class="detail-line" dir="ltr">' + escapeHtml(pv || "لم يُرجع المحرك خطًا رئيسيًا") + '</div>' +
     '<p class="detail-copy"><strong>وقائع النقلة:</strong> ' + escapeHtml(move.reason) + '</p>' + altHtml;
 }
 
+function updateSelectedPiece(square) {
+  state.selected = square;
+  renderBoard();
+}
 async function selectEducationalPiece(square) {
   const piece = fenPieces(state.fen)[squareIndex(square)];
   if (!isOwnPiece(piece)) {
-    state.requestId += 1;
-    if (state.analysisController) state.analysisController.abort();
-    postJson("/api/cancel", {}).catch(() => {});
-    setBusy(false);
+    cancelActiveRequest();
     state.selected = null;
     clearAnalysis("اختر قطعة من صاحب الدور لبدء التحليل");
     $("status").textContent = "اختر قطعة من صاحب الدور الحالي";
     renderBoard();
     return;
   }
-  state.requestId += 1;
-  if (state.analysisController) state.analysisController.abort();
+  cancelActiveRequest();
   state.selected = square;
   clearAnalysis("يستعد المحرك لتحليل هذه القطعة...");
   $("status").textContent = "تم تحديد " + square + "؛ يجري استخراج النقلات القانونية وتحليلها";
   renderBoard();
   await analyzeSelected();
 }
-
-async function selectPlayPiece(square) {
-  const piece = fenPieces(state.fen)[squareIndex(square)];
-  if (state.selected) {
-    const matching = state.legalMoves.find(move => move.to === square);
-    if (matching) { await playMove(matching.uci); return; }
+function choosePromotion(moves) {
+  if (!promotionDialog || typeof promotionDialog.showModal !== "function") {
+    const entered = window.prompt("اختر الترقية: Q وزير، R قلعة، B فيل، N حصان", "q");
+    const found = moves.find(move => move.uci.endsWith(String(entered || "").toLowerCase()));
+    return Promise.resolve(found || null);
   }
+  const allowed = new Map(moves.map(move => [move.uci.slice(-1), move]));
+  for (const button of promotionDialog.querySelectorAll("[data-promotion]")) {
+    const promotion = button.dataset.promotion;
+    button.hidden = !allowed.has(promotion);
+  }
+  return new Promise(resolve => {
+    const finish = move => {
+      promotionDialog.close();
+      cleanup();
+      resolve(move);
+    };
+    const click = event => {
+      const button = event.target.closest("[data-promotion]");
+      if (!button || !allowed.has(button.dataset.promotion)) return;
+      finish(allowed.get(button.dataset.promotion));
+    };
+    const cancel = () => {
+      cleanup();
+      resolve(null);
+    };
+    const cleanup = () => {
+      promotionDialog.removeEventListener("click", click);
+      promotionDialog.removeEventListener("cancel", cancel);
+      promotionDialog.removeEventListener("close", cancel);
+    };
+    promotionDialog.addEventListener("click", click);
+    promotionDialog.addEventListener("cancel", cancel);
+    promotionDialog.addEventListener("close", cancel, {once: true});
+    promotionDialog.showModal();
+  });
+}
+async function selectPlayPiece(square) {
+  const fenAtStart = state.fen;
+  const modeAtStart = state.mode;
+  const piece = fenPieces(fenAtStart)[squareIndex(square)];
+  if (state.selected) {
+    const matching = state.legalMoves.filter(move => move.to === square);
+    if (matching.length === 1) {
+      await playMove(matching[0].uci);
+      return;
+    }
+    if (matching.length > 1) {
+      const chosen = await choosePromotion(matching);
+      if (chosen && state.mode === modeAtStart && state.fen === fenAtStart) {
+        await playMove(chosen.uci);
+      }
+      return;
+    }
+  }
+  state.requestId += 1;
+  const request = state.requestId;
   if (!isOwnPiece(piece)) {
     state.selected = null;
     state.legalMoves = [];
     renderBoard();
+    $("move-list").textContent = "اختر قطعة بيضاء لعرض نقلاتها القانونية";
     return;
   }
-  state.requestId += 1;
   state.selected = square;
+  state.legalMoves = [];
   clearAnalysis("اختر مربعًا مضاءً لإتمام النقلة");
+  $("status").textContent = "يتم استخراج النقلات القانونية للقطعة " + square;
+  renderBoard();
   try {
-    const data = await postJson("/api/legal", { fen: state.fen, from: square });
-    if (square !== state.selected) return;
+    const data = await postJson("/api/legal", {fen: fenAtStart, from: square});
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart, square)) return;
     state.legalMoves = data.moves || [];
     $("move-count").textContent = String(state.legalMoves.length);
     $("move-list").className = "move-list empty";
-    $("move-list").textContent = state.legalMoves.length ? "اختر أحد المربعات المعلّمة على الرقعة" : "لا توجد نقلات قانونية";
+    $("move-list").textContent = state.legalMoves.length
+      ? "اختر أحد المربعات المعلّمة على الرقعة"
+      : "لا توجد نقلات قانونية";
     $("analysis-depth").textContent = "قانونية فقط";
+    $("status").textContent = state.legalMoves.length
+      ? "تم استخراج " + formatMoveCount(state.legalMoves.length)
+      : "لا توجد نقلات قانونية لهذه القطعة";
     renderBoard();
   } catch (error) {
-    $("status").textContent = error.message;
+    if (request === state.requestId && !error.stale) $("status").textContent = error.message;
   }
 }
-
 async function onSquareClick(square) {
+  if (state.busy) return;
   if (state.mode === "teach") await selectEducationalPiece(square);
   else await selectPlayPiece(square);
 }
 
 async function playMove(uci) {
+  cancelActiveRequest();
   const request = ++state.requestId;
   const oldFen = state.fen;
+  const modeAtStart = state.mode;
+  const controller = new AbortController();
+  state.requestController = controller;
+  state.activeRequestId = request;
   state.selected = null;
   state.legalMoves = [];
   state.moves = [];
@@ -332,30 +614,45 @@ async function playMove(uci) {
   renderBoard();
   try {
     const result = await postJson("/api/play", {
-      fen: oldFen, move: uci, depth: Math.max(3, Number($("depth").value))
-    });
-    if (request !== state.requestId || oldFen !== state.fen) return;
+      fen: oldFen,
+      move: uci,
+      depth: Number($("depth").value),
+      clientId: CLIENT_ID,
+      requestId: request
+    }, controller.signal);
+    if (!isCurrentRequest(request, oldFen, modeAtStart)) return;
     state.fen = result.fen;
-    state.lastMove = { from: uci.slice(0, 2), to: uci.slice(2, 4) };
+    state.lastMove = {from: uci.slice(0, 2), to: uci.slice(2, 4)};
     if (result.engineMove) {
+      state.lastMove = {from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4)};
+    }
+    if (result.status === "checkmate") {
+      $("status").textContent = result.message || "انتهت المباراة بكش مات";
+    } else if (result.status === "stalemate") {
+      $("status").textContent = result.message || "وصلت المباراة إلى جمود";
+    } else if (result.engineMove) {
       $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove;
-      state.lastMove = { from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4) };
     } else {
-      $("status").textContent = result.message || "لا توجد نقلة رد قانونية";
+      $("status").textContent = "لم يقدم المحرك ردًا؛ لم تُعتمد النقلة";
+      throw new Error("لم يقدم المحرك ردًا قانونيًا؛ لم تُعتمد حالة اللعب.");
     }
     renderBoard();
   } catch (error) {
-    if (request === state.requestId) $("status").textContent = error.message;
+    if (request === state.requestId && !error.stale && error.name !== "AbortError") {
+      $("status").textContent = error.message;
+    }
   } finally {
-    if (request === state.requestId) setBusy(false);
+    if (request === state.requestId) {
+      if (state.activeRequestId === request) state.activeRequestId = null;
+      if (state.requestController === controller) state.requestController = null;
+      setBusy(false);
+    }
   }
 }
 
 function setMode(mode) {
-  state.requestId += 1;
-  if (state.analysisController) state.analysisController.abort();
-  postJson("/api/cancel", {}).catch(() => {});
-  setBusy(false);
+  cancelActiveRequest();
+  if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.mode = mode;
   state.selected = null;
   state.moves = [];
@@ -369,8 +666,27 @@ function setMode(mode) {
   $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
   $("board-title").textContent = mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
   $("play-help").hidden = mode !== "play";
-  $("toggle-arrows").hidden = mode === "play";
-  $("status").textContent = mode === "teach" ? "اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها" : "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
+  $("status").textContent = mode === "teach"
+    ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
+    : "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
+  updateArrowToggle();
+  renderBoard();
+}
+function resetBoard() {
+  cancelActiveRequest();
+  if (promotionDialog && promotionDialog.open) promotionDialog.close();
+  state.fen = START_FEN;
+  state.lastMove = null;
+  state.selected = null;
+  state.moves = [];
+  state.legalMoves = [];
+  state.selectedMove = null;
+  state.arrowsVisible = true;
+  clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  $("status").textContent = state.mode === "teach"
+    ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
+    : "مباراة جديدة؛ أنت تلعب بالأبيض";
+  updateArrowToggle();
   renderBoard();
 }
 
@@ -378,33 +694,16 @@ $("mode-teach").addEventListener("click", () => setMode("teach"));
 $("mode-play").addEventListener("click", () => setMode("play"));
 $("toggle-arrows").addEventListener("click", () => {
   state.arrowsVisible = !state.arrowsVisible;
-  $("toggle-arrows").textContent = state.arrowsVisible ? "إخفاء الأسهم" : "إظهار الأسهم";
-  drawArrows();
+  updateArrowToggle();
 });
-$("reset-board").addEventListener("click", () => {
-  state.requestId += 1;
-  if (state.analysisController) state.analysisController.abort();
-  postJson("/api/cancel", {}).catch(() => {});
-  setBusy(false);
-  state.fen = START_FEN;
-  state.lastMove = null;
-  state.selected = null;
-  state.moves = [];
-  state.legalMoves = [];
-  state.selectedMove = null;
-  clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
-  $("status").textContent = state.mode === "teach" ? "اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها" : "مباراة جديدة؛ أنت تلعب بالأبيض";
-  renderBoard();
-});
+$("reset-board").addEventListener("click", resetBoard);
 $("depth").addEventListener("change", () => {
-  if (state.mode === "teach" && state.selected) {
-    if (state.analysisController) state.analysisController.abort();
-    analyzeSelected();
-  }
+  if (state.mode === "teach" && state.selected) analyzeSelected();
 });
 
 renderBoard();
-fetch("/api/health").then(r => r.json()).then(data => {
+updateArrowToggle();
+fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
 }).catch(() => {
   $("status").textContent = "تعذر الوصول إلى خادم PyChess المحلي";

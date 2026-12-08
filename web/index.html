@@ -34,10 +34,10 @@
         <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
         <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
           <defs>
-            <marker id="head-green" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
-            <marker id="head-blue" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
-            <marker id="head-yellow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
-            <marker id="head-red" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
+            <marker id="head-green" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
+            <marker id="head-blue" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
+            <marker id="head-yellow" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
+            <marker id="head-red" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
           </defs>
           <g id="arrows"></g>
         </svg>
@@ -88,6 +88,7 @@
           <span id="move-count" class="count-pill">0</span>
         </div>
         <div id="move-list" class="move-list empty">اختر قطعة من الرقعة لبدء التحليل</div>
+        <p id="arrow-alternative-hint" class="hint" hidden>بعض مسارات الأسهم متقاربة؛ اختر النقلة المقابلة من القائمة لضمان دقة الاختيار.</p>
         <p id="analysis-warning" class="warning" hidden></p>
       </section>
 
@@ -104,6 +105,15 @@
       <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>
     </aside>
   </main>
+  <dialog id="promotion-picker" class="promotion-picker" aria-labelledby="promotion-title">
+    <h2 id="promotion-title">اختر قطعة الترقية</h2>
+    <div class="promotion-options">
+      <button type="button" data-promotion="q"><span aria-hidden="true">♕</span> وزير</button>
+      <button type="button" data-promotion="r"><span aria-hidden="true">♖</span> قلعة</button>
+      <button type="button" data-promotion="b"><span aria-hidden="true">♗</span> فيل</button>
+      <button type="button" data-promotion="n"><span aria-hidden="true">♘</span> حصان</button>
+    </div>
+  </dialog>
   <script src="/app.js" defer></script>
 </body>
 </html>
