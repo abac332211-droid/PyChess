@@ -116,11 +116,17 @@ class Position:
                     if ep_raw[1] != "3" or board[ep] != "." or board[ep + 8] != "." or board[ep - 8] != "P":
                         raise ValueError("Inconsistent en passant square for black")
 
-        try:
-            halfmove = int(parts[4]) if len(parts) > 4 else 0
-            fullmove = int(parts[5]) if len(parts) > 5 else 1
-        except ValueError as exc:
-            raise ValueError("Invalid halfmove/fullmove counter") from exc
+        halfmove_raw = parts[4] if len(parts) > 4 else "0"
+        fullmove_raw = parts[5] if len(parts) > 5 else "1"
+        if (
+            not halfmove_raw
+            or not fullmove_raw
+            or any(ch < "0" or ch > "9" for ch in halfmove_raw)
+            or any(ch < "0" or ch > "9" for ch in fullmove_raw)
+        ):
+            raise ValueError("Invalid halfmove/fullmove counter: expected ASCII digits")
+        halfmove = int(halfmove_raw)
+        fullmove = int(fullmove_raw)
         if halfmove < 0 or fullmove < 1:
             raise ValueError("Negative halfmove or fullmove < 1")
         if strict and ep != -1 and halfmove != 0:
