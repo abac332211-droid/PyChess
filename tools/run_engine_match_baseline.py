@@ -287,6 +287,8 @@ def validate_match_pgn(
             games += 1
             if game.errors:
                 raise ValueError(f"Game {games} has PGN parse errors: {game.errors}")
+            if not any(game.mainline_moves()):
+                raise ValueError(f"Game {games} contains no moves")
             headers = game.headers
             fen_tag = headers.get("FEN")
             if fen_tag:
