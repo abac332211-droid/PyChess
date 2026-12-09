@@ -125,6 +125,23 @@ class TestZobristAndMoves(unittest.TestCase):
         self.assertEqual(clone.rep_context, pos.rep_context)
         self.assertEqual(clone.history, pos.history)
 
+    def test_fen_move_counters_accept_only_ascii_decimal_digits(self):
+        prefix = "4k3/8/8/8/8/8/8/4K3 w - -"
+        for counters in (
+            "٥ 1",       # Arabic-Indic digit
+            "0 １",      # Full-width digit
+            "+1 1",      # Explicit sign
+            "0 +1",
+            "1_0 1",     # Python-only integer separator
+            "0 1_0",
+        ):
+            with self.subTest(counters=counters):
+                with self.assertRaisesRegex(ValueError, "ASCII digits"):
+                    Position(f"{prefix} {counters}")
+
+        self.assertEqual(Position(f"{prefix} 0 1").halfmove, 0)
+        self.assertEqual(Position(f"{prefix} 12 34").fullmove, 34)
+
     def test_failed_fen_load_restores_repetition_context(self):
         pos = Position()
         for token in ("g1f3", "g8f6", "f3g1"):
