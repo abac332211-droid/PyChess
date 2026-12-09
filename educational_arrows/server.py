@@ -853,7 +853,17 @@ def _validated_history_position(payload: dict) -> tuple[Position, list[str]]:
 
 def game_state_payload(payload: dict) -> dict:
     pos, moves = _validated_history_position(payload)
-    return _game_state_response(pos, moves)
+    claim = payload.get("claim")
+    if claim is None:
+        return _game_state_response(pos, moves)
+    if not isinstance(claim, dict):
+        raise ValueError("claim must be an object")
+    return claim_draw_payload({
+        "fen": pos.to_fen(),
+        "moves": moves,
+        "kind": claim.get("kind"),
+        "intendedMove": claim.get("intendedMove"),
+    })
 
 
 def play_payload(payload: dict) -> dict:
@@ -931,6 +941,7 @@ def claim_draw_payload(payload: dict) -> dict:
 
     status = "threefold_claim" if kind == "threefold" else "fifty_move_claim"
     response = _game_state_response(pos, moves, status)
+    response["claim"] = {"kind": kind, "intendedMove": intended}
     response["claimedByIntendedMove"] = intended is not None
     return response
 
