@@ -277,7 +277,19 @@ class TestSearch(unittest.TestCase):
         actual = searcher.negamax(2, -10**9, 10**9, 0)
         self.assertEqual(reference, 0)
         self.assertEqual(actual, 0)
-        
+
+        # UCI cannot express the claim itself, but it must publish a completed
+        # neutral depth and a legal fallback so the game controller can claim.
+        output = io.StringIO()
+        completed = Searcher(
+            pos, TranspositionTable(1), config=config, output_stream=output,
+        )
+        best, pv = completed.search_with_pv(max_depth=2)
+        self.assertIsNotNone(best)
+        self.assertIn(best, pos.legal_moves())
+        self.assertEqual(pv[0], best)
+        self.assertIn("info depth 2 score cp 0", output.getvalue())
+
     def test_null_move_disabled_in_kp_and_single_minor_endgames(self):
         for fen in ("8/8/1p1k4/1P1p4/3P4/3K4/8/8 w - - 0 1", "4k3/8/8/8/8/4P3/4B3/4K3 w - - 0 1"):
             s_on = Searcher(Position(fen), TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True, use_lmr=False, use_pvs=False, use_aspiration=False))
