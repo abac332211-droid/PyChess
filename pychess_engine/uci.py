@@ -7,7 +7,7 @@ from .book import OpeningBook
 from .constants import MAX_PLY, START_FEN
 from .eval import load_eval_file
 from .position import Position, clone_position, move_to_uci, uci_to_move
-from .search import Searcher, SearchConfig
+from .search import Searcher, SearchConfig, root_automatic_draw_reason
 from .syzygy import SyzygyManager
 from .tt import MAX_HASH_MB, TranspositionTable
 
@@ -185,6 +185,19 @@ def stop_active_search(engine, superseded=False):
 
 def handle_go(engine, pos, go_info):
     stop_active_search(engine, superseded=True)
+    root_moves = pos.legal_moves()
+    if not root_moves:
+        print("info string root position has no legal moves")
+        print("bestmove 0000")
+        sys.stdout.flush()
+        return None
+    root_draw = root_automatic_draw_reason(pos, root_moves)
+    if root_draw is not None:
+        print(f"info string automatic root draw: {root_draw}")
+        print("bestmove 0000")
+        sys.stdout.flush()
+        return None
+
     pos_copy = clone_position(pos)
     is_ponder = go_info["is_ponder"]
     is_infinite = go_info.get("is_infinite", False)
