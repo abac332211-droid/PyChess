@@ -1,7 +1,7 @@
 import random
 import unittest
 from pychess_engine.constants import START_FEN, compute_zobrist
-from pychess_engine.position import Position, move_to_uci
+from pychess_engine.position import Position, clone_position, move_to_uci
 
 try:
     import chess
@@ -78,6 +78,15 @@ class TestZobristAndMoves(unittest.TestCase):
                         pos.make_move(m)
                         break
                 board.push_uci(chosen)
+
+    def test_cloned_position_preserves_repetition_context(self):
+        pos = Position(START_FEN)
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8"):
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == uci)
+            pos.make_move(move)
+        cloned = clone_position(pos)
+        self.assertEqual(cloned.rep_context, pos.rep_context)
+        self.assertEqual(cloned.repetition_count(), pos.repetition_count())
 
     def test_rejected_fen_load_restores_repetition_context_atomically(self):
         pos = Position(START_FEN)
