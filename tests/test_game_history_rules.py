@@ -87,6 +87,49 @@ class GameHistoryTests(unittest.TestCase):
         self.assertEqual(result["moves"], moves)
         self.assertEqual(result["fen"], pos.to_fen())
 
+    def test_75_move_rule_ends_after_human_move_without_engine_reply(self):
+        start = START_FEN.rsplit(" ", 2)[0] + " 149 76"
+        with patch("educational_arrows.server.ENGINE.best_move") as engine:
+            result = play_payload({
+                "fen": start,
+                "startFen": start,
+                "moves": [],
+                "move": "g1f3",
+                "depth": 1,
+            })
+        engine.assert_not_called()
+        self.assertEqual(result["status"], "seventyfive_moves")
+        self.assertIsNone(result["engineMove"])
+        self.assertEqual(result["moves"], ["g1f3"])
+
+    def test_75_move_rule_ends_after_engine_reply(self):
+        start = START_FEN.rsplit(" ", 2)[0] + " 148 75"
+        with patch("educational_arrows.server.ENGINE.best_move", return_value="g8f6"):
+            result = play_payload({
+                "fen": start,
+                "startFen": start,
+                "moves": [],
+                "move": "g1f3",
+                "depth": 1,
+            })
+        self.assertEqual(result["status"], "seventyfive_moves")
+        self.assertEqual(result["moves"], ["g1f3", "g8f6"])
+
+    def test_fivefold_automatic_draw_is_checked_after_engine_reply(self):
+        history = KNIGHT_LOOP * 3 + ["g1f3", "g8f6"]
+        pos, _ = replay_game_history(history)
+        with patch("educational_arrows.server.ENGINE.best_move", return_value="f6g8"):
+            # The side to move is White here; the engine reply completes the loop.
+            result = play_payload({
+                "fen": pos.to_fen(),
+                "startFen": START_FEN,
+                "moves": history,
+                "move": "f3g1",
+                "depth": 1,
+            })
+        self.assertEqual(result["status"], "fivefold_repetition")
+        self.assertEqual(result["moves"][-2:], ["f3g1", "f6g8"])
+
     def test_claimed_result_is_revalidated_after_page_reload(self):
         pos, moves = replay_game_history(KNIGHT_LOOP * 2)
         claimed = claim_draw_payload({
