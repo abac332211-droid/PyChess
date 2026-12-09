@@ -131,17 +131,29 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Enable KVM when available (fall back to TCG when unavailable)
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-pychess-kvm.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "Android emulator acceleration: KVM"
+          else
+            echo "Android emulator acceleration: TCG fallback"
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+          fi
+
       - name: Test the app on an offline Android emulator
         uses: reactivecircus/android-emulator-runner@v2
-        env:
-          # GitHub hosted runners may not expose KVM. The emulator otherwise
-          # exits when the action disables hardware acceleration.
-          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 36
           target: google_apis
           arch: x86_64
           profile: pixel_2
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim -camera-back none -feature -Vulkan
           disable-animations: true
           script: |
             adb shell svc wifi disable || true
