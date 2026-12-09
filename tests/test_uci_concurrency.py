@@ -1,9 +1,12 @@
 import io
+import queue
 import os
 import tempfile
 import threading
+import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
@@ -16,12 +19,12 @@ class _BlockingSyzygyReader:
         self.release = threading.Event()
 
     def probe_wdl(self, b):
-        self.entered.set()
-        self.release.wait(timeout=2.0)
         return 0
 
     def probe_dtz(self, b):
-        return 0
+        self.entered.set()
+        self.release.wait(timeout=2.0)
+        return -4
 
     def close(self):
         pass
@@ -36,6 +39,50 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertLessEqual(parse_go(pos, "go wtime 40 btime 5000".split(), move_overhead_ms=30)["time"], 0.010)
         self.assertGreater(parse_go(pos, "go btime 5000".split(), move_overhead_ms=30)["time"], 0.5)
         self.assertEqual(parse_go(pos, "go depth 5".split(), move_overhead_ms=30)["time"], float("inf"))
+
+    def test_go_parser_enforces_explicit_numeric_upper_bounds(self):
+        pos = Position()
+        self.assertEqual(parse_go(pos, "go depth 128".split())["depth"], 128)
+        self.assertEqual(
+            parse_go(pos, "go nodes 9223372036854775807".split())["node_limit"],
+            (1 << 63) - 1,
+        )
+        self.assertAlmostEqual(
+            parse_go(pos, "go movetime 86400000".split())["time"],
+            86399.97,
+            places=2,
+        )
+
+        invalid = (
+            "go depth 129",
+            "go mate 129",
+            "go movestogo 129",
+            "go nodes 9223372036854775808",
+            "go movetime 86400001",
+            "go wtime 86400001",
+            "go btime 86400001",
+            "go winc 86400001",
+            "go binc 86400001",
+            "go movetime " + ("9" * 5000),
+        )
+        for command in invalid:
+            with self.subTest(command=command[:64]):
+                with self.assertRaises(ValueError):
+                    parse_go(pos, command.split())
+
+    def test_move_overhead_is_bounded_and_clamped_at_setoption_boundary(self):
+        engine = EngineState()
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            handle_setoption(
+                engine,
+                "setoption name Move Overhead value 999999999999999999".split(),
+                error_stream=errors,
+            )
+        self.assertEqual(engine.move_overhead_ms, 5000)
+        self.assertIn("clamping", errors.getvalue())
+        with self.assertRaisesRegex(ValueError, "Move Overhead"):
+            parse_go(Position(), "go movetime 1000".split(), move_overhead_ms=5001)
 
     def test_ponder_option_controls_bestmove_ponder_advertisement(self):
         pos = Position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3")
@@ -194,3 +241,67 @@ class TestUCIConcurrency(unittest.TestCase):
                 self.assertFalse(s_syz.thread.is_alive())
         finally:
             os.remove(eval_path)
+
+    def test_failed_search_worker_returns_safe_bestmove_and_no_fake_score(self):
+        engine = EngineState()
+        engine.own_book = False
+        output, errors = io.StringIO(), io.StringIO()
+        with patch("pychess_engine.uci.Searcher.search_with_pv", side_effect=RuntimeError("eval exploded")):
+            searcher = handle_go(
+                engine,
+                Position(),
+                parse_go(Position(), "go depth 2".split()),
+                output_stream=output,
+                error_stream=errors,
+            )
+            self.assertTrue(searcher.done_event.wait(timeout=3.0))
+        lines = output.getvalue().splitlines()
+        self.assertIn("bestmove 0000", lines)
+        self.assertIn("info string no evaluation is available", lines)
+        self.assertFalse(any("score cp" in line or "score mate" in line for line in lines))
+        self.assertIn("eval exploded", errors.getvalue())
+
+    def test_ponderhit_text_command_is_consumed_by_live_uci_loop(self):
+        commands = queue.Queue()
+
+        class QueueInput:
+            def __iter__(self):
+                while True:
+                    line = commands.get(timeout=5.0)
+                    if line is None:
+                        return
+                    yield line
+
+        engine = EngineState()
+        engine.own_book = False
+        output, errors = io.StringIO(), io.StringIO()
+        loop = threading.Thread(
+            target=lambda: uci_loop(
+                engine, input_stream=QueueInput(),
+                output_stream=output, error_stream=errors,
+            ),
+            daemon=True,
+        )
+        loop.start()
+        commands.put("setoption name OwnBook value false\n")
+        commands.put("position startpos\n")
+        commands.put("go ponder depth 1\n")
+        searcher = None
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            with engine.lock:
+                searcher = engine.active_searcher
+            if searcher is not None:
+                break
+            time.sleep(0.01)
+        self.assertIsNotNone(searcher, "UCI go command did not start a search")
+        self.assertTrue(searcher.search_completed_event.wait(timeout=3.0))
+        self.assertFalse(searcher.done_event.is_set())
+        commands.put("ponderhit\n")
+        self.assertTrue(searcher.done_event.wait(timeout=3.0))
+        commands.put("quit\n")
+        loop.join(timeout=3.0)
+        self.assertFalse(loop.is_alive())
+        self.assertFalse(searcher.thread.is_alive())
+        self.assertTrue(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
+        self.assertEqual(errors.getvalue(), "")

@@ -77,34 +77,39 @@ class SyzygyManager:
             if stop_check is not None and stop_check():
                 return None
             if wdl == 2:
-                dtz = None
-                try:
-                    dtz = self.reader.probe_dtz(b)
-                except Exception:
-                    pass
+                dtz = self.reader.probe_dtz(b)
                 if stop_check is not None and stop_check():
                     return None
-                mag = abs(dtz) if (dtz is not None and dtz > 0) else 500
-                return MATE_THRESHOLD - mag
+                if dtz is None or dtz <= 0:
+                    return None
+                return MATE_THRESHOLD - abs(dtz)
             if wdl == -2:
-                dtz = None
-                try:
-                    dtz = self.reader.probe_dtz(b)
-                except Exception:
-                    pass
+                dtz = self.reader.probe_dtz(b)
                 if stop_check is not None and stop_check():
                     return None
-                mag = abs(dtz) if (dtz is not None and dtz < 0) else 500
-                return -(MATE_THRESHOLD - mag)
+                if dtz is None or dtz >= 0:
+                    return None
+                return -(MATE_THRESHOLD - abs(dtz))
             return 0
         except Exception:
             return None
 
     def probe_root(self, pos, stop_check=None):
+        """Choose a root move using DTZ50'' only.
+
+        python-chess documents probe_wdl() for positions immediately after a
+        pawn move or capture (halfmove clock zero). A root move may be quiet,
+        so root candidates are probed through the public probe_dtz() API,
+        which computes the rule-50-aware DTZ result itself.
+        """
         if self.reader is None or pos.castling or not SYZYGY_AVAILABLE:
             return None, None
-        n = sum(1 for p in pos.board if p != ".")
-        if n < 3 or n > self.max_pieces:
+        piece_count = sum(1 for piece in pos.board if piece != ".")
+        if piece_count < 3 or piece_count > self.max_pieces:
+            return None, None
+        # Automatic endings and current/announced claims belong to the
+        # game-controller layer. Do not let a tablebase score override them.
+        if pos.automatic_draw_status() is not None or pos.draw_claim_options():
             return None, None
         try:
             board = chess.Board(pos.to_fen())
@@ -112,68 +117,55 @@ class SyzygyManager:
             return None, None
 
         best_move, best_score = None, -INF
-        for uci_mv in list(board.legal_moves):
+        for chess_move in list(board.legal_moves):
             if stop_check is not None and stop_check():
                 return None, None
-            m = uci_to_move(pos, uci_mv.uci())
-            if m is None:
+            move = uci_to_move(pos, chess_move.uci())
+            if move is None:
                 return None, None
-            board.push(uci_mv)
+            board.push(chess_move)
             try:
                 if stop_check is not None and stop_check():
                     return None, None
                 if board.is_checkmate():
-                    return m, MATE - 1
-                try:
-                    wdl_opp = self.reader.probe_wdl(board)
-                except Exception:
-                    return None, None
-                if stop_check is not None and stop_check():
-                    return None, None
-                wdl_us = -wdl_opp
-                dtz_opp = None
-                if wdl_us in (2, -2):
+                    score = MATE - 1
+                elif board.is_stalemate():
+                    score = 0
+                else:
+                    undo = pos.make_move(move)
                     try:
-                        dtz_opp = self.reader.probe_dtz(board)
-                    except Exception:
-                        return None, None
-                    if stop_check is not None and stop_check():
-                        return None, None
-                    if (wdl_opp == -2 and (dtz_opp is None or dtz_opp >= 0)) or (wdl_opp == 2 and (dtz_opp is None or dtz_opp <= 0)):
-                        return None, None
+                        automatic = pos.automatic_draw_status()
+                        # Includes a claim by announcing a legal move (e.g.
+                        # the child has halfmove_clock == 99 and may announce
+                        # a quiet reply to reach 100).
+                        claimable_after_move = bool(pos.draw_claim_options())
+                    finally:
+                        pos.unmake_move(move, undo)
+
+                    if automatic is not None or claimable_after_move:
+                        score = 0
+                    else:
+                        # probe_dtz is the correct public entry point for quiet
+                        # positions. It uses the .rtbw + .rtbz data internally.
+                        dtz = self.reader.probe_dtz(board)
+                        if stop_check is not None and stop_check():
+                            return None, None
+                        distance = abs(int(dtz))
+                        # DTZ values beyond 100 are cursed wins/blessed losses.
+                        # A current clock plus the distance > 100 also means a
+                        # zeroing move cannot be forced before the claim window.
+                        if dtz == 0 or distance > 100 or board.halfmove_clock + distance > 100:
+                            score = 0
+                        elif dtz < 0:
+                            # Child side to move loses, therefore root wins.
+                            score = MATE_THRESHOLD - distance
+                        else:
+                            score = -(MATE_THRESHOLD - distance)
+            except Exception:
+                return None, None
             finally:
-                # Keep the python-chess board balanced on cancellation, probe
-                # failure and every early return.
                 board.pop()
 
-            undo = pos.make_move(m)
-            try:
-                is_draw = pos.is_threefold() or pos.halfmove >= 100 or pos.is_insufficient_material()
-                hm_after = pos.halfmove
-            finally:
-                pos.unmake_move(m, undo)
-
-            if is_draw:
-                sc = 0
-            elif wdl_us == 2:
-                total_hm = hm_after + abs(dtz_opp)
-                if total_hm > 100:
-                    sc = 0
-                elif total_hm >= 99:
-                    return None, None
-                else:
-                    sc = MATE_THRESHOLD - abs(dtz_opp)
-            elif wdl_us == -2:
-                total_hm = hm_after + abs(dtz_opp)
-                if total_hm > 100:
-                    sc = 0
-                elif total_hm >= 99:
-                    return None, None
-                else:
-                    sc = -(MATE_THRESHOLD - abs(dtz_opp))
-            else:
-                sc = 0
-
-            if sc > best_score:
-                best_score, best_move = sc, m
+            if score > best_score:
+                best_score, best_move = score, move
         return best_move, best_score

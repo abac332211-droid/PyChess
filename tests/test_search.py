@@ -8,9 +8,19 @@ from unittest.mock import patch
 from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
 from pychess_engine import eval as eval_mod
 from pychess_engine.eval import load_eval_file, reset_eval_defaults
-from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.position import (
+    Position, move_to_uci, uci_to_move,
+    repetition_context_reset, repetition_context_step,
+)
 from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key
 from pychess_engine.tt import TT_EXACT, TranspositionTable
+
+
+def history_context_for_test(history):
+    context = repetition_context_reset(history[0])
+    for position_hash in history[1:]:
+        context = repetition_context_step(context, position_hash)
+    return context
 
 
 class TestSearch(unittest.TestCase):
@@ -349,4 +359,163 @@ class TestSearch(unittest.TestCase):
         self.assertIsNotNone(searcher.null_hash)
         expected = compute_zobrist(pos.board, "w", pos.castling, -1)
         self.assertEqual(searcher.null_hash, expected)
+
+
+    def test_tt_key_separates_graph_history_with_identical_board_and_rule50_clock(self):
+        repeated = Position()
+        simple_cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in simple_cycle * 2:
+            repeated.make_move(uci_to_move(repeated, token))
+
+        interleaved = Position()
+        different_history = (
+            "g1f3", "g8f6", "b1c3", "b8c6",
+            "f3g1", "f6g8", "c3b1", "c6b8",
+        )
+        for token in different_history:
+            interleaved.make_move(uci_to_move(interleaved, token))
+
+        self.assertEqual(repeated.to_fen(), interleaved.to_fen())
+        self.assertEqual(repeated.hash, interleaved.hash)
+        self.assertEqual(repeated.halfmove, interleaved.halfmove)
+        self.assertEqual(repeated.repetition_count(), 3)
+        self.assertEqual(interleaved.repetition_count(), 2)
+        self.assertNotEqual(transposition_key(repeated), transposition_key(interleaved))
+
+        table = TranspositionTable(1)
+        table.store(transposition_key(repeated), 6, 4321, TT_EXACT, None, 1)
+        self.assertEqual(
+            table.probe(transposition_key(repeated), 6, -5000, 5000, 1)[0],
+            4321,
+        )
+        self.assertEqual(
+            table.probe(transposition_key(interleaved), 6, -5000, 5000, 1),
+            (None, None),
+        )
+
+    def test_search_returns_no_move_for_automatic_root_draws(self):
+        fivefold = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 4:
+            fivefold.make_move(uci_to_move(fivefold, token))
+        seventyfive = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        dead = Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1")
+        for pos in (fivefold, seventyfive, dead):
+            with self.subTest(status=pos.automatic_draw_status()):
+                self.assertEqual(pos.automatic_draw_status() in (
+                    "fivefold_repetition", "seventyfive_moves", "dead_position"
+                ), True)
+                self.assertEqual(
+                    Searcher(pos, TranspositionTable(1)).search_with_pv(2, silent=True),
+                    (None, []),
+                )
+
+
+    def test_tt_key_is_order_sensitive_and_search_root_boundary_sensitive(self):
+        first = Position()
+        first.halfmove = 4
+        first.history = [0x101, 0x202, 0x303, 0x404, first.hash]
+        second = Position()
+        second.halfmove = 4
+        second.history = [0x404, 0x303, 0x202, 0x101, second.hash]
+        first.rep_context = history_context_for_test(first.history)
+        second.rep_context = history_context_for_test(second.history)
+        self.assertEqual(sorted(first.history[:-1]), sorted(second.history[:-1]))
+        self.assertEqual(first.hash, second.hash)
+        self.assertNotEqual(transposition_key(first), transposition_key(second))
+        self.assertNotEqual(transposition_key(first, ply=0), transposition_key(first, ply=4))
+        self.assertEqual(
+            transposition_key(first, ply=4),
+            transposition_key(first, ply=40),
+            "ply beyond the reversible-history horizon cannot change repetition classification",
+        )
+
+    def test_zero_node_search_does_not_return_a_move_for_terminal_roots(self):
+        mate = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 150 60")
+        stalemate = Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
+        dead = Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1")
+        seventyfive = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        fivefold = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 4:
+            fivefold.make_move(uci_to_move(fivefold, token))
+        for pos in (mate, stalemate, dead, seventyfive, fivefold):
+            with self.subTest(status=pos.automatic_draw_status()):
+                self.assertEqual(
+                    Searcher(pos, TranspositionTable(1), node_limit=0).search_with_pv(2, silent=True),
+                    (None, []),
+                )
+
+        ordinary = Position()
+        fallback = Searcher(ordinary, TranspositionTable(1), node_limit=0).search_with_pv(2, silent=True)
+        self.assertEqual(fallback, (ordinary.legal_moves()[0], [ordinary.legal_moves()[0]]))
+
+    def test_tt_key_separates_ordered_histories_when_search_repetition_differs(self):
+        first = Position()
+        second = Position()
+        # Same current board, clock and multiset of prior hashes. Only the
+        # distance of the previous occurrence of the current board differs.
+        first.halfmove = second.halfmove = 4
+        first.history = [first.hash, 0x101, 0x202, 0x303, first.hash]
+        second.history = [second.hash, 0x101, 0x202, 0x303, second.hash]
+        # Move the earlier matching hash from distance 4 to distance 2 while
+        # retaining the multiset (the current hash occurs twice in each list).
+        second.history = [0x101, 0x202, second.hash, 0x303, second.hash]
+        first.rep_context = history_context_for_test(first.history)
+        second.rep_context = history_context_for_test(second.history)
+
+        self.assertEqual(first.to_fen(), second.to_fen())
+        self.assertEqual(first.hash, second.hash)
+        self.assertEqual(first.halfmove, second.halfmove)
+        self.assertEqual(sorted(first.history[:-1]), sorted(second.history[:-1]))
+        self.assertFalse(first.is_search_repetition(2))
+        self.assertTrue(second.is_search_repetition(2))
+        self.assertNotEqual(transposition_key(first, 2), transposition_key(second, 2))
+
+        table = TranspositionTable(1)
+        table.store(transposition_key(first, 2), 5, 2718, TT_EXACT, None, 2)
+        self.assertIsNone(table.probe(transposition_key(second, 2), 5, -5000, 5000, 2)[0])
+
+    def test_null_move_repetition_floor_excludes_the_synthetic_null_position(self):
+        class NullBoundarySearcher(Searcher):
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if not can_null:
+                    self.null_boundary = (self.pos.rep_floor, len(self.pos.history))
+                    return 0
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        pos = Position()
+        pos.evaluate = lambda: 0
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=True,
+            use_lmr=False, use_pvs=True, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = NullBoundarySearcher(pos, TranspositionTable(1), config=config)
+        searcher.null_boundary = None
+        searcher.negamax(4, 4998, 4999, 0)
+        self.assertIsNotNone(searcher.null_boundary, "test position did not enter null-move pruning")
+        floor, history_len = searcher.null_boundary
+        self.assertEqual(
+            floor, history_len,
+            "rep_floor must be one past the synthetic null hash so it cannot count as a legal repetition",
+        )
+
+    def test_root_syzygy_probe_flushes_stdout_without_custom_stream(self):
+        class RootTablebase:
+            def probe_root(self, pos, stop_check=None):
+                return pos.legal_moves()[0], 25
+
+        pos = Position()
+        searcher = Searcher(
+            pos, TranspositionTable(1), syzygy=RootTablebase(),
+            output_stream=None,
+        )
+        output = io.StringIO()
+        with redirect_stdout(output):
+            best, pv = searcher.search_with_pv(max_depth=1, silent=False)
+
+        self.assertIsNotNone(best)
+        self.assertEqual(pv, [best])
+        self.assertIn("info depth 0 score cp 25 pv ", output.getvalue())
 

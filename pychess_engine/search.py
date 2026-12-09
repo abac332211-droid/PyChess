@@ -5,14 +5,21 @@ import time
 
 from . import eval as eval_mod
 from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, Z_RULE50, has_legal_ep_capture
-from .position import move_to_uci
+from .position import move_to_uci, repetition_context_reset
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
+from .see import static_exchange_eval
 
 
-def transposition_key(pos):
-    """Key TT scores by board identity and the halfmove-clock draw horizon."""
+def transposition_key(pos, ply=0):
+    """Key TT scores by board, rule-50 clock, rolling history and relevant search ply."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
-    return pos.hash ^ Z_RULE50[rule50]
+    max_back = min(
+        max(0, len(pos.history) - 1 - pos.rep_floor),
+        max(0, pos.halfmove),
+    )
+    search_boundary = min(max(int(ply), 0), max_back)
+    ply_key = (search_boundary * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+    return pos.hash ^ Z_RULE50[rule50] ^ pos.rep_context ^ ply_key
 
 
 @dataclass
@@ -24,6 +31,8 @@ class SearchConfig:
     use_pvs: bool = True
     use_aspiration: bool = True
     use_killers_history: bool = True
+    # Experimental only: benchmark did not establish a time benefit over MVV-LVA.
+    use_see_ordering: bool = False
 
 
 def minimax_reference(pos, depth, ply=0):
@@ -31,7 +40,7 @@ def minimax_reference(pos, depth, ply=0):
     if depth <= 0:
         if not pos.has_legal_move():
             return -MATE + ply if in_check else 0
-        if pos.is_insufficient_material() or pos.halfmove >= 150:
+        if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
             return 0
         if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
             return 0
@@ -39,7 +48,7 @@ def minimax_reference(pos, depth, ply=0):
     moves = pos.legal_moves()
     if not moves:
         return -MATE + ply if in_check else 0
-    if pos.is_insufficient_material() or pos.halfmove >= 150:
+    if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
         return 0
     if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
         return 0
@@ -56,7 +65,7 @@ def minimax_reference(pos, depth, ply=0):
 class Searcher:
     def __init__(self, pos, tt, movetime=2.0, node_limit=None, multipv=1, syzygy=None,
                  config=None, searchmoves=None, mate_limit=None, is_ponder=False,
-                 is_infinite=False, real_budget=None):
+                 is_infinite=False, real_budget=None, output_stream=None):
         self.pos = pos
         self.tt = tt
         self.syzygy = syzygy
@@ -70,6 +79,7 @@ class Searcher:
         self.mate_limit = mate_limit if (mate_limit is not None and mate_limit > 0) else None
         self.is_ponder = is_ponder
         self.is_infinite = is_infinite
+        self.output_stream = output_stream
 
         self.stop = False
         self._abort = False
@@ -112,10 +122,18 @@ class Searcher:
         if promo:
             return 900000 + vals[promo.upper()]
         victim = b[to]
-        if victim != "." and victim.upper() != "K":
-            return 800000 + 100 * vals[victim.upper()] - vals[b[frm].upper()]
-        if b[frm].upper() == "P" and to == self.pos.ep:
-            return 800000 + 100 * vals["P"] - vals["P"]
+        is_en_passant = b[frm].upper() == "P" and to == self.pos.ep and victim == "."
+        if (victim != "." and victim.upper() != "K") or is_en_passant:
+            victim_value = vals["P"] if is_en_passant else vals[victim.upper()]
+            attacker_value = vals[b[frm].upper()]
+            legacy_score = 800000 + 100 * victim_value - attacker_value
+            # MVV-LVA already puts equal- and favorable-value captures high.
+            # Run the more expensive legal swap-list only when the attacker is
+            # more valuable than the victim, where hanging captures are the risk.
+            if not self.config.use_see_ordering or attacker_value <= victim_value:
+                return legacy_score
+            exchange = static_exchange_eval(self.pos, m, vals)
+            return (800000 + exchange) if exchange >= 0 else (600000 + exchange)
         if self.config.use_killers_history and ply < len(self.killers):
             if m == self.killers[ply][0]:
                 return 700000
@@ -150,7 +168,7 @@ class Searcher:
             moves = self.pos.legal_moves()
             if not moves:
                 return -MATE + ply
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
             if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
                 return 0
@@ -159,7 +177,7 @@ class Searcher:
         else:
             if not self.pos.has_legal_move():
                 return 0
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
             if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
                 return 0
@@ -210,7 +228,7 @@ class Searcher:
                 return self.quiesce(alpha, beta, ply)
             if not self.pos.has_legal_move():
                 return -MATE + ply if in_check else 0
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
             if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
                 return 0
@@ -221,7 +239,7 @@ class Searcher:
         moves = self.pos.legal_moves()
         if not moves:
             return -MATE + ply if in_check else 0
-        if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+        if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
             if ply == 0:
                 self._set_root_fallback_best(moves)
             return 0
@@ -238,7 +256,7 @@ class Searcher:
 
         tt_score, tt_move = (None, None)
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
-            tt_score, tt_move = self.tt.probe(transposition_key(self.pos), depth, alpha, beta, ply)
+            tt_score, tt_move = self.tt.probe(transposition_key(self.pos, ply), depth, alpha, beta, ply)
             # عند الاقتراب من قاعدة الـ 50 نقلة نستخدم tt_move للترتيب فقط دون قطع بنتيجة مخزنة قديمة
             if ply > 0 and tt_score is not None and self.pos.halfmove < 90:
                 return tt_score
@@ -248,6 +266,7 @@ class Searcher:
                 and self.pos.evaluate() >= beta):
             saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
             saved_hm, saved_floor = self.pos.halfmove, self.pos.rep_floor
+            saved_rep_context = self.pos.rep_context
             flipped = saved_h ^ Z_TURN ^ (
                 Z_EP[saved_ep % 8]
                 if saved_ep >= 0 and has_legal_ep_capture(self.pos.board, saved_t, saved_ep)
@@ -257,12 +276,14 @@ class Searcher:
             self.pos.ep = -1
             self.pos.halfmove = saved_hm + 1
             self.pos.hash = flipped
+            self.pos.rep_context = repetition_context_reset(flipped)
             self.pos.history.append(flipped)
-            self.pos.rep_floor = len(self.pos.history) - 1
+            self.pos.rep_floor = len(self.pos.history)
             s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
             self.pos.history.pop()
             self.pos.rep_floor = saved_floor
             self.pos.turn, self.pos.ep, self.pos.halfmove, self.pos.hash = saved_t, saved_ep, saved_hm, saved_h
+            self.pos.rep_context = saved_rep_context
             if self.stop:
                 return 0
             if s >= beta:
@@ -318,7 +339,7 @@ class Searcher:
 
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
             flag = TT_UPPER if best_score <= orig_alpha else (TT_LOWER if best_score >= beta else TT_EXACT)
-            self.tt.store(transposition_key(self.pos), depth, best_score, flag, best_move, ply)
+            self.tt.store(transposition_key(self.pos, ply), depth, best_score, flag, best_move, ply)
         return best_score
 
     def extract_pv(self, max_len=20, first_move=None):
@@ -333,7 +354,7 @@ class Searcher:
             if self.pos.hash in seen:
                 break
             seen.add(self.pos.hash)
-            m = self.tt.get_move(transposition_key(self.pos))
+            m = self.tt.get_move(transposition_key(self.pos, len(pv)))
             if m is None or m not in self.pos.legal_moves():
                 break
             pv.append(m)
@@ -360,6 +381,7 @@ class Searcher:
                 return score
 
     def _print_info(self, d, pvs):
+        output_stream = self.output_stream if self.output_stream is not None else sys.stdout
         el = max(int((time.monotonic() - self.start) * 1000), 1)
         nps = self.nodes * 1000 // el
         for i, (score, pv) in enumerate(pvs):
@@ -367,35 +389,43 @@ class Searcher:
             mpv = f" multipv {i + 1}" if self.multipv > 1 else ""
             if abs(score) > MATE_THRESHOLD:
                 n = (MATE - abs(score) + 1) // 2
-                print(f"info depth {d}{mpv} score mate {n if score > 0 else -n} nodes {self.nodes} nps {nps} time {el} pv {pv_str}")
+                print(f"info depth {d}{mpv} score mate {n if score > 0 else -n} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=output_stream)
             else:
-                print(f"info depth {d}{mpv} score cp {score} nodes {self.nodes} nps {nps} time {el} pv {pv_str}")
-        sys.stdout.flush()
+                print(f"info depth {d}{mpv} score cp {score} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=output_stream)
+        output_stream.flush()
 
     def search_with_pv(self, max_depth=MAX_PLY, silent=False):
         max_depth = max(1, max_depth)
-        if self.node_limit is not None and self.node_limit <= 0:
-            legal = self.pos.legal_moves()
-            m0 = legal[0] if legal else None
-            return m0, ([m0] if m0 else [])
         legal_root = self.pos.legal_moves()
         if not legal_root:
+            return None, []
+        # UCI bestmove cannot express a draw claim. Automatic terminal results
+        # must not be converted into an arbitrary fallback move at the root.
+        if self.pos.automatic_draw_status() is not None:
             return None, []
         if self.searchmoves is not None:
             legal_root = [m for m in legal_root if m in self.searchmoves]
             if not legal_root:
                 return None, []
+        if self.root_excluded:
+            legal_root = [m for m in legal_root if m not in self.root_excluded]
+            if not legal_root:
+                return None, []
+        if self.node_limit is not None and self.node_limit <= 0:
+            m0 = legal_root[0] if legal_root else None
+            return m0, ([m0] if m0 else [])
         if self.syzygy is not None and self.multipv == 1 and self.searchmoves is None:
             tb_move, tb_score = self.syzygy.probe_root(self.pos, stop_check=lambda: self._abort)
             if tb_move is not None:
+                output_stream = self.output_stream if self.output_stream is not None else sys.stdout
                 if not silent:
                     if tb_score > MATE_THRESHOLD:
-                        print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}")
+                        print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=output_stream)
                     elif tb_score < -MATE_THRESHOLD:
-                        print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}")
+                        print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=output_stream)
                     else:
-                        print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}")
-                    sys.stdout.flush()
+                        print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}", file=output_stream)
+                    output_stream.flush()
                 return tb_move, [tb_move]
 
         if self.mate_limit is not None:

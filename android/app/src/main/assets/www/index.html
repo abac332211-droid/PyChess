@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PyChess — الأسهم التعليمية</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-mark" aria-hidden="true">♞</div>
+    <div class="brand-copy">
+      <h1>PyChess <span>الأسهم التعليمية</span></h1>
+      <p>حلّل نقلات القطعة المحددة من المحرك نفسه</p>
+    </div>
+    <div class="engine-state"><span class="online-dot"></span> محرك PyChess عبر UCI</div>
+  </header>
+
+  <main class="layout">
+    <section class="board-section">
+      <div class="board-heading">
+        <div>
+          <h2 id="board-title">الوضع التعليمي</h2>
+          <p id="status" role="status">اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها</p>
+          <p class="scope-note">الأسهم تقارن النقلات القانونية للقطعة المحددة فقط؛ الأخضر يعني «أفضل نقلة لهذه القطعة ضمن التحليل الحالي»، وليس أفضل نقلة للموقف كله. قد يتغير الحكم مع زيادة عمق البحث.</p>
+        </div>
+        <div class="board-actions">
+          <button id="toggle-arrows" class="button secondary" type="button" disabled>إخفاء الأسهم</button>
+          <button id="reset-board" class="button secondary" type="button">إعادة الوضع</button>
+        </div>
+      </div>
+
+      <div class="board-wrap">
+        <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
+        <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
+          <defs>
+            <marker id="head-green" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
+            <marker id="head-blue" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
+            <marker id="head-yellow" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
+            <marker id="head-red" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
+          </defs>
+          <g id="arrows"></g>
+        </svg>
+      </div>
+      <div class="board-footer">
+        <span>الأبيض في الأسفل</span>
+        <span id="position-label">الدور: الأبيض</span>
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="mode-switch" role="group" aria-label="وضع التشغيل">
+        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">تعلم وتحليل</button>
+        <button id="mode-play" class="mode" type="button" aria-pressed="false">لعب عادي</button>
+      </div>
+
+      <div class="settings-row">
+        <label for="depth">عمق التحليل</label>
+        <select id="depth">
+          <option value="2">2 — سريع</option>
+          <option value="3" selected>3 — متوازن</option>
+          <option value="4">4 — أعمق</option>
+          <option value="5">5 — أبطأ</option>
+        </select>
+      </div>
+
+      <section class="panel-block">
+        <div class="panel-title">
+          <h2>دليل الألوان</h2>
+          <span id="analysis-depth" class="depth-pill">لم يبدأ التحليل</span>
+        </div>
+        <div class="legend">
+          <div><i class="swatch green"></i><span>أفضل نقلة لهذه القطعة ضمن التحليل الحالي</span></div>
+          <div><i class="swatch blue"></i><span>قريبة نسبيًا: فرق CP محدود أو مسافة مات مماثلة</span></div>
+          <div><i class="swatch yellow"></i><span>أضعف نسبيًا أو لا يثبت خط المات</span></div>
+          <div><i class="swatch red"></i><span>فرق CP كبير أو خط يسمح بمات ضدك</span></div>
+        </div>
+        <div class="evaluation-note">
+          <p><strong>الأفضلية النسبية:</strong> ترتيب النقلات القانونية لهذه القطعة فقط.</p>
+          <p><strong>التقييم المطلق:</strong> تقييم المحرك للموقف بعد النقلة؛ CP موجب يعني أفضلية لصاحب الدور وسالب يعني أفضلية للخصم، وMate يصف نتيجة المات وعدد النقلات.</p>
+        </div>
+        <p class="hint">ألوان CP تُحسب من فرق التقييم بوحدة CP؛ ونتائج Mate تُقارن بمسافة المات أو فئتها فقط، ولا تُحوّل إلى بيادق. قد يتغير الترتيب عند زيادة عمق البحث.</p>
+      </section>
+
+      <section class="panel-block">
+        <div class="panel-title">
+          <h2>نقلات القطعة</h2>
+          <span id="move-count" class="count-pill">0</span>
+        </div>
+        <div id="move-list" class="move-list empty">اختر قطعة من الرقعة لبدء التحليل</div>
+        <p id="arrow-alternative-hint" class="hint" hidden>بعض مسارات الأسهم متقاربة؛ اختر النقلة المقابلة من القائمة لضمان دقة الاختيار.</p>
+        <p id="analysis-warning" class="warning" hidden></p>
+      </section>
+
+      <section id="move-detail" class="panel-block detail-block">
+        <div class="panel-title"><h2>تفاصيل النقلة</h2></div>
+        <p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>
+      </section>
+
+      <section id="play-help" class="panel-block play-help" hidden>
+        <h2>طريقة اللعب</h2>
+        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. يحتفظ التطبيق بتاريخ النقلات للتحقق من التكرار. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
+        <select id="claim-option" class="claim-option" aria-label="نوع مطالبة التعادل" hidden></select>
+        <button id="claim-draw" class="button secondary claim-button" type="button" hidden>مطالبة بالتعادل</button>
+      </section>
+      <div id="busy" class="busy" hidden><span class="spinner"></span> يجري التحليل...</div>
+      <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>
+    </aside>
+  </main>
+  <dialog id="promotion-picker" class="promotion-picker" aria-labelledby="promotion-title">
+    <h2 id="promotion-title">اختر قطعة الترقية</h2>
+    <div class="promotion-options">
+      <button type="button" data-promotion="q"><span aria-hidden="true">♕</span> وزير</button>
+      <button type="button" data-promotion="r"><span aria-hidden="true">♖</span> قلعة</button>
+      <button type="button" data-promotion="b"><span aria-hidden="true">♗</span> فيل</button>
+      <button type="button" data-promotion="n"><span aria-hidden="true">♘</span> حصان</button>
+    </div>
+  </dialog>
+  <script src="/app.js" defer></script>
+</body>
+</html>

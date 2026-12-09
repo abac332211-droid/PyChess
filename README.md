@@ -50,3 +50,10 @@ See docs/EDUCATIONAL_ARROWS_MVP.md for architecture, checks, and current limitat
 ## Development roadmap
 
 The current engineering priorities, release gates, CI evidence, and staged strength-development plan are documented in [Development Roadmap — December 2026](docs/DEVELOPMENT_ROADMAP_2026-12.md). The roadmap distinguishes completed branch work from changes awaiting review or merge; it does not imply release approval.
+
+## Release acceptance gates
+
+The source-level Android release acceptance review and its known limitations are
+tracked in [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md). An Android
+APK built before that gate is completed is experimental only; CI success does
+not represent human review or stable-release approval.

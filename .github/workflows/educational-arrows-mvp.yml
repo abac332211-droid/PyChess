@@ -6,6 +6,7 @@ on:
       - feature/educational-arrows-mvp
       - fix/engineering-remediation
       - hardening/tt-uci-atomic-2026-12-08
+      - hardening/release-acceptance-gates-2026-12-08
   pull_request:
     branches:
       - main
@@ -13,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   validate:
@@ -25,6 +27,75 @@ jobs:
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
+      - name: Record CI source provenance
+        id: provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+              event = json.load(stream)
+          pull_request = event.get("pull_request") or {}
+          head = (pull_request.get("head") or {}).get("sha", "")
+          merge = pull_request.get("merge_commit_sha") or ""
+          number = pull_request.get("number", "")
+          source = "pull_request_event" if pull_request else "not_available"
+          if not pull_request and os.environ.get("GH_TOKEN"):
+              repository = os.environ["GITHUB_REPOSITORY"]
+              owner = repository.split("/", 1)[0]
+              branch = os.environ.get("GITHUB_REF_NAME", "")
+              query = urlencode({"state": "open", "head": f"{owner}:{branch}", "per_page": "100"})
+              url = f"https://api.github.com/repos/{repository}/pulls?{query}"
+              request = Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              try:
+                  with urlopen(request, timeout=10) as response:
+                      candidates = json.load(response)
+                  candidates = [item for item in candidates if item.get("head", {}).get("ref") == branch]
+                  if candidates:
+                      current_pr = max(candidates, key=lambda item: item.get("updated_at", ""))
+                      head = current_pr.get("head", {}).get("sha", "")
+                      merge = current_pr.get("merge_commit_sha") or ""
+                      number = current_pr.get("number", "")
+                      source = "github_api_current_open_pr"
+              except Exception as exc:
+                  source = f"github_api_lookup_failed_{type(exc).__name__}"
+          checked_out = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          print(f"pr_head_sha={head}")
+          print(f"pr_merge_sha={merge}")
+          print(f"pr_number={number}")
+          print(f"pr_metadata_source={source}")
+          print(f"checked_out_sha={checked_out}")
+          PY
+      - name: Android release gate (fail closed)
+        if: matrix.python-version == '3.12'
+        shell: bash
+        run: |
+          wrapper=$(find . -maxdepth 6 -type f -name gradlew -print -quit)
+          manifest=$(find . -maxdepth 7 -type f -name AndroidManifest.xml -print -quit)
+          if [ -z "$wrapper" ] && [ -z "$manifest" ]; then
+            {
+              echo "## Android gate: NOT RUN BY THIS WORKFLOW"
+              echo "No Android Gradle wrapper or AndroidManifest.xml is present."
+              echo "This Python workflow is not Android build or instrumentation evidence."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::No Android project is present in this checkout."
+          else
+            {
+              echo "## Android gate: DELEGATED TO DEDICATED WORKFLOW"
+              echo "Android project files are present. This Python workflow does not build or instrument an APK/AAB."
+              echo "See the separate Android APK and emulator validation workflow for build, install, and instrumentation evidence."
+              echo "Android release acceptance remains pending until that workflow and physical-device/release checks pass."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Android release acceptance is evaluated separately from Python CI."
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -34,8 +105,22 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Compile all Python sources
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests
+      - name: TT history benchmark (baseline or post-fix)
+        env:
+          PYCHESS_EVENT_SHA: ${{ github.sha }}
+          PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
+          PYCHESS_PR_MERGE_SHA: ${{ steps.provenance.outputs.pr_merge_sha }}
+          PYCHESS_CHECKED_OUT_SHA: ${{ steps.provenance.outputs.checked_out_sha }}
+          PYCHESS_PR_NUMBER: ${{ steps.provenance.outputs.pr_number }}
+          PYCHESS_PR_METADATA_SOURCE: ${{ steps.provenance.outputs.pr_metadata_source }}
+        run: python tools/benchmark_tt_history.py
       - name: Run unittest suite
         run: python -m unittest discover -v
+      - name: SEE capture-ordering benchmark (Python 3.12 only)
+        if: matrix.python-version == '3.12'
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: python tools/benchmark_see_ordering.py
       - name: Run engine selftest
         run: python engine.py selftest
       - name: Run full evaluation and Zobrist verification
@@ -50,6 +135,53 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Record CI source provenance
+        id: provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+              event = json.load(stream)
+          pull_request = event.get("pull_request") or {}
+          head = (pull_request.get("head") or {}).get("sha", "")
+          merge = pull_request.get("merge_commit_sha") or ""
+          number = pull_request.get("number", "")
+          source = "pull_request_event" if pull_request else "not_available"
+          if not pull_request and os.environ.get("GH_TOKEN"):
+              repository = os.environ["GITHUB_REPOSITORY"]
+              owner = repository.split("/", 1)[0]
+              branch = os.environ.get("GITHUB_REF_NAME", "")
+              query = urlencode({"state": "open", "head": f"{owner}:{branch}", "per_page": "100"})
+              url = f"https://api.github.com/repos/{repository}/pulls?{query}"
+              request = Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              try:
+                  with urlopen(request, timeout=10) as response:
+                      candidates = json.load(response)
+                  candidates = [item for item in candidates if item.get("head", {}).get("ref") == branch]
+                  if candidates:
+                      current_pr = max(candidates, key=lambda item: item.get("updated_at", ""))
+                      head = current_pr.get("head", {}).get("sha", "")
+                      merge = current_pr.get("merge_commit_sha") or ""
+                      number = current_pr.get("number", "")
+                      source = "github_api_current_open_pr"
+              except Exception as exc:
+                  source = f"github_api_lookup_failed_{type(exc).__name__}"
+          checked_out = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          print(f"pr_head_sha={head}")
+          print(f"pr_merge_sha={merge}")
+          print(f"pr_number={number}")
+          print(f"pr_metadata_source={source}")
+          print(f"checked_out_sha={checked_out}")
+          PY
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -67,7 +199,12 @@ jobs:
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
       - name: Run real UCI, HTTP and Playwright browser integration
         env:
-          GITHUB_SHA: ${{ github.sha }}
+          PYCHESS_EVENT_SHA: ${{ github.sha }}
+          PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
+          PYCHESS_PR_MERGE_SHA: ${{ steps.provenance.outputs.pr_merge_sha }}
+          PYCHESS_CHECKED_OUT_SHA: ${{ steps.provenance.outputs.checked_out_sha }}
+          PYCHESS_PR_NUMBER: ${{ steps.provenance.outputs.pr_number }}
+          PYCHESS_PR_METADATA_SOURCE: ${{ steps.provenance.outputs.pr_metadata_source }}
         run: python tools/capture_mvp.py
       - name: Create evidence SHA-256 manifest
         if: success()

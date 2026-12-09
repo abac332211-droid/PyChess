@@ -172,3 +172,17 @@ button, select { font: inherit; }
   .arrow-label { font-size: 13px; }
   .move-list { max-height: 320px; }
 }
+
+.claim-option {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+.claim-button { width: 100%; margin-top: 8px; min-height: 44px; }
