@@ -12,6 +12,7 @@ on:
   pull_request:
     branches:
       - main
+      - feat/opponent-difficulty-2026-12-09
   workflow_dispatch:
 
 permissions:
