@@ -3,6 +3,7 @@ package org.pychess.educational;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.test.core.app.ActivityScenario;
@@ -24,6 +25,23 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class MainActivitySmokeTest {
     private static final long WEB_STARTUP_TIMEOUT_SECONDS = 180;
     private static final long ENGINE_API_TIMEOUT_SECONDS = 120;
+    private static final String JS_BRIDGE_NAME = "PyChessAndroidSmokeTest";
+
+    private static final class JsResultBridge {
+        private final AtomicReference<String> result;
+        private final CountDownLatch completed;
+
+        JsResultBridge(AtomicReference<String> result, CountDownLatch completed) {
+            this.result = result;
+            this.completed = completed;
+        }
+
+        @JavascriptInterface
+        public void onResult(String json) {
+            result.set(json == null ? "" : json);
+            completed.countDown();
+        }
+    }
 
     private static String probeLocalHealthEndpoint() throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(
@@ -58,98 +76,113 @@ public final class MainActivitySmokeTest {
     @Test
     public void launchesArabicBoardAndRunsEmbeddedEngine() throws Exception {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            long deadline = System.nanoTime()
-                + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
-            AtomicReference<Boolean> hostStarted = new AtomicReference<>(false);
-            AtomicReference<String> startupError = new AtomicReference<>(null);
-            AtomicReference<Boolean> loaded = new AtomicReference<>(false);
-            AtomicReference<String> pageLoadError = new AtomicReference<>(null);
-            AtomicReference<String> diagnostics =
-                new AtomicReference<>("Activity has not yet been inspected");
-
             AtomicReference<MainActivity> activityRef = new AtomicReference<>();
             scenario.onActivity(activityRef::set);
             MainActivity activity = activityRef.get();
             assertNotNull("Activity was not created", activity);
 
-            while (System.nanoTime() < deadline && !activity.isHostStarted()) {
-                startupError.set(activity.getStartupError());
-                diagnostics.set(describeActivity(activity));
-                if (startupError.get() != null) {
+            long hostDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            while (System.nanoTime() < hostDeadline && !activity.isHostStarted()) {
+                if (activity.getStartupError() != null) {
                     break;
                 }
                 Thread.sleep(250);
             }
-            hostStarted.set(activity.isHostStarted());
-            diagnostics.set(describeActivity(activity));
+            String hostDiagnostics = describeActivity(activity);
             assertTrue(
                 "Embedded Python HTTP host did not start within "
-                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",
-                hostStarted.get()
+                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + hostDiagnostics + ")",
+                activity.isHostStarted()
             );
 
             String health = probeLocalHealthEndpoint();
             assertTrue("Local HTTP health response was empty", !health.isEmpty());
 
-            while (System.nanoTime() < deadline && !activity.isPageLoaded()) {
-                pageLoadError.set(activity.getPageLoadError());
-                diagnostics.set(describeActivity(activity));
-                if (pageLoadError.get() != null) {
+            long pageDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            while (System.nanoTime() < pageDeadline && !activity.isPageLoaded()) {
+                String loadError = activity.getPageLoadError();
+                if (loadError != null && !activity.isRendererRecoveryInProgress()) {
                     break;
                 }
                 Thread.sleep(250);
             }
-            pageLoadError.set(activity.getPageLoadError());
-            loaded.set(activity.isPageLoaded() && pageLoadError.get() == null);
-            diagnostics.set(describeActivity(activity)
-                + ", progress=" + activity.getPageProgress());
+            String pageDiagnostics = describeActivity(activity);
             assertTrue(
                 "PyChess web interface did not finish loading within "
-                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",
-                loaded.get()
+                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + pageDiagnostics + ")",
+                activity.isPageLoaded() && activity.getPageLoadError() == null
+            );
+            assertTrue(
+                "WebView renderer recovery was exhausted (" + pageDiagnostics + ")",
+                !activity.isRendererRecoveryExhausted()
             );
 
             CountDownLatch completed = new CountDownLatch(1);
             AtomicReference<String> result = new AtomicReference<>("");
+            JsResultBridge bridge = new JsResultBridge(result, completed);
             activity.runOnUiThread(() -> {
-                WebView webView = activity.getGameWebView();
-                if (webView == null) {
-                    result.set("webView=null");
+                WebView currentWebView = activity.getGameWebView();
+                if (currentWebView == null || activity.isRendererRecoveryExhausted()) {
+                    result.set("{\"error\":\"WebView unavailable after renderer exit\"}");
                     completed.countDown();
                     return;
                 }
-                webView.evaluateJavascript(
-                    "(async () => {" +
-                    " const health = await fetch('/api/health').then(r => r.json());" +
-                    " const analysis = await fetch('/api/analyze', {" +
+
+                currentWebView.addJavascriptInterface(bridge, JS_BRIDGE_NAME);
+                currentWebView.evaluateJavascript(
+                    "(async function() {" +
+                    " try {" +
+                    "  const health = await fetch('/api/health').then(r => r.json());" +
+                    "  const analysis = await fetch('/api/analyze', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
                     "   body: JSON.stringify({" +
-                    "     fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'," +
-                    "     history: [], from: 'e2', depth: 1," +
-                    "     clientId: 'android-emulator-smoke', requestId: 1" +
+                    "    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'," +
+                    "    history: [], from: 'e2', depth: 1," +
+                    "    clientId: 'android-emulator-smoke', requestId: 1" +
                     "   })" +
-                    " }).then(r => r.json());" +
-                    " return {title: document.title, health: health.ok," +
-                    "         legalMoveCount: analysis.legalMoveCount," +
-                    "         complete: analysis.complete};" +
-                    "})()",
-                    value -> {
-                        result.set(value == null ? "" : value);
-                        completed.countDown();
-                    }
+                    "  }).then(r => r.json());" +
+                    "  window." + JS_BRIDGE_NAME + ".onResult(JSON.stringify({" +
+                    "   title: document.title, health: health.ok," +
+                    "   legalMoveCount: analysis.legalMoveCount," +
+                    "   complete: analysis.complete" +
+                    "  }));" +
+                    " } catch (error) {" +
+                    "  window." + JS_BRIDGE_NAME + ".onResult(JSON.stringify({error: String(error)}));" +
+                    " }" +
+                    "})();",
+                    null
                 );
+            });
+
+            boolean apiCompleted = completed.await(
+                ENGINE_API_TIMEOUT_SECONDS,
+                TimeUnit.SECONDS
+            );
+            activity.runOnUiThread(() -> {
+                WebView currentWebView = activity.getGameWebView();
+                if (currentWebView != null) {
+                    currentWebView.removeJavascriptInterface(JS_BRIDGE_NAME);
+                }
             });
 
             assertTrue(
                 "Embedded engine API did not return within "
-                    + ENGINE_API_TIMEOUT_SECONDS + "s",
-                completed.await(ENGINE_API_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    + ENGINE_API_TIMEOUT_SECONDS + "s (" + describeActivity(activity) + ")",
+                apiCompleted
             );
+
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
             assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
+            assertTrue(
+                "WebView renderer recovery was exhausted during engine API test ("
+                    + describeActivity(activity) + ")",
+                !activity.isRendererRecoveryExhausted()
+            );
         }
     }
 
@@ -159,6 +192,11 @@ public final class MainActivitySmokeTest {
             + ", pageLoaded=" + activity.isPageLoaded()
             + ", pageLoadError=" + activity.getPageLoadError()
             + ", consoleError=" + activity.getPageConsoleError()
-            + ", currentPageUrl=" + activity.getCurrentPageUrl();
+            + ", currentPageUrl=" + activity.getCurrentPageUrl()
+            + ", pageProgress=" + activity.getPageProgress()
+            + ", rendererCrashCount=" + activity.getRendererCrashCount()
+            + ", rendererRecoveryAttempts=" + activity.getRendererRecoveryAttempts()
+            + ", rendererRecoveryInProgress=" + activity.isRendererRecoveryInProgress()
+            + ", rendererCrashError=" + activity.getRendererCrashError();
     }
 }
