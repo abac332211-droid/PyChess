@@ -7,6 +7,7 @@ from . import eval as eval_mod
 from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, Z_RULE50, has_legal_ep_capture
 from .position import move_to_uci, repetition_context_reset
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
+from .see import static_exchange_eval
 
 
 def transposition_key(pos, ply=0):
@@ -119,10 +120,10 @@ class Searcher:
         if promo:
             return 900000 + vals[promo.upper()]
         victim = b[to]
-        if victim != "." and victim.upper() != "K":
-            return 800000 + 100 * vals[victim.upper()] - vals[b[frm].upper()]
-        if b[frm].upper() == "P" and to == self.pos.ep:
-            return 800000 + 100 * vals["P"] - vals["P"]
+        is_en_passant = b[frm].upper() == "P" and to == self.pos.ep and victim == "."
+        if (victim != "." and victim.upper() != "K") or is_en_passant:
+            exchange = static_exchange_eval(self.pos, m, vals)
+            return (800000 + exchange) if exchange >= 0 else (600000 + exchange)
         if self.config.use_killers_history and ply < len(self.killers):
             if m == self.killers[ply][0]:
                 return 700000
