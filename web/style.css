@@ -187,3 +187,6 @@ button, select { font: inherit; }
   font: inherit;
 }
 .claim-button { width: 100%; margin-top: 8px; min-height: 44px; }
+.undo-button { width: 100%; margin-top: 10px; min-height: 44px; }
+.undo-hint { margin-top: 6px; }
+.undo-button:disabled { opacity: .45; cursor: not-allowed; }
