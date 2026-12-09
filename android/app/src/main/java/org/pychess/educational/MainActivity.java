@@ -358,7 +358,9 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (activityDestroyed || isFinishing() || isDestroyed()
                             || rootView == null || webView == null) {
-                        stopEmbeddedHostAsync();
+                        if (!activityChangingConfiguration) {
+                            stopEmbeddedHostAsync();
+                        }
                         return;
                     }
                     progressBar.setVisibility(View.GONE);
