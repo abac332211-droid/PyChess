@@ -167,9 +167,16 @@ def _safe_sequence_repetition(node):
         or not 0 <= count_node.value <= 64
     ):
         raise ValueError("EvalFile repetition count must be an integer in [0, 64]")
-    sequence = _safe_evalfile_value(sequence_node)
+    # Parse the sequence with literal_eval directly: elements cannot contain
+    # comprehensions or nested computations which could expand recursively.
+    sequence = ast.literal_eval(sequence_node)
     if not isinstance(sequence, (list, tuple)) or not sequence:
         raise ValueError("EvalFile repetition source must be a non-empty literal list")
+    if not all(
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        for value in sequence
+    ):
+        raise ValueError("EvalFile PST repetition source must contain numeric literals only")
     if len(sequence) * count_node.value > 64:
         raise ValueError("EvalFile repetition cannot expand beyond 64 table entries")
     return sequence, count_node.value
