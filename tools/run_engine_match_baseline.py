@@ -567,13 +567,19 @@ def main(argv: list[str] | None = None) -> int:
             raise
         manifest["fastchess_warning_summary"] = warning_summary
 
-        summary = validate_match_pgn(
-            pgn_path,
-            baseline_name=baseline_name,
-            candidate_name=candidate_name,
-            expected_fens={fen for fen, _ in validated[:rounds]},
-            expected_games=rounds * 2,
-        )
+        try:
+            summary = validate_match_pgn(
+                pgn_path,
+                baseline_name=baseline_name,
+                candidate_name=candidate_name,
+                expected_fens={fen for fen, _ in validated[:rounds]},
+                expected_games=rounds * 2,
+            )
+        except (OSError, ValueError) as exc:
+            manifest["status"] = "pgn_validation_failed"
+            manifest["pgn_validation_error"] = str(exc)
+            write_json(manifest_path, manifest)
+            raise
         summary["baseline"] = baseline_name
         write_json(output_dir / "summary.json", summary)
         manifest["status"] = "completed"
