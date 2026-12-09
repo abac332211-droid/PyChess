@@ -3,8 +3,11 @@ package org.pychess.educational;
 import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -26,17 +29,23 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
+    private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean hostStopRequested = new AtomicBoolean(false);
 
     private FrameLayout rootView;
     private WebView webView;
     private ProgressBar progressBar;
-    private int rendererRestartCount = 0;
+    private volatile int rendererRestartCount = 0;
     private TextView statusText;
+    private volatile boolean activityDestroyed = false;
+    private Runnable rendererRecoveryTimeout;
     private volatile boolean pageLoaded = false;
     private volatile boolean hostStarted = false;
     private volatile String startupError = null;
@@ -126,6 +135,11 @@ public final class MainActivity extends Activity {
             public void onPageFinished(WebView currentView, String url) {
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
+                if (pageLoaded && currentView == webView) {
+                    cancelRendererRecoveryTimeout();
+                    if (progressBar != null) progressBar.setVisibility(View.GONE);
+                    if (statusText != null) statusText.setVisibility(View.GONE);
+                }
             }
 
             @Override
@@ -138,6 +152,8 @@ public final class MainActivity extends Activity {
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
+                    cancelRendererRecoveryTimeout();
+                    showWebViewFailure(pageLoadError);
                 }
             }
 
@@ -151,6 +167,8 @@ public final class MainActivity extends Activity {
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
+                    cancelRendererRecoveryTimeout();
+                    showWebViewFailure(pageLoadError);
                 }
             }
 
@@ -182,51 +200,124 @@ public final class MainActivity extends Activity {
     ) {
         pageLoaded = false;
         String failure = "WebView renderer exited (didCrash=" + detail.didCrash() + ")";
+
+        // A stale renderer callback must never destroy the currently active WebView.
         if (failedView != webView) {
-            failedView.destroy();
+            detachAndDestroyWebView(failedView);
             return true;
         }
 
-        // Android requires the failed WebView to be removed and destroyed when
-        // onRenderProcessGone returns true. Never let Chromium's renderer crash
-        // cascade into a fatal crash of the host Activity.
-        if (rootView != null) {
-            rootView.removeView(failedView);
-        }
-        failedView.destroy();
+        cancelRendererRecoveryTimeout();
         webView = null;
+        detachAndDestroyWebView(failedView);
 
-        // Retry once after the renderer-gone callback has returned. Creating a
-        // WebView synchronously inside this callback can race Chromium teardown.
-        if (rendererRestartCount == 0 && hostStarted && !isFinishing()
-                && !isDestroyed() && rootView != null) {
+        if (activityDestroyed || isFinishing() || isDestroyed() || rootView == null) {
+            return true;
+        }
+
+        // Retry once only. A timed recovery guard converts a hung replacement
+        // into a visible diagnostic instead of leaving a blank screen forever.
+        if (rendererRestartCount == 0 && hostStarted) {
             rendererRestartCount++;
-            rootView.post(() -> {
-                if (isFinishing() || isDestroyed() || rootView == null) {
+            pageProgress = 0;
+            currentPageUrl = "";
+            pageLoadError = null;
+            showRendererRestarting();
+
+            boolean posted = rootView.post(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed() || rootView == null) {
                     return;
                 }
-                WebView replacement = createConfiguredWebView();
-                webView = replacement;
-                rootView.addView(replacement, new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                ));
-                replacement.setVisibility(View.VISIBLE);
-                replacement.loadUrl(APP_URL);
+                try {
+                    WebView replacement = createConfiguredWebView();
+                    webView = replacement;
+                    rootView.addView(replacement, new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                    ));
+                    replacement.setVisibility(View.VISIBLE);
+
+                    Runnable timeout = () -> {
+                        if (!activityDestroyed && webView == replacement && !pageLoaded) {
+                            pageLoadError = "WebView renderer recovery timed out after "
+                                    + (RENDERER_RECOVERY_TIMEOUT_MS / 1000) + "s";
+                            showWebViewFailure(pageLoadError);
+                        }
+                    };
+                    rendererRecoveryTimeout = timeout;
+                    mainHandler.postDelayed(timeout, RENDERER_RECOVERY_TIMEOUT_MS);
+
+                    // Navigate only after the replacement is attached and has a live UI queue.
+                    replacement.post(() -> {
+                        if (!activityDestroyed && webView == replacement) {
+                            replacement.loadUrl(APP_URL);
+                        }
+                    });
+                } catch (Throwable error) {
+                    pageLoadError = failure + "; renderer restart failed: "
+                            + error.getClass().getSimpleName() + ": "
+                            + String.valueOf(error.getMessage());
+                    showWebViewFailure(pageLoadError);
+                }
             });
+            if (!posted) {
+                pageLoadError = failure + "; renderer restart could not be scheduled";
+                showWebViewFailure(pageLoadError);
+            }
             return true;
         }
 
         pageLoadError = failure + " after renderer restart";
-        if (progressBar != null) {
-            progressBar.setVisibility(View.GONE);
-        }
-        if (statusText != null) {
-            statusText.setVisibility(View.VISIBLE);
-            statusText.setText("تعطّل عارض واجهة الشطرنج. أعد فتح التطبيق.\n" + pageLoadError);
-            statusText.setTextColor(Color.RED);
-        }
+        showWebViewFailure(pageLoadError);
         return true;
+    }
+
+    private void detachAndDestroyWebView(WebView view) {
+        if (view == null) return;
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
+        view.stopLoading();
+        view.destroy();
+    }
+
+    private void cancelRendererRecoveryTimeout() {
+        if (rendererRecoveryTimeout != null) {
+            mainHandler.removeCallbacks(rendererRecoveryTimeout);
+            rendererRecoveryTimeout = null;
+        }
+    }
+
+    private void showRendererRestarting() {
+        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
+        if (statusText != null) {
+            statusText.setText("تعطّل عارض الواجهة؛ جارٍ إعادة تشغيله...");
+            statusText.setTextColor(Color.DKGRAY);
+            statusText.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void showWebViewFailure(String message) {
+        if (progressBar != null) progressBar.setVisibility(View.GONE);
+        if (statusText != null) {
+            statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد فتح التطبيق.\\n" + message);
+            statusText.setTextColor(Color.RED);
+            statusText.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void stopEmbeddedHostAsync() {
+        if (!hostStarted || !Python.isStarted()
+                || !hostStopRequested.compareAndSet(false, true)) return;
+        Thread shutdownThread = new Thread(() -> {
+            try {
+                Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
+            } catch (Throwable ignored) {
+                // The host may already be stopped while the Activity is shutting down.
+            }
+        }, "pychess-android-shutdown");
+        shutdownThread.setDaemon(true);
+        shutdownThread.start();
     }
 
     private void startEmbeddedApplication() {
@@ -245,8 +336,17 @@ public final class MainActivity extends Activity {
                     throw new IllegalStateException("Unexpected local server address: " + localUrl);
                 }
                 hostStarted = true;
+                if (activityDestroyed) {
+                    stopEmbeddedHostAsync();
+                    return;
+                }
 
                 runOnUiThread(() -> {
+                    if (activityDestroyed || isFinishing() || isDestroyed()
+                            || rootView == null || webView == null) {
+                        stopEmbeddedHostAsync();
+                        return;
+                    }
                     progressBar.setVisibility(View.GONE);
                     statusText.setVisibility(View.GONE);
                     webView.setVisibility(View.VISIBLE);
@@ -256,6 +356,10 @@ public final class MainActivity extends Activity {
                 startupError = error.getClass().getSimpleName() + ": "
                         + String.valueOf(error.getMessage());
                 runOnUiThread(() -> {
+                    if (activityDestroyed || isFinishing() || isDestroyed()
+                            || statusText == null || progressBar == null) {
+                        return;
+                    }
                     progressBar.setVisibility(View.GONE);
                     statusText.setText(getString(R.string.startup_error) + "\n" + startupError);
                     statusText.setTextColor(Color.RED);
@@ -337,19 +441,20 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (isFinishing() && hostStarted && Python.isStarted()) {
-            new Thread(() -> {
-                try {
-                    Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
-                } catch (Throwable ignored) {
-                    // The process is shutting down; there is no user-facing recovery action.
-                }
-            }, "pychess-android-shutdown").start();
-        }
-        if (webView != null) {
-            webView.destroy();
-        }
-        startupExecutor.shutdown();
+        activityDestroyed = true;
+        cancelRendererRecoveryTimeout();
+        startupExecutor.shutdownNow();
+
+        WebView oldWebView = webView;
+        webView = null;
+        detachAndDestroyWebView(oldWebView);
+        if (rootView != null) rootView.removeAllViews();
+        rootView = null;
+        progressBar = null;
+        statusText = null;
+
+        // Keep the embedded server alive only while Android recreates this Activity.
+        if (!isChangingConfigurations()) stopEmbeddedHostAsync();
         super.onDestroy();
     }
 }

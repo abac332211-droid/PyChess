@@ -1,27 +1,29 @@
 # Android release gate
 
-## Current status: APK build/upload verified; renderer recovery and emulator/physical-device acceptance pending
+## Current status: Android emulator instrumentation failed; lifecycle cleanup and bounded renderer recovery are being hardened
 
-The previous API 35 TCG-runner smoke test recorded a WebView renderer
-`SIGTRAP`; Chromium then terminated the host Activity because the app did not
-handle `WebViewClient.onRenderProcessGone`. The Android host now removes and
-destroys a failed WebView, retries once with a fresh renderer, and exposes a
-clear failure state after a second renderer failure. The CI emulator now uses
-a larger Pixel 6 profile with 4 GiB RAM and four virtual CPUs. These changes
-must pass instrumentation on the exact candidate SHA before the emulator gate
-can be considered closed.
+The API 35 TCG-runner report for candidate
+`091754e3a14d044dd0d2b3dbd15b5a52b1494f80` is available. APK and
+Android-test APK assembly, checksum calculation, and artifact upload passed.
+The embedded Python host and loopback health endpoint started, but the
+instrumentation test did not observe a completed WebView page load within its
+300-second deadline. The report records one renderer restart, a renderer
+`SIGTRAP` in the emulator's `libmonochrome_64.so`, and no Activity-process
+fatal exception. A second renderer-crash notification occurred during test
+teardown, alongside a warning that the WebView was destroyed while still
+attached to its parent. The report does not establish successful renderer
+recovery or identify the root cause of the Chromium `SIGTRAP`.
+
+The current remediation detaches every WebView before destruction, guards
+startup callbacks against a destroyed Activity, stops the embedded server once,
+and bounds renderer recovery with a visible timeout. Instrumentation also
+checks WebView detachment during Activity teardown and records the emulator's
+WebView provider version. These changes remain unverified until CI runs on the
+new exact head.
 
 The Android project embeds the existing Python UCI engine through Chaquopy and
-hosts the Arabic WebView interface on loopback. The current APK is an
-experimental debug package, not a release-signed stable build.
-
-The latest APK available for direct installation was built from commit
-`168fb7e072b41d72aa17f37f291c3f8e85cea895` by Android workflow run #39.
-Build, checksum calculation and upload succeeded. The emulator instrumentation
-step was cancelled when a newer pull-request head superseded that run; it did
-not report a passing or failing application assertion. A fresh build on the
-documentation-only successor commit `d1f89da51025caf1e620527e368f0ca9d53f734e`
-is running as workflow #40.
+hosts the Arabic WebView interface on loopback. The APK is an experimental
+debug package, not a release-signed stable build.
 
 ## Latest verified debug artifact
 

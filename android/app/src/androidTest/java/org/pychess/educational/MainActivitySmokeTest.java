@@ -1,6 +1,7 @@
 package org.pychess.educational;
 
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.webkit.WebView;
@@ -151,6 +152,22 @@ public final class MainActivitySmokeTest {
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
             assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
         }
+    }
+
+    @Test
+    public void destroyingActivityDetachesWebViewBeforeDestroy() {
+        ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class);
+        AtomicReference<WebView> webViewRef = new AtomicReference<>();
+        scenario.onActivity(activity -> webViewRef.set(activity.getGameWebView()));
+
+        WebView webView = webViewRef.get();
+        assertNotNull("Activity did not create its initial WebView", webView);
+        scenario.close();
+
+        assertNull(
+            "WebView must be detached from its parent before Activity teardown completes",
+            webView.getParent()
+        );
     }
 
     private static String describeActivity(MainActivity activity) {
