@@ -243,6 +243,39 @@ class Position:
     def is_fivefold_repetition(self):
         return self.repetition_count() >= 5
 
+    def has_draw_claim_option(self, legal_moves=None, assume_nonterminal=False):
+        """Return whether a draw can be claimed now or by announcing a legal move.
+
+        Search nodes pass their already generated legal move list and set
+        assume_nonterminal=True after checking mate/stalemate and automatic
+        draws. The announced move is tested transactionally and never remains
+        applied to the live position.
+        """
+        if not assume_nonterminal and self.automatic_draw_status() is not None:
+            return False
+        if self.is_threefold() or self.halfmove >= 100:
+            return True
+
+        moves = self.legal_moves() if legal_moves is None else legal_moves
+        for move in moves:
+            undo = self.make_move(move)
+            try:
+                # A move that immediately ends the game (mate/stalemate), or
+                # reaches an automatic draw, cannot be used for a claim.
+                if not self.has_legal_move():
+                    continue
+                if (
+                    self.is_insufficient_material()
+                    or self.is_fivefold_repetition()
+                    or self.halfmove >= 150
+                ):
+                    continue
+                if self.is_threefold() or self.halfmove >= 100:
+                    return True
+            finally:
+                self.unmake_move(move, undo)
+        return False
+
     def draw_claim_options(self):
         """List draw claims available now or by announcing a specific legal move."""
         if self.automatic_draw_status() is not None:

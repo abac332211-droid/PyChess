@@ -166,6 +166,117 @@ class TestSearch(unittest.TestCase):
         pos_hm100 = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
         self.assertEqual(Searcher(pos_hm100, TranspositionTable(1)).negamax(2, -10**9, 10**9, 0), 0)
 
+    def test_announced_fifty_move_claim_is_searched_at_root_internal_and_horizon(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 b - - 99 60"
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        pos = Position(fen)
+        moves = pos.legal_moves()
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+
+        before = (
+            tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+            pos.rep_floor, pos.rep_context,
+        )
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves" and option["move"] is not None
+            for option in pos.draw_claim_options()
+        ))
+        self.assertEqual(searcher._draw_claim_state(0, moves), (True, False))
+        self.assertEqual(
+            (
+                tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+                pos.rep_floor, pos.rep_context,
+            ),
+            before,
+            "Scanning an announced claim must restore every position field",
+        )
+
+        self.assertEqual(searcher.negamax(0, -10**9, 10**9, 0), 0)
+        self.assertEqual(searcher.negamax(2, -10**9, 10**9, 1), 0)
+        self.assertEqual(searcher.negamax(2, -10**9, 10**9, 0), 0)
+
+        qsearch = Searcher(
+            Position(fen), TranspositionTable(1),
+            config=SearchConfig(use_tt=False, use_null_move=False),
+        )
+        self.assertEqual(qsearch.quiesce(-10**9, 10**9, 0), 0)
+
+    def test_announced_threefold_claim_is_detected_without_mutating_history(self):
+        pos = Position()
+        sequence = (
+            "g1f3", "g8f6", "f3g1", "f6g8",
+            "g1f3", "g8f6", "f3g1",
+        )
+        for token in sequence:
+            move = uci_to_move(pos, token)
+            self.assertIsNotNone(move, token)
+            pos.make_move(move)
+
+        announced = {"claim": "threefold_repetition", "move": "f6g8"}
+        self.assertIn(announced, pos.draw_claim_options())
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+        before = (
+            tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+            pos.rep_floor, pos.rep_context,
+        )
+        claim_available, search_repetition = searcher._draw_claim_state(
+            1, pos.legal_moves()
+        )
+        self.assertTrue(claim_available)
+        self.assertFalse(search_repetition)
+        self.assertEqual(
+            (
+                tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+                pos.rep_floor, pos.rep_context,
+            ),
+            before,
+        )
+
+        for depth in (1, 2):
+            reference = minimax_reference(pos, depth, ply=1)
+            actual = Searcher(pos, TranspositionTable(1), config=config).negamax(
+                depth, -10**9, 10**9, 1
+            )
+            self.assertEqual(actual, reference)
+
+    def test_root_search_prefers_winning_move_over_announced_fifty_move_claim(self):
+        pos = Position("7k/8/8/8/8/8/p7/1R5K b - - 99 60")
+        self.assertTrue(pos.has_draw_claim_option())
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+        reference = minimax_reference(pos, 2)
+        actual = searcher.negamax(2, -10**9, 10**9, 0)
+        self.assertGreater(actual, 0)
+        self.assertEqual(actual, reference)
+        self.assertEqual(move_to_uci(searcher.best), "a2b1")
+
+    def test_root_search_accepts_announced_fifty_move_draw_when_no_better_result(self):
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 99 60")
+        self.assertTrue(pos.has_draw_claim_option())
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        reference = minimax_reference(pos, 2)
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+        actual = searcher.negamax(2, -10**9, 10**9, 0)
+        self.assertEqual(reference, 0)
+        self.assertEqual(actual, 0)
+        
     def test_null_move_disabled_in_kp_and_single_minor_endgames(self):
         for fen in ("8/8/1p1k4/1P1p4/3P4/3K4/8/8 w - - 0 1", "4k3/8/8/8/8/4P3/4B3/4K3 w - - 0 1"):
             s_on = Searcher(Position(fen), TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True, use_lmr=False, use_pvs=False, use_aspiration=False))

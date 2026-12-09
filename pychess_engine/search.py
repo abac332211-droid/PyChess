@@ -36,38 +36,32 @@ class SearchConfig:
 
 
 def minimax_reference(pos, depth, ply=0):
+    """Unpruned reference search with independent draw-claim rule handling."""
     in_check = pos.in_check()
-    if depth <= 0:
-        if not pos.has_legal_move():
-            return -MATE + ply if in_check else 0
-        if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
-            return 0
-        search_repetition = ply > 0 and pos.is_search_repetition(ply)
-        claim_available = ply > 0 and (
-            pos.halfmove >= 100 or (search_repetition and pos.is_threefold())
-        )
-        if search_repetition and not claim_available:
-            return 0
-        value = pos.evaluate()
-        return max(0, value) if claim_available else value
     moves = pos.legal_moves()
     if not moves:
         return -MATE + ply if in_check else 0
     if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
         return 0
+
     search_repetition = ply > 0 and pos.is_search_repetition(ply)
-    claim_available = ply > 0 and (
-        pos.halfmove >= 100 or (search_repetition and pos.is_threefold())
+    claim_available = pos.has_draw_claim_option(
+        moves, assume_nonterminal=True
     )
     if search_repetition and not claim_available:
         return 0
+
+    if depth <= 0:
+        value = pos.evaluate()
+        return max(0, value) if claim_available else value
+
     best = 0 if claim_available else -INF
-    for m in moves:
-        undo = pos.make_move(m)
-        val = -minimax_reference(pos, depth - 1, ply + 1)
-        pos.unmake_move(m, undo)
-        if val > best:
-            best = val
+    for move in moves:
+        undo = pos.make_move(move)
+        value = -minimax_reference(pos, depth - 1, ply + 1)
+        pos.unmake_move(move, undo)
+        if value > best:
+            best = value
     return best
 
 
@@ -122,19 +116,17 @@ class Searcher:
         if (self.nodes & 1023) == 0 and time.monotonic() - self.start > self.limit:
             self.stop = True
 
-    def _draw_claim_state(self, ply):
-        """Return whether this search node has a claim option and a path repetition.
+    def _draw_claim_state(self, ply, legal_moves=None):
+        """Return claim availability (including an announced move) and path repetition.
 
         A claimable draw is an option, not a forced result. A path-local
         repetition without an official threefold claim remains a cycle-breaking
-        draw heuristic.
+        draw heuristic. Root claims are included in the score even though UCI
+        cannot encode the claim itself as a bestmove.
         """
-        if ply <= 0:
-            return False, False
-        search_repetition = self.pos.is_search_repetition(ply)
-        claim_available = (
-            self.pos.halfmove >= 100
-            or (search_repetition and self.pos.is_threefold())
+        search_repetition = ply > 0 and self.pos.is_search_repetition(ply)
+        claim_available = self.pos.has_draw_claim_option(
+            legal_moves, assume_nonterminal=legal_moves is not None
         )
         return claim_available, search_repetition
 
@@ -168,18 +160,26 @@ class Searcher:
 
     def _eval_best_evasion_leaf(self, evasions, ply, claim_available=False):
         best = -INF
-        for m in evasions:
-            undo = self.pos.make_move(m)
+        for move in evasions:
+            undo = self.pos.make_move(move)
             opp_in_check = self.pos.in_check()
             if not self.pos.has_legal_move():
                 val = -(-MATE + ply + 1) if opp_in_check else 0
-            elif self.pos.is_insufficient_material() or self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply + 1):
+            elif (
+                self.pos.is_insufficient_material()
+                or self.pos.is_fivefold_repetition()
+                or self.pos.halfmove >= 150
+                or self.pos.is_search_repetition(ply + 1)
+            ):
+                val = 0
+            elif self.pos.has_draw_claim_option(assume_nonterminal=True):
+                # The child may claim by announcing its own next legal move.
                 val = 0
             elif opp_in_check:
                 val = 0
             else:
                 val = -self.pos.evaluate()
-            self.pos.unmake_move(m, undo)
+            self.pos.unmake_move(move, undo)
             if val > best:
                 best = val
         return max(0, best) if claim_available else best
@@ -189,19 +189,17 @@ class Searcher:
         if self.stop:
             return 0
         in_check = self.pos.in_check()
-        if in_check:
-            moves = self.pos.legal_moves()
-            if not moves:
-                return -MATE + ply
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
-                return 0
-        else:
-            if not self.pos.has_legal_move():
-                return 0
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
-                return 0
+        all_moves = self.pos.legal_moves()
+        if not all_moves:
+            return -MATE + ply if in_check else 0
+        if (
+            self.pos.is_insufficient_material()
+            or self.pos.halfmove >= 150
+            or self.pos.is_fivefold_repetition()
+        ):
+            return 0
 
-        claim_available, search_repetition = self._draw_claim_state(ply)
+        claim_available, search_repetition = self._draw_claim_state(ply, all_moves)
         if search_repetition and not claim_available:
             return 0
         if claim_available:
@@ -211,7 +209,8 @@ class Searcher:
 
         if in_check:
             if ply >= MAX_PLY - 2:
-                return self._eval_best_evasion_leaf(moves, ply, claim_available)
+                return self._eval_best_evasion_leaf(all_moves, ply, claim_available)
+            moves = all_moves
         else:
             if ply >= MAX_PLY - 2:
                 value = self.pos.evaluate()
@@ -228,16 +227,16 @@ class Searcher:
                 return alpha
 
         moves.sort(key=lambda m: self._score_move(m, ply, None), reverse=True)
-        for m in moves:
-            undo = self.pos.make_move(m)
-            s = -self.quiesce(-beta, -alpha, ply + 1)
-            self.pos.unmake_move(m, undo)
+        for move in moves:
+            undo = self.pos.make_move(move)
+            score = -self.quiesce(-beta, -alpha, ply + 1)
+            self.pos.unmake_move(move, undo)
             if self.stop:
                 return 0
-            if s >= beta:
+            if score >= beta:
                 return beta
-            if s > alpha:
-                alpha = s
+            if score > alpha:
+                alpha = score
         return alpha
 
     def _set_root_fallback_best(self, moves):
@@ -261,11 +260,16 @@ class Searcher:
         if depth <= 0:
             if self.config.use_quiesce:
                 return self.quiesce(alpha, beta, ply)
-            if not self.pos.has_legal_move():
+            moves = self.pos.legal_moves()
+            if not moves:
                 return -MATE + ply if in_check else 0
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
+            if (
+                self.pos.is_insufficient_material()
+                or self.pos.halfmove >= 150
+                or self.pos.is_fivefold_repetition()
+            ):
                 return 0
-            claim_available, search_repetition = self._draw_claim_state(ply)
+            claim_available, search_repetition = self._draw_claim_state(ply, moves)
             if search_repetition and not claim_available:
                 return 0
             value = self.pos.evaluate()
@@ -280,7 +284,7 @@ class Searcher:
             if ply == 0:
                 self._set_root_fallback_best(moves)
             return 0
-        claim_available, search_repetition = self._draw_claim_state(ply)
+        claim_available, search_repetition = self._draw_claim_state(ply, moves)
         if search_repetition and not claim_available:
             return 0
 
