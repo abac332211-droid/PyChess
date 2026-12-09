@@ -5,14 +5,14 @@ import time
 
 from . import eval as eval_mod
 from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, Z_RULE50, has_legal_ep_capture
-from .position import move_to_uci
+from .position import move_to_uci, repetition_context_reset
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 
 
 def transposition_key(pos):
     """Key TT scores by board identity and the halfmove-clock draw horizon."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
-    return pos.hash ^ Z_RULE50[rule50]
+    return pos.hash ^ Z_RULE50[rule50] ^ pos.rep_context
 
 
 @dataclass
@@ -248,6 +248,7 @@ class Searcher:
                 and self.pos.evaluate() >= beta):
             saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
             saved_hm, saved_floor = self.pos.halfmove, self.pos.rep_floor
+            saved_rep_context = self.pos.rep_context
             flipped = saved_h ^ Z_TURN ^ (
                 Z_EP[saved_ep % 8]
                 if saved_ep >= 0 and has_legal_ep_capture(self.pos.board, saved_t, saved_ep)
@@ -257,12 +258,14 @@ class Searcher:
             self.pos.ep = -1
             self.pos.halfmove = saved_hm + 1
             self.pos.hash = flipped
+            self.pos.rep_context = repetition_context_reset(flipped)
             self.pos.history.append(flipped)
             self.pos.rep_floor = len(self.pos.history) - 1
             s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
             self.pos.history.pop()
             self.pos.rep_floor = saved_floor
             self.pos.turn, self.pos.ep, self.pos.halfmove, self.pos.hash = saved_t, saved_ep, saved_hm, saved_h
+            self.pos.rep_context = saved_rep_context
             if self.stop:
                 return 0
             if s >= beta:
