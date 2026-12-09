@@ -131,6 +131,45 @@ class TestUCIConcurrency(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     parse_go(pos, command.split())
 
+    def test_go_parser_enforces_upper_bounds_and_rejects_oversized_decimal_strings(self):
+        from pychess_engine.constants import MAX_PLY
+        from pychess_engine.uci import (
+            MAX_GO_MATE, MAX_GO_MOVESTOGO, MAX_GO_NODES, MAX_GO_TIME_MS,
+        )
+
+        pos = Position()
+        accepted = (
+            f"go depth {MAX_PLY}",
+            f"go mate {MAX_GO_MATE}",
+            f"go nodes {MAX_GO_NODES}",
+            f"go movetime {MAX_GO_TIME_MS}",
+            f"go wtime {MAX_GO_TIME_MS} btime 0",
+            f"go winc {MAX_GO_TIME_MS} binc 0",
+            f"go movestogo {MAX_GO_MOVESTOGO}",
+        )
+        for command in accepted:
+            with self.subTest(command=command):
+                parse_go(pos, command.split())
+
+        rejected = (
+            f"go depth {MAX_PLY + 1}",
+            f"go mate {MAX_GO_MATE + 1}",
+            f"go nodes {MAX_GO_NODES + 1}",
+            f"go movetime {MAX_GO_TIME_MS + 1}",
+            f"go wtime {MAX_GO_TIME_MS + 1}",
+            f"go btime {MAX_GO_TIME_MS + 1}",
+            f"go winc {MAX_GO_TIME_MS + 1}",
+            f"go binc {MAX_GO_TIME_MS + 1}",
+            f"go movestogo {MAX_GO_MOVESTOGO + 1}",
+            "go depth " + "9" * 400,
+            "go movetime " + "9" * 400,
+            "go nodes " + "9" * 4500,
+        )
+        for command in rejected:
+            with self.subTest(command=command[:80]):
+                with self.assertRaises(ValueError):
+                    parse_go(pos, command.split())
+
     def test_searchmoves_are_validated_and_work_with_depth(self):
         parsed = parse_go(Position(), "go depth 3 searchmoves e2e4 d2d4".split())
         self.assertEqual(parsed["depth"], 3)
