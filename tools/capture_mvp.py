@@ -501,6 +501,95 @@ def main():
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
             evidence["stalemate_message"] = page.locator("#status").inner_text()
 
+            # The UI carries the full UCI history. A third occurrence can be
+            # claimed at the root, without asking the engine to make a move.
+            repetition_history = [
+                "g1f3", "g8f6", "f3g1", "f6g8",
+                "g1f3", "g8f6", "f3g1", "f6g8",
+            ]
+            repetition_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5"
+            page.evaluate(
+                "({fen, history}) => window.__PYCHESS_TEST__.setGameHistory(fen, history, 'play')",
+                {"fen": repetition_fen, "history": repetition_history},
+            )
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().claimOptions.some(" +
+                "option => option.claim === 'threefold_repetition' && option.move === null)",
+                timeout=15000,
+            )
+            assert page.locator("#claim-draw").is_visible()
+            page.locator("#claim-option").select_option("threefold_repetition|")
+            page.locator("#claim-draw").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'threefold_repetition'",
+                timeout=15000,
+            )
+            assert "التكرار الثلاثي" in page.locator("#status").inner_text()
+            assert page.locator("#claim-draw").is_hidden()
+            evidence["ui_threefold_draw_claim"] = {
+                "history_plies": len(repetition_history),
+                "claim_accepted": True,
+                "history_was_not_inferred_from_fen": True,
+            }
+
+            # A fifty-move claim can be made by announcing the legal non-zeroing
+            # move which will reach the 100-ply halfmove clock.
+            fifty_fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                {"fen": fifty_fen},
+            )
+            page.wait_for_function(
+                "() => Array.from(document.querySelector('#claim-option').options).some(" +
+                "option => option.value === 'fifty_moves|d2d3')",
+                timeout=15000,
+            )
+            page.locator("#claim-option").select_option("fifty_moves|d2d3")
+            page.locator("#claim-draw").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'fifty_moves'",
+                timeout=15000,
+            )
+            assert "الخمسين نقلة" in page.locator("#status").inner_text()
+            evidence["ui_fifty_move_claim_by_announced_move"] = {
+                "announced_move": "d2d3",
+                "claim_accepted": True,
+            }
+
+            # Fivefold repetition is automatic, not a user claim.
+            fivefold_history = [
+                "g1f3", "g8f6", "f3g1", "f6g8",
+            ] * 4
+            fivefold_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 16 9"
+            page.evaluate(
+                "({fen, history}) => window.__PYCHESS_TEST__.setGameHistory(fen, history, 'play')",
+                {"fen": fivefold_fen, "history": fivefold_history},
+            )
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'fivefold_repetition'",
+                timeout=15000,
+            )
+            assert "التكرار الخماسي" in page.locator("#status").inner_text()
+            assert page.locator("#claim-draw").is_hidden()
+            evidence["ui_automatic_fivefold_draw"] = True
+
+            # The player captures the last pawn and the HTTP game layer declares
+            # a dead position before it asks UCI for a reply.
+            dead_fen = "4k3/8/8/8/8/8/4p3/4K3 w - - 0 1"
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                {"fen": dead_fen},
+            )
+            page.locator("#sq-e1").click()
+            page.locator("#sq-e2 .legal-dot").wait_for(timeout=15000)
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'dead_position'",
+                timeout=15000,
+            )
+            assert "وضعية ميتة" in page.locator("#status").inner_text()
+            evidence["ui_dead_position_no_engine_reply"] = True
+
             # Return to the ordinary start position and verify an actual engine reply.
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",

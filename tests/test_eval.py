@@ -1,6 +1,9 @@
 import os
 import tempfile
 import unittest
+from pychess_engine import eval as eval_mod
+from pychess_engine.constants import PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, PST_EG
+from pychess_engine.uci import EngineState, handle_setoption
 from pychess_engine.eval import VERIFY_FENS, load_eval_file, reset_eval_defaults, verify_tapered_eval
 from pychess_engine.position import Position
 
@@ -48,3 +51,67 @@ class TestEval(unittest.TestCase):
             self.assertFalse(load_eval_file(bad_path))
         finally:
             os.remove(bad_path)
+
+    def test_eval_file_rejects_extreme_piece_values_and_pst_entries(self):
+        valid = (
+            "PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n"
+            "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n"
+            "PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\n"
+            "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n"
+        )
+        invalid_sources = [
+            valid.replace("'P':100", "'P':10**100"),
+            valid.replace("[0]*64", "[1000000000000000000000000]*64", 1),
+            valid.replace("[0]*64", "[float('inf')]*64", 1),
+            valid.replace("[0]*64", "[float('nan')]*64", 1),
+        ]
+        snapshot = (
+            eval_mod.CURRENT_VALUES_MG.copy(),
+            eval_mod.CURRENT_VALUES_EG.copy(),
+            {k: v[:] for k, v in eval_mod.CURRENT_PST_MG.items()},
+            {k: v[:] for k, v in eval_mod.CURRENT_PST_EG.items()},
+        )
+        for source in invalid_sources:
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
+                handle.write(source)
+                path = handle.name
+            try:
+                self.assertFalse(load_eval_file(path))
+                self.assertEqual(eval_mod.CURRENT_VALUES_MG, snapshot[0])
+                self.assertEqual(eval_mod.CURRENT_VALUES_EG, snapshot[1])
+                self.assertEqual(eval_mod.CURRENT_PST_MG, snapshot[2])
+                self.assertEqual(eval_mod.CURRENT_PST_EG, snapshot[3])
+            finally:
+                os.remove(path)
+
+    def test_evaluation_rejects_non_finite_live_table_values(self):
+        original = eval_mod.CURRENT_PST_MG["P"][48]
+        try:
+            eval_mod.CURRENT_PST_MG["P"][48] = float("inf")
+            with self.assertRaises(ValueError):
+                Position().evaluate()
+        finally:
+            eval_mod.CURRENT_PST_MG["P"][48] = original
+
+    def test_uci_empty_evalfile_restores_every_default_table(self):
+        custom = (
+            "PIECE_VALUES_MG = {'P':777,'N':777,'B':777,'R':777,'Q':777,'K':777}\\n"
+            "PIECE_VALUES_EG = {'P':888,'N':888,'B':888,'R':888,'Q':888,'K':888}\\n"
+            "PST_MG = {p: [123]*64 for p in 'PNBRQK'}\\n"
+            "PST_EG = {p: [-321]*64 for p in 'PNBRQK'}\\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
+            handle.write(custom)
+            path = handle.name
+        try:
+            engine = EngineState()
+            handle_setoption(engine, ["setoption", "name", "EvalFile", "value", path])
+            self.assertEqual(eval_mod.CURRENT_VALUES_MG["P"], 777)
+            self.assertEqual(eval_mod.CURRENT_PST_MG["N"][10], 123)
+            handle_setoption(engine, ["setoption", "name", "EvalFile", "value", "<empty>"])
+            self.assertEqual(eval_mod.CURRENT_VALUES_MG, PIECE_VALUES_MG)
+            self.assertEqual(eval_mod.CURRENT_VALUES_EG, PIECE_VALUES_EG)
+            self.assertEqual(eval_mod.CURRENT_PST_MG, PST_MG)
+            self.assertEqual(eval_mod.CURRENT_PST_EG, PST_EG)
+        finally:
+            os.remove(path)

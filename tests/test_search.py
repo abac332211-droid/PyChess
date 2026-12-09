@@ -350,3 +350,35 @@ class TestSearch(unittest.TestCase):
         expected = compute_zobrist(pos.board, "w", pos.castling, -1)
         self.assertEqual(searcher.null_hash, expected)
 
+
+    def test_tt_key_separates_graph_history_with_identical_board_and_rule50_clock(self):
+        repeated = Position()
+        simple_cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in simple_cycle * 2:
+            repeated.make_move(uci_to_move(repeated, token))
+
+        interleaved = Position()
+        different_history = (
+            "g1f3", "g8f6", "b1c3", "b8c6",
+            "f3g1", "f6g8", "c3b1", "c6b8",
+        )
+        for token in different_history:
+            interleaved.make_move(uci_to_move(interleaved, token))
+
+        self.assertEqual(repeated.to_fen(), interleaved.to_fen())
+        self.assertEqual(repeated.hash, interleaved.hash)
+        self.assertEqual(repeated.halfmove, interleaved.halfmove)
+        self.assertEqual(repeated.repetition_count(), 3)
+        self.assertEqual(interleaved.repetition_count(), 2)
+        self.assertNotEqual(transposition_key(repeated), transposition_key(interleaved))
+
+        table = TranspositionTable(1)
+        table.store(transposition_key(repeated), 6, 4321, TT_EXACT, None, 1)
+        self.assertEqual(
+            table.probe(transposition_key(repeated), 6, -5000, 5000, 1)[0],
+            4321,
+        )
+        self.assertEqual(
+            table.probe(transposition_key(interleaved), 6, -5000, 5000, 1),
+            (None, None),
+        )

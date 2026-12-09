@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import dataclass
 import sys
 import threading
@@ -9,10 +10,33 @@ from .position import move_to_uci
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 
 
+def _mix_history_word(value):
+    mask = (1 << 64) - 1
+    value = (value + 0x9E3779B97F4A7C15) & mask
+    value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & mask
+    value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & mask
+    return (value ^ (value >> 31)) & mask
+
+
 def transposition_key(pos):
-    """Key TT scores by board identity and the halfmove-clock draw horizon."""
+    """Include reversible repetition context to avoid Graph History Interaction.
+
+    The TT score may depend on whether a reversible position occurred before.
+    The context multiset includes the reversible segment only (bounded by the
+    halfmove clock and repetition floor), and preserves occurrence counts.
+    """
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
-    return pos.hash ^ Z_RULE50[rule50]
+    max_back = min(max(0, len(pos.history) - 1 - pos.rep_floor), max(0, pos.halfmove))
+    start = max(0, len(pos.history) - 1 - max_back)
+    prior = pos.history[start:-1]
+    context = 0
+    if prior:
+        for board_hash, count in sorted(Counter(prior).items()):
+            context ^= _mix_history_word(
+                (int(board_hash) ^ ((int(count) & 0xFFFF) << 48)) & ((1 << 64) - 1)
+            )
+        context = _mix_history_word(context)
+    return pos.hash ^ Z_RULE50[rule50] ^ context
 
 
 @dataclass
@@ -31,7 +55,7 @@ def minimax_reference(pos, depth, ply=0):
     if depth <= 0:
         if not pos.has_legal_move():
             return -MATE + ply if in_check else 0
-        if pos.is_insufficient_material() or pos.halfmove >= 150:
+        if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
             return 0
         if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
             return 0
@@ -39,7 +63,7 @@ def minimax_reference(pos, depth, ply=0):
     moves = pos.legal_moves()
     if not moves:
         return -MATE + ply if in_check else 0
-    if pos.is_insufficient_material() or pos.halfmove >= 150:
+    if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
         return 0
     if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
         return 0
@@ -56,7 +80,7 @@ def minimax_reference(pos, depth, ply=0):
 class Searcher:
     def __init__(self, pos, tt, movetime=2.0, node_limit=None, multipv=1, syzygy=None,
                  config=None, searchmoves=None, mate_limit=None, is_ponder=False,
-                 is_infinite=False, real_budget=None):
+                 is_infinite=False, real_budget=None, output_stream=None):
         self.pos = pos
         self.tt = tt
         self.syzygy = syzygy
@@ -70,6 +94,7 @@ class Searcher:
         self.mate_limit = mate_limit if (mate_limit is not None and mate_limit > 0) else None
         self.is_ponder = is_ponder
         self.is_infinite = is_infinite
+        self.output_stream = output_stream if output_stream is not None else sys.stdout
 
         self.stop = False
         self._abort = False
@@ -150,7 +175,7 @@ class Searcher:
             moves = self.pos.legal_moves()
             if not moves:
                 return -MATE + ply
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
             if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
                 return 0
@@ -159,7 +184,7 @@ class Searcher:
         else:
             if not self.pos.has_legal_move():
                 return 0
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
             if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
                 return 0
@@ -210,7 +235,7 @@ class Searcher:
                 return self.quiesce(alpha, beta, ply)
             if not self.pos.has_legal_move():
                 return -MATE + ply if in_check else 0
-            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+            if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
             if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
                 return 0
@@ -221,7 +246,7 @@ class Searcher:
         moves = self.pos.legal_moves()
         if not moves:
             return -MATE + ply if in_check else 0
-        if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+        if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
             if ply == 0:
                 self._set_root_fallback_best(moves)
             return 0
@@ -367,10 +392,10 @@ class Searcher:
             mpv = f" multipv {i + 1}" if self.multipv > 1 else ""
             if abs(score) > MATE_THRESHOLD:
                 n = (MATE - abs(score) + 1) // 2
-                print(f"info depth {d}{mpv} score mate {n if score > 0 else -n} nodes {self.nodes} nps {nps} time {el} pv {pv_str}")
+                print(f"info depth {d}{mpv} score mate {n if score > 0 else -n} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=self.output_stream)
             else:
-                print(f"info depth {d}{mpv} score cp {score} nodes {self.nodes} nps {nps} time {el} pv {pv_str}")
-        sys.stdout.flush()
+                print(f"info depth {d}{mpv} score cp {score} nodes {self.nodes} nps {nps} time {el} pv {pv_str}", file=self.output_stream)
+        self.output_stream.flush()
 
     def search_with_pv(self, max_depth=MAX_PLY, silent=False):
         max_depth = max(1, max_depth)
@@ -390,12 +415,12 @@ class Searcher:
             if tb_move is not None:
                 if not silent:
                     if tb_score > MATE_THRESHOLD:
-                        print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}")
+                        print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=self.output_stream)
                     elif tb_score < -MATE_THRESHOLD:
-                        print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}")
+                        print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=self.output_stream)
                     else:
-                        print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}")
-                    sys.stdout.flush()
+                        print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}", file=self.output_stream)
+                    self.output_stream.flush()
                 return tb_move, [tb_move]
 
         if self.mate_limit is not None:

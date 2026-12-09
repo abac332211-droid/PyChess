@@ -23,6 +23,7 @@ from pychess_engine.position import Position, move_to_uci, uci_to_move
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 SQUARE_RE = re.compile(r"^[a-h][1-8]$")
 MAX_REQUEST_BYTES = 32768
+MAX_GAME_HISTORY_PLY = 512
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
 
@@ -740,6 +741,88 @@ def analyze_payload(payload: dict) -> dict:
     return result
 
 
+class GameFinishedError(Exception):
+    def __init__(self, status):
+        super().__init__(f"Game is already finished: {status}")
+        self.status = status
+
+
+class DrawClaimError(Exception):
+    pass
+
+
+def _game_position(fen: str, history):
+    """Rebuild a game from startpos plus its UCI move list, not from FEN alone."""
+    if history is None:
+        return Position(fen, strict_fen=True), None
+    if not isinstance(history, list) or len(history) > MAX_GAME_HISTORY_PLY:
+        raise ValueError("history must be a UCI move list of at most 512 plies")
+    pos = Position(START_FEN, strict_fen=True)
+    copied = []
+    for index, token in enumerate(history):
+        if not isinstance(token, str):
+            raise ValueError(f"history[{index}] must be a UCI move string")
+        move = uci_to_move(pos, token)
+        if move is None:
+            raise ValueError(f"Illegal move in history[{index}]: {token}")
+        pos.make_move(move)
+        copied.append(token)
+    if pos.to_fen() != fen:
+        raise ValueError("FEN does not match the supplied game move history")
+    return pos, copied
+
+
+def _game_status(pos):
+    automatic = pos.automatic_draw_status()
+    return {
+        "status": automatic,
+        "claimOptions": pos.draw_claim_options() if automatic is None else [],
+    }
+
+
+def game_status_payload(payload: dict) -> dict:
+    fen = payload.get("fen", START_FEN)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    pos, history = _game_position(fen, payload.get("history"))
+    return {
+        "fen": pos.to_fen(),
+        "history": history,
+        **_game_status(pos),
+    }
+
+
+def claim_draw_payload(payload: dict) -> dict:
+    fen = payload.get("fen", START_FEN)
+    claim = payload.get("claim", "")
+    move = payload.get("move")
+    if not isinstance(fen, str) or not isinstance(claim, str):
+        raise ValueError("fen and claim must be strings")
+    if claim not in ("threefold_repetition", "fifty_moves"):
+        raise ValueError("Unsupported draw claim")
+    if move is not None and not isinstance(move, str):
+        raise ValueError("move must be a UCI string")
+    pos, history = _game_position(fen, payload.get("history"))
+    if pos.turn != "w":
+        raise DrawClaimError("Only the human player's turn can claim a draw")
+    options = pos.draw_claim_options()
+    if not any(option["claim"] == claim and option["move"] == move for option in options):
+        raise DrawClaimError("The requested draw claim is not available in this position")
+    return {
+        "fen": pos.to_fen(),
+        "history": history,
+        "status": claim,
+        "claim": claim,
+        "announcedMove": move,
+        "message": (
+            "تم قبول مطالبة التعادل بالتكرار الثلاثي"
+            if claim == "threefold_repetition"
+            else "تم قبول مطالبة التعادل بقاعدة الخمسين نقلة"
+        ),
+        "claimOptions": [],
+    }
+
+
 def play_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
     uci = payload.get("move", "")
@@ -747,37 +830,60 @@ def play_payload(payload: dict) -> dict:
         raise ValueError("fen and move must be strings")
     depth = parse_request_depth(payload, 4)
     client_id, request_id = request_identity(payload)
-    pos = Position(fen, strict_fen=True)
+    pos, history = _game_position(fen, payload.get("history"))
+    terminal = pos.automatic_draw_status()
+    if terminal is not None:
+        raise GameFinishedError(terminal)
     if pos.turn != "w":
         raise ValueError("وضع اللعب الحالي مخصص للاعب الأبيض ضد المحرك الأسود")
     move = uci_to_move(pos, uci)
     if move is None:
         raise ValueError("Illegal move")
+
     pos.make_move(move)
-    human_fen = pos.to_fen()
+    next_history = None if history is None else history + [uci]
+    status = pos.automatic_draw_status()
     engine_move = None
-    status = None
-    legal = pos.legal_moves()
-    if not legal:
-        status = "checkmate" if pos.in_check() else "stalemate"
-    else:
-        engine_move = ENGINE.best_move(human_fen, depth=depth, client_id=client_id, request_id=request_id)
-        if not engine_move:
-            raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
-        if engine_move:
+    draw_claimed_by_engine = None
+
+    if status is None:
+        black_claims = pos.draw_claim_options()
+        if black_claims:
+            draw_claimed_by_engine = black_claims[0]
+            status = "draw_claimed_by_engine"
+        else:
+            engine_move = ENGINE.best_move(
+                pos.to_fen(), depth=depth,
+                client_id=client_id, request_id=request_id,
+            )
+            if not engine_move:
+                raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
             reply = uci_to_move(pos, engine_move)
             if reply is None:
                 raise RuntimeError("Engine returned a move that is not legal in the current position")
             pos.make_move(reply)
-            after = pos.legal_moves()
-            if not after:
-                status = "checkmate" if pos.in_check() else "stalemate"
+            if next_history is not None:
+                next_history.append(engine_move)
+            status = pos.automatic_draw_status()
+
+    game = _game_status(pos) if status is None else {"status": status, "claimOptions": []}
+    messages = {
+        "checkmate": "انتهت المباراة بكش مات",
+        "stalemate": "وصلت المباراة إلى جمود",
+        "dead_position": "تعادل تلقائي: وضعية ميتة لا يمكن فيها فرض كش مات",
+        "fivefold_repetition": "تعادل تلقائي: تكررت الوضعية خمس مرات",
+        "seventyfive_moves": "تعادل تلقائي: اكتملت خمس وسبعون نقلة لكل لاعب دون أخذ أو تحريك بيدق",
+        "draw_claimed_by_engine": "طالب المحرك بالتعادل وفق قواعد المباراة",
+    }
     return {
         "fen": pos.to_fen(),
+        "history": next_history,
         "humanMove": uci,
         "engineMove": engine_move,
         "status": status,
-        "message": "انتهت المباراة بكش مات" if status == "checkmate" else "وصلت المباراة إلى جمود" if status == "stalemate" else None,
+        "message": messages.get(status),
+        "drawClaimedByEngine": draw_claimed_by_engine,
+        "claimOptions": game.get("claimOptions", []),
     }
 
 
@@ -863,7 +969,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/cancel"):
+        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/cancel", "/api/status", "/api/claim"):
             self._json(404, {"error": "Not found"})
             return
         if not self._local_headers_allowed():
@@ -900,8 +1006,18 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/analyze":
                 result = analyze_payload(payload)
                 self._json(409 if result.get("stale") else 200, result)
+            elif path == "/api/status":
+                self._json(200, game_status_payload(payload))
+            elif path == "/api/claim":
+                try:
+                    self._json(200, claim_draw_payload(payload))
+                except DrawClaimError as exc:
+                    self._json(409, {"error": str(exc)})
             else:
-                self._json(200, play_payload(payload))
+                try:
+                    self._json(200, play_payload(payload))
+                except GameFinishedError as exc:
+                    self._json(409, {"finished": True, "status": exc.status})
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
         except StaleRequestError as exc:

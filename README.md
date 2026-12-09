@@ -46,3 +46,11 @@ The full engine and test source files were reconstructed from the repository's c
 The browser evidence workflow performs a real UCI analysis and a native pointer click on an SVG hit target without bypassing hit testing. The click is checked against the selected UCI move and its details. Each artifact includes the tested commit SHA in its evidence JSON and a SHA256SUMS manifest. A screenshot is not considered verified until the workflow for that exact commit succeeds.
 
 See docs/EDUCATIONAL_ARROWS_MVP.md for architecture, checks, and current limitations.
+
+
+## Release acceptance gates
+
+The source-level Android release acceptance review and its known limitations are
+tracked in [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md). An Android
+APK built before that gate is completed is experimental only; CI success does
+not represent human review or stable-release approval.

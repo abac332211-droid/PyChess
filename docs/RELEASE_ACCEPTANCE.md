@@ -1,0 +1,165 @@
+# PyChess release acceptance gates
+
+## Scope and status
+
+This change set is a source-level remediation gate for any future stable Android
+release. It does not promote an APK to stable, alter Android signing status, or
+constitute human approval. The human review state remains **blocked / awaiting
+a human reviewer**. CI is technical evidence only.
+
+The validation branch is based on `main` and is intended to be reviewed in a
+separate pull request. It must not be merged until a human reviewer has examined
+the implementation, test results and the remaining limitations below.
+
+## Syzygy contract
+
+The public `python-chess` contract for `Tablebase.probe_wdl(board)` assumes the
+position was reached immediately after a pawn move or capture. The leaf wrapper
+therefore rejects non-zero halfmove clocks before it calls WDL.
+
+Root candidates are not guaranteed to be zeroing moves. `probe_root` now probes
+root children through `probe_dtz(board)`, the public DTZ50'' entry point, rather
+than calling `probe_wdl` on arbitrary child positions. DTZ probing consumes the
+WDL and DTZ tables internally and returns the rule-50-aware DTZ result. The
+wrapper checks mate, stalemate, claimable draws, automatic draws and the
+halfmove-clock horizon before assigning a root score. Probe failures cause the
+root tablebase shortcut to decline the position rather than publish a
+misleading score.
+
+The repository includes small real binary fixtures under
+`tests/data/syzygy/`:
+
+- `KQvK.rtbw` and `KQvK.rtbz`
+- `KPvK.rtbw` and `KPvK.rtbz`
+
+They are copied from the upstream `niklasf/python-chess` test-data directory;
+the fixture README records the upstream blob SHA-1 identifiers. Tests open the
+actual files through `chess.syzygy.open_tablebase` and exercise WDL and DTZ
+reads. FakeReader tests remain useful for cancellation/failure injection, but
+are not counted as evidence that real table files work.
+
+These fixtures are tiny test tables, not a complete six- or seven-piece
+tablebase distribution. Users still need a compatible, complete tablebase
+directory to benefit from full coverage. The Android package does not bundle
+Syzygy tables. The feature must not be described as comprehensive endgame
+coverage on the strength of these fixtures alone.
+
+## Game history and draw rules
+
+The web game persists the UCI move list in addition to the FEN. The server
+reconstructs a game from the standard initial position and the supplied move
+list, validates every move, and checks that the resulting FEN matches. A
+mismatched FEN/history pair is rejected. The API caps the transmitted history
+at 512 plies.
+
+The HTTP API exposes:
+
+- `POST /api/status`: automatic terminal status and available draw claims.
+- `POST /api/claim`: validates and accepts a threefold or fifty-move claim,
+  including a claim made by announcing a legal move.
+- `POST /api/play`: validates the player's move, checks automatic endings
+  before asking the engine, records the move and engine reply, and returns the
+  updated history and claim options.
+
+Automatic statuses include checkmate, stalemate, the engine's insufficient-
+material/dead-position result, fivefold repetition and the 75-move rule.
+Claimable statuses include threefold repetition and the 50-move rule. The
+browser UI displays claim options and blocks further moves once an automatic
+or claimed terminal result has been accepted.
+
+**Draw-claim responsibility:** UCI's `bestmove` response does not encode a
+player's claim action. The game controller / HTTP layer therefore owns
+claimability and accepts a player's claim through `/api/claim`. The engine
+still evaluates positions and carries reversible history for search, but the
+UI/controller decides whether the human player accepts a claim. For the
+engine's side, the current HTTP game controller accepts an available black
+claim rather than asking UCI to express a claim. This is an application policy,
+not a new UCI protocol command.
+
+When an API caller supplies a custom FEN with `history: null`, historical
+repetitions before that FEN cannot be reconstructed. Such a position supports
+the halfmove-clock rules and current-position logic, but **cannot** establish
+a threefold/fivefold claim from earlier moves. A real game should always send
+the complete UCI history from its recorded starting position.
+
+## Position-ending semantics and known dead-position limitation
+
+Checkmate takes precedence over the 75-move automatic draw. Stalemate,
+insufficient material, fivefold repetition and the 75-move rule are returned as
+terminal outcomes. The current material detector covers common cases such as
+bare kings, king plus a single bishop or knight, and bishops confined to one
+square colour.
+
+It is not a formally exhaustive solver for every possible FIDE dead position
+(e.g. all exotic blocked configurations in which no legal sequence can ever
+produce mate). Do not describe that detector as exhaustive dead-position
+proof. A later release gate should either implement a complete recognized
+dead-position test or keep this limitation visible.
+
+## EvalFile and UCI failure behavior
+
+External piece values and piece-square-table entries now have explicit finite
+numeric bounds. The evaluator independently rejects non-finite or out-of-range
+components and static scores, so a mutated runtime table cannot silently
+produce an integer score. EvalFile loading remains staged/atomic. Sending
+`setoption name EvalFile value <empty>` restores all four default tables.
+
+An exception raised inside the asynchronous UCI search worker is caught at the
+worker boundary. The client receives an informational failure line and
+`bestmove 0000`, with no fabricated score or PV. The worker's completion
+events and active-search reference are still finalized. The actual text
+`ponderhit` command is covered by a test running the UCI input loop.
+
+## Graph History Interaction and TT context
+
+The TT key now combines the board hash and rule-50 clock with a deterministic
+fingerprint of the reversible-position multiset, including occurrence counts
+and respecting the repetition floor. This prevents reuse of an exact TT score
+between two positions with identical FEN/board hash/halfmove clock but
+different reversible repetition histories.
+
+This is a conservative history-sensitive key and can reduce TT hit rate.
+It is not a formal proof that every possible graph-history interaction is
+eliminated throughout all search heuristics, extensions, null moves and
+history-dependent pruning. The explicit regression test covers the
+same-position / same-clock / different-repetition-context cache collision
+reported in this gate. Continue treating deeper GHI analysis as a review item.
+
+## Required validation
+
+The CI workflow runs the current and new Python tests on both supported
+interpreter versions:
+
+```bash
+python -m compileall -q engine.py pychess_engine educational_arrows tests tools
+python -m unittest discover -v
+python engine.py selftest
+python engine.py verify
+python engine.py perft
+```
+
+The browser/HTTP integration and evidence capture runs on Python 3.12. It
+exercises the local HTTP server, a real UCI search, the Arabic browser UI, draw
+claims, automatic draws and move-history persistence. This browser job is not
+a second Python 3.11 browser matrix entry.
+
+A successful run demonstrates only the cases exercised by the source tests.
+It does not prove correctness for all chess positions, complete Syzygy
+coverage, or hardware behavior on a physical Android device.
+
+## Android release policy
+
+An APK produced while this gate is under review is experimental. It must not
+be relabelled stable solely because Android Gradle tasks or the Python CI
+workflow succeed. Any stable release remains blocked until:
+
+1. all CI jobs for the reviewed commit pass and their artifacts/hashes are
+   retained;
+2. a human reviewer examines the implementation and the known limitations;
+3. remaining dead-position and GHI limitations are either accepted explicitly
+   or closed with additional proof/tests; and
+4. a separately authorized release process signs and publishes the stable
+   package.
+
+No human review approval is implied by branch creation, PR creation or CI
+success.

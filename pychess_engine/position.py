@@ -211,6 +211,65 @@ class Position:
     def is_threefold(self):
         return self.repetition_count() >= 3
 
+    def is_fivefold_repetition(self):
+        return self.repetition_count() >= 5
+
+    def draw_claim_options(self):
+        """List draw claims available now or by announcing a specific legal move."""
+        if self.automatic_draw_status() is not None:
+            return []
+        options = []
+        if self.is_threefold():
+            options.append({"claim": "threefold_repetition", "move": None})
+        if self.halfmove >= 100:
+            options.append({"claim": "fifty_moves", "move": None})
+        if options:
+            return options
+
+        for move in self.legal_moves():
+            undo = self.make_move(move)
+            try:
+                if self.automatic_draw_status() is None:
+                    if self.is_threefold():
+                        options.append({"claim": "threefold_repetition", "move": move_to_uci(move)})
+                    if self.halfmove >= 100:
+                        options.append({"claim": "fifty_moves", "move": move_to_uci(move)})
+            finally:
+                self.unmake_move(move, undo)
+        return options
+
+    def can_claim_threefold(self):
+        return any(option["claim"] == "threefold_repetition" for option in self.draw_claim_options())
+
+    def can_claim_fifty_moves(self):
+        return any(option["claim"] == "fifty_moves" for option in self.draw_claim_options())
+
+    def is_seventyfive_moves(self):
+        return self.halfmove >= 150
+
+    def is_checkmate(self):
+        return self.in_check() and not self.has_legal_move()
+
+    def is_stalemate(self):
+        return not self.in_check() and not self.has_legal_move()
+
+    def automatic_draw_status(self):
+        """Automatic result; checkmate takes precedence over the 75-move rule."""
+        if self.is_checkmate():
+            return "checkmate"
+        if self.is_stalemate():
+            return "stalemate"
+        if self.is_insufficient_material():
+            return "dead_position"
+        if self.is_fivefold_repetition():
+            return "fivefold_repetition"
+        if self.is_seventyfive_moves():
+            return "seventyfive_moves"
+        return None
+
+    def claimable_draws(self):
+        return sorted({option["claim"] for option in self.draw_claim_options()})
+
     def is_search_repetition(self, ply):
         n = len(self.history)
         max_back = min(n - 1 - self.rep_floor, self.halfmove)

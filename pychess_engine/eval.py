@@ -13,6 +13,11 @@ CURRENT_VALUES_EG = dict(PIECE_VALUES_EG)
 CURRENT_PST_MG = {k: v[:] for k, v in PST_MG.items()}
 CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
 
+# Bound external tuning data to values which remain meaningful in centipawns.
+MAX_PIECE_VALUE_CP = 50000
+MAX_PST_VALUE_CP = 10000
+MAX_STATIC_EVAL_CP = 2000000
+
 VERIFY_FENS = [
     START_FEN,
     "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
@@ -69,13 +74,22 @@ def evaluate_position(pos):
         else:
             vmg = CURRENT_VALUES_MG[u] + CURRENT_PST_MG[u][idx]
             veg = CURRENT_VALUES_EG[u] + CURRENT_PST_EG[u][idx]
+        if (
+            not math.isfinite(vmg) or not math.isfinite(veg)
+            or abs(vmg) > MAX_PIECE_VALUE_CP + MAX_PST_VALUE_CP
+            or abs(veg) > MAX_PIECE_VALUE_CP + MAX_PST_VALUE_CP
+        ):
+            raise ValueError("Evaluation component is non-finite or outside safe bounds")
         if is_w:
             smg += vmg
             seg += veg
         else:
             smg -= vmg
             seg -= veg
-    score = int(mg * smg + eg * seg)
+    raw_score = mg * smg + eg * seg
+    if not math.isfinite(raw_score) or abs(raw_score) > MAX_STATIC_EVAL_CP:
+        raise ValueError("Static evaluation is non-finite or outside safe bounds")
+    score = int(raw_score)
     return score if pos.turn == "w" else -score
 
 
@@ -100,11 +114,12 @@ def load_eval_file(path):
             if not hasattr(mod, name):
                 raise ValueError(f"Missing {name}")
 
-        def valid_number(value):
+        def valid_number(value, minimum, maximum):
             return (
                 isinstance(value, (int, float))
                 and not isinstance(value, bool)
                 and math.isfinite(value)
+                and minimum <= value <= maximum
             )
 
         staged_values = []
@@ -114,8 +129,10 @@ def load_eval_file(path):
                 raise ValueError(f"{name} must be a mapping")
             staged = {}
             for piece in required:
-                if piece not in source or not valid_number(source[piece]):
-                    raise ValueError(f"{name}['{piece}'] invalid")
+                if piece not in source or not valid_number(source[piece], 0, MAX_PIECE_VALUE_CP):
+                    raise ValueError(
+                        f"{name}['{piece}'] must be finite and within [0, {MAX_PIECE_VALUE_CP}] CP"
+                    )
                 staged[piece] = source[piece]
             staged_values.append(staged)
 
@@ -129,8 +146,11 @@ def load_eval_file(path):
                 table = source.get(piece)
                 if not isinstance(table, (list, tuple)) or len(table) != 64:
                     raise ValueError(f"{name}['{piece}'] must contain 64 values")
-                if not all(valid_number(value) for value in table):
-                    raise ValueError(f"{name}['{piece}'] contains a non-numeric value")
+                if not all(valid_number(value, -MAX_PST_VALUE_CP, MAX_PST_VALUE_CP) for value in table):
+                    raise ValueError(
+                        f"{name}['{piece}'] contains a value outside "
+                        f"[-{MAX_PST_VALUE_CP}, {MAX_PST_VALUE_CP}] CP"
+                    )
                 staged[piece] = list(table)
             staged_tables.append(staged)
 

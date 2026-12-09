@@ -72,3 +72,66 @@ class TestRulesAndDraws(unittest.TestCase):
         valid = Position("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
         self.assertEqual(valid.board[0], ".")
 
+
+    def test_threefold_claim_is_exposed_when_current_position_has_occurred_three_times(self):
+        pos = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 2:
+            pos.make_move(uci_to_move(pos, token))
+        self.assertEqual(pos.repetition_count(), 3)
+        self.assertIn("threefold_repetition", pos.claimable_draws())
+        self.assertIn(
+            {"claim": "threefold_repetition", "move": None},
+            pos.draw_claim_options(),
+        )
+
+    def test_twofold_position_does_not_offer_a_false_threefold_claim(self):
+        pos = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle:
+            pos.make_move(uci_to_move(pos, token))
+        self.assertEqual(pos.repetition_count(), 2)
+        self.assertNotIn("threefold_repetition", pos.claimable_draws())
+
+    def test_claimable_fifty_moves_now_and_by_announced_non_zeroing_move(self):
+        at_99 = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
+        self.assertTrue(at_99.can_claim_fifty_moves())
+        options = at_99.draw_claim_options()
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves" and option["move"] is not None
+            for option in options
+        ))
+
+        at_100 = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 100 50")
+        self.assertIn("fifty_moves", at_100.claimable_draws())
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves" and option["move"] is None
+            for option in at_100.draw_claim_options()
+        ))
+
+    def test_automatic_fivefold_and_seventyfive_move_draws(self):
+        pos = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 4:
+            pos.make_move(uci_to_move(pos, token))
+        self.assertEqual(pos.repetition_count(), 5)
+        self.assertEqual(pos.automatic_draw_status(), "fivefold_repetition")
+
+        seventyfive = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        self.assertEqual(seventyfive.automatic_draw_status(), "seventyfive_moves")
+
+    def test_mate_precedes_seventyfive_move_draw_and_dead_positions_are_terminal(self):
+        mate = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 150 60")
+        self.assertEqual(mate.automatic_draw_status(), "checkmate")
+        dead = Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1")
+        self.assertEqual(dead.automatic_draw_status(), "dead_position")
+
+    def test_make_unmake_preserves_repetition_context_after_claim_scan(self):
+        pos = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle:
+            pos.make_move(uci_to_move(pos, token))
+        before = (pos.to_fen(), pos.hash, list(pos.history), pos.rep_floor)
+        pos.draw_claim_options()
+        after = (pos.to_fen(), pos.hash, list(pos.history), pos.rep_floor)
+        self.assertEqual(after, before)

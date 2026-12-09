@@ -6,6 +6,7 @@ on:
       - feature/educational-arrows-mvp
       - fix/engineering-remediation
       - hardening/tt-uci-atomic-2026-12-08
+      - hardening/release-acceptance-gates-2026-12-08
   pull_request:
     branches:
       - main

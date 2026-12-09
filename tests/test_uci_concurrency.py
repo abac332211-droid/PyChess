@@ -1,9 +1,11 @@
 import io
+import queue
 import os
 import tempfile
 import threading
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
@@ -194,3 +196,67 @@ class TestUCIConcurrency(unittest.TestCase):
                 self.assertFalse(s_syz.thread.is_alive())
         finally:
             os.remove(eval_path)
+
+    def test_failed_search_worker_returns_safe_bestmove_and_no_fake_score(self):
+        engine = EngineState()
+        engine.own_book = False
+        output, errors = io.StringIO(), io.StringIO()
+        with patch("pychess_engine.uci.Searcher.search_with_pv", side_effect=RuntimeError("eval exploded")):
+            searcher = handle_go(
+                engine,
+                Position(),
+                parse_go(Position(), "go depth 2".split()),
+                output_stream=output,
+                error_stream=errors,
+            )
+            self.assertTrue(searcher.done_event.wait(timeout=3.0))
+        lines = output.getvalue().splitlines()
+        self.assertIn("bestmove 0000", lines)
+        self.assertIn("info string no evaluation is available", lines)
+        self.assertFalse(any("score cp" in line or "score mate" in line for line in lines))
+        self.assertIn("eval exploded", errors.getvalue())
+
+    def test_ponderhit_text_command_is_consumed_by_live_uci_loop(self):
+        commands = queue.Queue()
+
+        class QueueInput:
+            def __iter__(self):
+                while True:
+                    line = commands.get(timeout=5.0)
+                    if line is None:
+                        return
+                    yield line
+
+        engine = EngineState()
+        engine.own_book = False
+        output, errors = io.StringIO(), io.StringIO()
+        loop = threading.Thread(
+            target=lambda: uci_loop(
+                engine, input_stream=QueueInput(),
+                output_stream=output, error_stream=errors,
+            ),
+            daemon=True,
+        )
+        loop.start()
+        commands.put("setoption name OwnBook value false\\n")
+        commands.put("position startpos\\n")
+        commands.put("go ponder depth 1\\n")
+        searcher = None
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            with engine.lock:
+                searcher = engine.active_searcher
+            if searcher is not None:
+                break
+            time.sleep(0.01)
+        self.assertIsNotNone(searcher, "UCI go command did not start a search")
+        self.assertTrue(searcher.search_completed_event.wait(timeout=3.0))
+        self.assertFalse(searcher.done_event.is_set())
+        commands.put("ponderhit\\n")
+        self.assertTrue(searcher.done_event.wait(timeout=3.0))
+        commands.put("quit\\n")
+        loop.join(timeout=3.0)
+        self.assertFalse(loop.is_alive())
+        self.assertFalse(searcher.thread.is_alive())
+        self.assertTrue(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
+        self.assertEqual(errors.getvalue(), "")
