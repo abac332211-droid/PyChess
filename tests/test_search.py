@@ -476,12 +476,34 @@ class TestSearch(unittest.TestCase):
             self.assertIsNotNone(move)
             repeated.make_move(move)
         self.assertTrue(repeated.is_threefold())
-        self.assertEqual(
-            Searcher(repeated, TranspositionTable(1)).extract_pv(
-                first_move=repeated.legal_moves()[0]
-            ),
-            [],
+        repeated_first_move = uci_to_move(repeated, "g1f3")
+        repeated_pv = Searcher(repeated, TranspositionTable(1)).extract_pv(
+            first_move=repeated_first_move
         )
+        self.assertEqual(
+            repeated_pv,
+            [repeated_first_move],
+            "the root remains analyzable, but the PV must stop at its repeated child",
+        )
+
+        # A claim available at the root must not suppress every PV line when a
+        # zeroing move legally restarts the halfmove clock.
+        root_claim = Position(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 100 50"
+        )
+        root_first_move = uci_to_move(root_claim, "e2e4")
+        root_child = clone_position(root_claim)
+        root_child.make_move(root_first_move)
+        root_continuation = root_child.legal_moves()[0]
+        root_tt = TranspositionTable(1)
+        root_tt.store(
+            transposition_key(root_child, 1), 8, 123, TT_EXACT,
+            root_continuation, 1,
+        )
+        root_pv = Searcher(root_claim, root_tt).extract_pv(
+            first_move=root_first_move
+        )
+        self.assertEqual(root_pv, [root_first_move, root_continuation])
 
         clocked = Position(
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 99 50"
