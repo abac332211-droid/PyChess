@@ -680,9 +680,6 @@ def main():
 
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))
-            play_screenshot = ARTIFACTS / "educational-arrows-play.png"
-            page.screenshot(path=str(play_screenshot), full_page=True)
-            evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
 
             # Emulate a touch-capable phone browser, then tap the SVG hit circle.
             mobile_context = browser.new_context(
