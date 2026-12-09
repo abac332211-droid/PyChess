@@ -26,6 +26,43 @@ jobs:
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
+      - name: Record CI source provenance
+        id: provenance
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+              event = json.load(stream)
+          pull_request = event.get("pull_request") or {}
+          head = (pull_request.get("head") or {}).get("sha", "")
+          merge = pull_request.get("merge_commit_sha") or ""
+          checked_out = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          print(f"pr_head_sha={head}")
+          print(f"pr_merge_sha={merge}")
+          print(f"checked_out_sha={checked_out}")
+          PY
+      - name: Android release gate (fail closed)
+        shell: bash
+        run: |
+          wrapper=$(find . -maxdepth 6 -type f -name gradlew -print -quit)
+          manifest=$(find . -maxdepth 7 -type f -name AndroidManifest.xml -print -quit)
+          if [ -z "$wrapper" ] && [ -z "$manifest" ]; then
+            {
+              echo "## Android release gate: BLOCKED"
+              echo "No Android Gradle wrapper or AndroidManifest.xml exists in this repository tree."
+              echo "The Python engine CI is not Android build or instrumentation evidence."
+              echo "Add the actual Android project and a dedicated SDK/Gradle build plus instrumentation workflow."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Android project not present; Android release acceptance is blocked."
+          else
+            {
+              echo "## Android release gate: BLOCKED"
+              echo "Android files were detected, but this workflow does not build or instrument an APK/AAB."
+              echo "A dedicated Android SDK/Gradle build and instrumentation gate remains required."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Android release acceptance is not established by the Python workflow."
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -53,6 +90,22 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Record CI source provenance
+        id: provenance
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+              event = json.load(stream)
+          pull_request = event.get("pull_request") or {}
+          head = (pull_request.get("head") or {}).get("sha", "")
+          merge = pull_request.get("merge_commit_sha") or ""
+          checked_out = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          print(f"pr_head_sha={head}")
+          print(f"pr_merge_sha={merge}")
+          print(f"checked_out_sha={checked_out}")
+          PY
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -70,7 +123,10 @@ jobs:
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
       - name: Run real UCI, HTTP and Playwright browser integration
         env:
-          GITHUB_SHA: ${{ github.sha }}
+          PYCHESS_EVENT_SHA: ${{ github.sha }}
+          PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
+          PYCHESS_PR_MERGE_SHA: ${{ steps.provenance.outputs.pr_merge_sha }}
+          PYCHESS_CHECKED_OUT_SHA: ${{ steps.provenance.outputs.checked_out_sha }}
         run: python tools/capture_mvp.py
       - name: Create evidence SHA-256 manifest
         if: success()
