@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from educational_arrows import server as app
-from pychess_engine.position import Position, uci_to_move
+from pychess_engine.position import Position, move_to_uci, uci_to_move
 
 
 class RecordingEngine:
@@ -34,6 +34,86 @@ class TestGameHistoryPropagation(unittest.TestCase):
                 "fen": self.fen, "history": self.history, "from": "b1", "depth": 1,
             })
         self.assertEqual(self.engine.analyze_history, self.history)
+
+    def test_play_payload_accepts_black_draw_claim_only_after_completed_neutral_search(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 98 60"
+        human_move = uci_to_move(Position(fen), "d2d3")
+        self.assertIsNotNone(human_move)
+        after_human = Position(fen)
+        after_human.make_move(human_move)
+        self.assertTrue(
+            any(option["claim"] == "fifty_moves" for option in after_human.draw_claim_options())
+        )
+
+        class ClaimAwareEngine:
+            def __init__(self):
+                self.searched_history = None
+                self.best_move_called = False
+
+            def best_move_analysis(self, current_fen, depth=4, client_id=None,
+                                   request_id=None, history=None):
+                position = Position(current_fen)
+                legal = position.legal_moves()
+                self.assert_nonempty = bool(legal)
+                self.searched_history = history
+                return {
+                    "bestmove": move_to_uci(legal[0]),
+                    "info": {
+                        "score": {"kind": "cp", "value": 0},
+                        "depth": depth,
+                        "multipv": 1,
+                    },
+                }
+
+            def best_move(self, *args, **kwargs):
+                self.best_move_called = True
+                raise AssertionError("A valid completed draw-claim search must own this decision")
+
+        engine = ClaimAwareEngine()
+        with patch.object(app, "ENGINE", engine):
+            result = app.play_payload({
+                "fen": fen,
+                "move": "d2d3",
+                "depth": 2,
+            })
+
+        self.assertEqual(result["status"], "draw_claimed_by_engine")
+        self.assertIsNone(result["engineMove"])
+        self.assertEqual(result["drawClaimedByEngine"]["claim"], "fifty_moves")
+        self.assertFalse(engine.best_move_called)
+
+    def test_play_payload_does_not_accept_engine_draw_claim_without_completed_matching_depth(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 98 60"
+
+        class IncompleteClaimEngine:
+            def best_move_analysis(self, current_fen, depth=4, client_id=None,
+                                   request_id=None, history=None):
+                position = Position(current_fen)
+                legal = position.legal_moves()
+                return {
+                    "bestmove": move_to_uci(legal[0]),
+                    "info": {
+                        "score": {"kind": "cp", "value": 0},
+                        "depth": depth - 1,
+                        "multipv": 1,
+                    },
+                }
+
+            def best_move(self, current_fen, depth=4, client_id=None,
+                          request_id=None, history=None):
+                position = Position(current_fen)
+                move = position.legal_moves()[0]
+                return move_to_uci(move)
+
+        with patch.object(app, "ENGINE", IncompleteClaimEngine()):
+            result = app.play_payload({
+                "fen": fen,
+                "move": "d2d3",
+                "depth": 2,
+            })
+
+        self.assertEqual(result["status"], None)
+        self.assertIsNotNone(result["engineMove"])
 
     def test_play_payload_includes_human_move_before_engine_search(self):
         with patch.object(app, "ENGINE", self.engine):
