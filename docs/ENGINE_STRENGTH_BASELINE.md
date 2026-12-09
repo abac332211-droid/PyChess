@@ -96,3 +96,20 @@ The PGN validator checks both colour assignments for every opening and verifies 
 - Official project: https://github.com/Disservin/fastchess
 - Command-line manual: https://github.com/Disservin/fastchess/blob/master/man.md
 - The manual defines engine command/args/working-directory options, per-engine node limits, paired game rounds, EPD openings and PGN export. The exact Fastchess version is recorded by the runner and must be held constant across compared runs.
+
+
+## Automated CI pilot
+
+The dedicated branch now contains .github/workflows/engine-strength-pilot.yml. It performs a real matched-engine run with the following pinned inputs:
+
+- Baseline engine tree: main snapshot ba76826c53344c94bb18b6bb6774617c80f2d675.
+- Candidate: the engine-development branch commit checked out by that workflow run.
+- Fastchess: v1.8.3-alpha (official Linux x86-64 release archive), SHA-256 7ab4879eda78de88f210d87c04c65f9ea274d20e18d4f1745c6a3ddd8ef35d7e.
+- Python: 3.12, using the repository's hash-pinned python-chess==2.0.0 test dependency.
+- Match size: 20 EPD openings, -rounds 20 -repeat, i.e. 40 games with the two colour assignments.
+- Search settings: 10,000 nodes per move, Hash 32 MB, Threads 1, OwnBook false, Deterministic true, concurrency 1.
+- The workflow uploads its evidence directory even on failure, so a failed attempt can be diagnosed from the manifest and logs rather than discarded.
+
+The first actual attempt, [run 48277600186](https://github.com/abac332211-droid/PyChess/actions/runs/48277600186), stopped before starting a game. The cause was literal quote characters retained inside file="..." after constructing a subprocess argv list without a shell. The runner was corrected to pass raw key=value argv fields as single arguments, and the test now asserts that event names and paths are not shell-quoted inside argument values. The corrected run is [48277783900](https://github.com/abac332211-droid/PyChess/actions/runs/48277783900).
+
+**Do not read any pilot score from the first failed run.** The corrected run remains non-final until Fastchess completes, the PGN validator accepts all 40 completed games, and the summary/manifest artifacts are present. Even then, the result is a small reproducibility pilot, not an Elo or SPRT conclusion.
