@@ -132,7 +132,7 @@ def main():
               localStorage.setItem('pychess.game.v1', JSON.stringify({
                 fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5',
                 mode: 'play',
-                lastMove: {from: 'e7', to: 'e5'}
+                lastMove: {from: 'e2', to: 'e4'}
               }));
               localStorage.removeItem('pychess.game.v2');
             })();""")
@@ -147,11 +147,11 @@ def main():
             legacy_page.locator("#mode-play").click()
             assert legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
             # The preserved FEN remains usable for educational analysis.
-            legacy_page.locator("#sq-e4").click()
+            legacy_page.locator("#sq-e2").click()
             legacy_page.locator("#move-list .move-option").first.wait_for(timeout=120000)
             legacy_study = legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert legacy_study["mode"] == "teach", legacy_study
-            assert legacy_study["selected"] == "e4", legacy_study
+            assert legacy_study["selected"] == "e2", legacy_study
             evidence["v1_position_only_recovery"] = {
                 "fen_preserved": True,
                 "mode": "teach",
