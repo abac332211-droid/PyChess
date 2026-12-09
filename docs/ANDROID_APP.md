@@ -10,6 +10,7 @@ The Android application is a native APK/AAB shell around the existing PyChess in
 - A local Python `ThreadingHTTPServer` listens only on `127.0.0.1:18765`; WebView sends API requests to this loopback service. The service is not exposed on the LAN.
 - Desktop/server runs retain the existing subprocess UCI transport. Android uses a thread-backed, text-pipe-compatible adapter to call the same `pychess_engine.uci.uci_loop` in-process. It retains the current UCI command flow, MultiPV, analysis, move generation and generation-based cancellation.
 - The mobile UCI table is configured to 16 MB to reduce memory use. The search runs on one worker thread.
+- Syzygy tablebase lookup is disabled by default in this Android test build. No real `.rtbw` or `.rtbz` corpus is bundled, and fake-reader unit tests are not evidence of real tablebase accuracy on a device.
 - The current FEN, mode and last move are saved in WebView local storage and restored after WebView reload/process recreation.
 - External navigation is blocked. File/content access is disabled. HTTP cleartext is permitted only for loopback hosts.
 
@@ -36,6 +37,12 @@ Python 3.12 uses 64-bit ABIs in Chaquopy 17.2. The produced APK contains both li
 The manifest requests only `android.permission.INTERNET`. Android uses this permission for the app's local loopback TCP connection between WebView and the bundled Python service. The server binds to `127.0.0.1`, checks Host/Origin and has no public/LAN listening interface. The WebView blocks external URL navigation. The app has no remote API endpoint.
 
 No storage, camera, microphone, location, contacts or network-state permission is requested. The core chess rules, play and analysis are handled locally; CI instrumentation also disables Wi-Fi and mobile data while exercising a real move and analysis.
+
+
+## Syzygy tablebases
+
+The v0.1.0 Android test build does not package Syzygy tablebase files. The embedded engine starts with an empty `SyzygyPath`, so tablebase probing remains inactive unless a future build deliberately provides a validated corpus. No claim is made that WDL/DTZ results have been cross-checked against real `.rtbw/.rtbz` files on Android. Real-corpus validation, storage size/licensing, device memory impact, and fallback behavior must be completed before enabling this feature in a stable release.
+
 
 ## Build locally
 
