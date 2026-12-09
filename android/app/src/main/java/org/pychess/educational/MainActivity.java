@@ -164,8 +164,13 @@ public final class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView currentView, WebResourceRequest request) {
-                String host = request.getUrl().getHost();
-                return host == null || !(host.equals("127.0.0.1") || host.equals("localhost"));
+                android.net.Uri target = request.getUrl();
+                String host = target.getHost();
+                boolean localHost = "127.0.0.1".equals(host) || "localhost".equals(host);
+                boolean allowed = "http".equals(target.getScheme())
+                        && localHost
+                        && target.getPort() == SERVER_PORT;
+                return !allowed;
             }
         });
         return view;
@@ -191,18 +196,24 @@ public final class MainActivity extends Activity {
         failedView.destroy();
         webView = null;
 
-        // Retry once with a fresh renderer. A second failure is surfaced to the
-        // user and to instrumentation rather than looping or hiding the error.
-        if (rendererRestartCount == 0 && hostStarted && !isFinishing()) {
+        // Retry once after the renderer-gone callback has returned. Creating a
+        // WebView synchronously inside this callback can race Chromium teardown.
+        if (rendererRestartCount == 0 && hostStarted && !isFinishing()
+                && !isDestroyed() && rootView != null) {
             rendererRestartCount++;
-            WebView replacement = createConfiguredWebView();
-            webView = replacement;
-            rootView.addView(replacement, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-            ));
-            replacement.setVisibility(View.VISIBLE);
-            replacement.loadUrl(APP_URL);
+            rootView.post(() -> {
+                if (isFinishing() || isDestroyed() || rootView == null) {
+                    return;
+                }
+                WebView replacement = createConfiguredWebView();
+                webView = replacement;
+                rootView.addView(replacement, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                ));
+                replacement.setVisibility(View.VISIBLE);
+                replacement.loadUrl(APP_URL);
+            });
             return true;
         }
 
