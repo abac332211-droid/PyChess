@@ -147,3 +147,18 @@ A second completed Fastchess run is [workflow run 48281625223](https://github.co
 Important statistical qualification: its candidate engine-source SHA-256 is exactly the same as the first completed pilot at `2ba22c073d16caf21188d91f7f1fdaacb874cbfa` (`c31cd1bad09966f97330388747f698103bc028fa5e47cb4f465c8beebf319db0`). The baseline fingerprint, settings, 20-position suite and seed are also the same. This second run is therefore a reproducibility check of the same deterministic comparison, **not** 40 additional independent games and not a larger statistical sample.
 
 Both pilots are an unfavourable but non-conclusive signal against the pinned `main` engine. They do not tell us whether the history-aware TT key, search changes, draw handling, or evaluation changes caused the score. Next experiment must isolate one change at a time, record TT probes/hits and achieved depth, and pre-register either a sufficiently large fixed match or SPRT bounds before looking at results.
+
+### Repeatability run on the same engine source
+
+A second completed workflow, [run 48281625223](https://github.com/abac332211-droid/PyChess/actions/runs/48281625223), tested candidate commit `19c935fbc3563b004827a4049ee46fe6a784536c` against the same pinned `main` baseline. It also completed and its PGN passed the same 40-game/two-colour-pair validator.
+
+The second manifest records the **same engine-source SHA-256** as the earlier candidate `2ba22c073d16caf21188d91f7f1fdaacb874cbfa`:
+`c31cd1bad09966f97330388747f698103bc028fa5e47cb4f465c8beebf319db0`.
+Both pilots report the same W/D/L: 15 wins, 5 draws, 20 losses (43.75% candidate score). After removing PGN headers and annotations, the two PGN mainline bodies are byte-identical. This is a reproducibility confirmation for the same engine-source snapshot and deterministic seed/opening suite, **not an independent 80-game sample** and not additional statistical evidence.
+
+### Scope of the TT-history microbenchmark
+
+`tools/benchmark_tt_history.py` compares two implementations of the **same ordered-history key** on a single fixed 10-ply reversible history: full recomputation of the rolling history signature versus the incremental signature maintained by `Position.make_move/unmake_move`. It verifies equal key values, equal 9,756-node searches and the same best move, then measures NPS. It does **not** compare the new key with the former legacy/multiset key, and it does not collect TT probes/hits. Therefore it measures the cost of incremental signature maintenance, not the effect of the new key on TT hit rate or playing strength.
+
+On the completed `f379ceb` CI snapshot, seven repeats measured median NPS of 23,539 vs 23,348 (Python 3.11, approximately +0.82% for incremental) and 18,857 vs 18,697 (Python 3.12, approximately +0.86%). One fixed history and depth are insufficient to generalize this small difference. A genuine GHI/TT ablation requires separate key variants and explicit counters for TT probes, score hits, move-only hits, cutoffs, plus fixed-node and paired-game comparisons.
+
