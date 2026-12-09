@@ -128,7 +128,7 @@ class TestSearch(unittest.TestCase):
         try:
             self.assertTrue(load_eval_file(path))
             pos = Position("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")
-            self.assertEqual(Searcher(pos, TranspositionTable(1))._score_move(uci_to_move(pos, "e4d5"), 0, None), 800000 + 999)
+            self.assertEqual(Searcher(pos, TranspositionTable(1))._score_move(uci_to_move(pos, "e4d5"), 0, None), 800000 + 99 * 999)
         finally:
             os.remove(path)
 
