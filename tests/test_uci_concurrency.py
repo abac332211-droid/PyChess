@@ -38,6 +38,50 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertGreater(parse_go(pos, "go btime 5000".split(), move_overhead_ms=30)["time"], 0.5)
         self.assertEqual(parse_go(pos, "go depth 5".split(), move_overhead_ms=30)["time"], float("inf"))
 
+    def test_go_parser_enforces_explicit_numeric_upper_bounds(self):
+        pos = Position()
+        self.assertEqual(parse_go(pos, "go depth 128".split())["depth"], 128)
+        self.assertEqual(
+            parse_go(pos, "go nodes 9223372036854775807".split())["node_limit"],
+            (1 << 63) - 1,
+        )
+        self.assertEqual(
+            parse_go(pos, "go movetime 2147483647".split())["time"],
+            15.0,
+        )
+
+        invalid = (
+            "go depth 129",
+            "go mate 129",
+            "go nodes 9223372036854775808",
+            "go movestogo 129",
+            "go movetime 2147483648",
+            "go wtime 2147483648",
+            "go btime 2147483648",
+            "go winc 2147483648",
+            "go binc 2147483648",
+            "go movetime " + ("9" * 5000),
+        )
+        for command in invalid:
+            with self.subTest(command=command[:48]):
+                with self.assertRaises(ValueError):
+                    parse_go(pos, command.split())
+
+    def test_move_overhead_is_bounded_and_clamped_at_setoption_boundary(self):
+        engine = EngineState()
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            handle_setoption(engine, "setoption name Move Overhead value 999999999999999999")
+        self.assertEqual(engine.move_overhead_ms, 5000)
+        self.assertIn("clamping", stderr.getvalue())
+        self.assertAlmostEqual(
+            parse_go(Position(), "go movetime 1000".split(), engine.move_overhead_ms)["time"],
+            0.001,
+            places=4,
+        )
+        with self.assertRaisesRegex(ValueError, "Move Overhead"):
+            parse_go(Position(), "go movetime 1000".split(), move_overhead_ms=5001)
+
     def test_ponder_option_controls_bestmove_ponder_advertisement(self):
         pos = Position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3")
         for ponder_flag, expect_ponder in ((False, False), (True, True)):
