@@ -713,7 +713,7 @@ async function playMove(uci) {
     } else if (result.engineMove) {
       const levelNames = {1: "المبتدئ", 2: "السهل", 3: "المتوسط", 4: "المتقدم", 5: "الخبير"};
       const playedLevel = result.opponentLevel || state.opponentLevel;
-      $("status").textContent = "نقلتك " + uci + "؛ رد المنافس " + levelNames[playedLevel] + ": " + result.engineMove;
+      $("status").textContent = "نقلتك " + uci + "؛ رد المحرك (" + levelNames[playedLevel] + ") " + result.engineMove;
     } else if (result.status) {
       $("status").textContent = terminalStatusText(result.status);
     } else {
