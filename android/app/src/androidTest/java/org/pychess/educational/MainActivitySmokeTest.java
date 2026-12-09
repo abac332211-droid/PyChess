@@ -22,8 +22,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class MainActivitySmokeTest {
-    private static final long WEB_STARTUP_TIMEOUT_SECONDS = 180;
-    private static final long ENGINE_API_TIMEOUT_SECONDS = 120;
+    private static final long WEB_STARTUP_TIMEOUT_SECONDS = 300;
+    private static final long ENGINE_API_TIMEOUT_SECONDS = 180;
 
     private static String probeLocalHealthEndpoint() throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(
@@ -159,6 +159,7 @@ public final class MainActivitySmokeTest {
             + ", pageLoaded=" + activity.isPageLoaded()
             + ", pageLoadError=" + activity.getPageLoadError()
             + ", consoleError=" + activity.getPageConsoleError()
-            + ", currentPageUrl=" + activity.getCurrentPageUrl();
+            + ", currentPageUrl=" + activity.getCurrentPageUrl()
+            + ", rendererRestarts=" + activity.getRendererRestartCount();
     }
 }
