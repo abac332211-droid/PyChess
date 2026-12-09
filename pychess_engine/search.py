@@ -429,7 +429,7 @@ class Searcher:
                         print(f"info depth 0 score mate -{(MATE + tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=output_stream)
                     else:
                         print(f"info depth 0 score cp {tb_score} pv {move_to_uci(tb_move)}", file=output_stream)
-                    self.output_stream.flush()
+                    output_stream.flush()
                 return tb_move, [tb_move]
 
         if self.mate_limit is not None:
