@@ -139,3 +139,11 @@ The first completed pilot is [workflow run 48281269533](https://github.com/abac3
 This is an unfavourable pilot signal against the pinned `main` baseline, not a statistically conclusive strength result. No Elo estimate or SPRT conclusion is claimed. The match was deterministic, node-limited to 10,000 nodes per move, with both engines receiving the same Hash option (32 MB requested; the engine reports 19.0 MB allocated), Threads=1, OwnBook=false, and the same Python 3.12 interpreter. The candidate scored 9/20 as White and 8.5/20 as Black, so the result is not explained by a single colour assignment. The 13 accepted repetition-PV warnings were all emitted by the baseline engine.
 
 The next step is to isolate engine changes and run controlled ablation matches before proposing any strength-oriented change. Do not infer that the entire development branch is stronger than `main`, and do not merge the mixed-scope branch based on this pilot.
+
+### Reproducibility confirmation — second completed run
+
+A second completed Fastchess run is [workflow run 48281625223](https://github.com/abac332211-droid/PyChess/actions/runs/48281625223), candidate commit `19c935fbc3563b004827a4049ee46fe6a784536c`. It again passed PGN validation for 40 completed games across 20 colour-paired openings and returned 15 wins, 5 draws, 20 losses (17.5/40; 43.75%).
+
+Important statistical qualification: its candidate engine-source SHA-256 is exactly the same as the first completed pilot at `2ba22c073d16caf21188d91f7f1fdaacb874cbfa` (`c31cd1bad09966f97330388747f698103bc028fa5e47cb4f465c8beebf319db0`). The baseline fingerprint, settings, 20-position suite and seed are also the same. This second run is therefore a reproducibility check of the same deterministic comparison, **not** 40 additional independent games and not a larger statistical sample.
+
+Both pilots are an unfavourable but non-conclusive signal against the pinned `main` engine. They do not tell us whether the history-aware TT key, search changes, draw handling, or evaluation changes caused the score. Next experiment must isolate one change at a time, record TT probes/hits and achieved depth, and pre-register either a sufficiently large fixed match or SPRT bounds before looking at results.
