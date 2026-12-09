@@ -32,6 +32,40 @@ PIECE_AR = {
 }
 
 
+def build_uci_position_command(
+    start_fen: str,
+    moves: list[str],
+    expected_fen: str | None = None,
+) -> str:
+    """Build a validated UCI position command with its complete move history."""
+    if not isinstance(start_fen, str):
+        raise ValueError("startFen must be a FEN string")
+    if not isinstance(moves, list) or len(moves) > 2048:
+        raise ValueError("moves must be a complete UCI history of at most 2048 moves")
+
+    pos = Position(start_fen, strict_fen=True)
+    fen_fields = pos.to_fen().split()
+    normalized = []
+    for index, raw_move in enumerate(moves):
+        if not isinstance(raw_move, str) or not re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", raw_move):
+            raise ValueError(f"Invalid UCI move at history index {index}")
+        if automatic_game_status(pos) is not None:
+            raise ValueError("Game history contains moves after the game already ended")
+        move = uci_to_move(pos, raw_move)
+        if move is None:
+            raise ValueError(f"Illegal UCI move at history index {index}: {raw_move}")
+        normalized.append(move_to_uci(move))
+        pos.make_move(move)
+
+    if expected_fen is not None and pos.to_fen() != expected_fen:
+        raise ValueError("FEN does not match the supplied complete move history")
+
+    command = "position fen " + " ".join(fen_fields)
+    if normalized:
+        command += " moves " + " ".join(normalized)
+    return command
+
+
 def square_index(square: str) -> int:
     if not isinstance(square, str) or not SQUARE_RE.fullmatch(square):
         raise ValueError("Invalid square")
@@ -453,6 +487,7 @@ class EngineBridge:
         searchmoves: list[str] | None,
         multipv: int,
         expected_token: int,
+        position_command: str | None = None,
     ):
         with self.search_lock:
             with self.state_lock:
@@ -477,7 +512,7 @@ class EngineBridge:
                         started = True
                     proc = session["process"]
                     proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
-                    proc.stdin.write("position fen " + fen + "\n")
+                    proc.stdin.write((position_command or ("position fen " + fen)) + "\n")
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
 
@@ -642,12 +677,29 @@ class EngineBridge:
             "warning": None if complete else "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا.",
         }
 
-    def best_move(self, fen: str, depth: int = 4, client_id=None, request_id=None) -> str | None:
+    def best_move(
+        self,
+        fen: str,
+        depth: int = 4,
+        client_id=None,
+        request_id=None,
+        moves: list[str] | None = None,
+        start_fen: str | None = None,
+    ) -> str | None:
+        position_command = None
+        if moves is not None:
+            position_command = build_uci_position_command(
+                start_fen or START_FEN,
+                moves,
+                expected_fen=fen,
+            )
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
         try:
-            search_token, _infos, bestmove = self._run_search(fen, depth, None, 1, token)
+            search_token, _infos, bestmove = self._run_search(
+                fen, depth, None, 1, token, position_command=position_command
+            )
         finally:
             if request_key is not None:
                 with self.state_lock:
@@ -906,7 +958,12 @@ def play_payload(payload: dict) -> dict:
 
     if status is None:
         engine_move = ENGINE.best_move(
-            pos.to_fen(), depth=depth, client_id=client_id, request_id=request_id
+            pos.to_fen(),
+            depth=depth,
+            client_id=client_id,
+            request_id=request_id,
+            moves=moves,
+            start_fen=start_fen,
         )
         if not engine_move or engine_move == "0000":
             raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
