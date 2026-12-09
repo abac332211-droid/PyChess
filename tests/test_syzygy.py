@@ -274,5 +274,29 @@ class TestRealSyzygyFixtures(unittest.TestCase):
         self.assertIsInstance(self.manager.probe_wdl_leaf(pos), int)
 
 
+    def test_missing_dtz_never_fabricates_a_mate_distance(self):
+        mgr = SyzygyManager()
+        def missing_dtz(board):
+            raise KeyError("missing .rtbz")
+        mgr.reader = _FakeReader(lambda board: 2, missing_dtz)
+        pos = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
+        self.assertIsNone(mgr.probe_wdl_leaf(pos))
+
+
+    def test_real_rtbw_without_matching_rtbz_falls_back_without_mate_score(self):
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="pychess-rtbw-only-") as directory:
+            shutil.copy2(self.TABLES / "KPvK.rtbw", Path(directory) / "KPvK.rtbw")
+            manager = SyzygyManager(max_pieces=3)
+            self.assertTrue(manager.set_path(directory))
+            try:
+                pos = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
+                self.assertIsNone(manager.probe_wdl_leaf(pos))
+            finally:
+                manager.set_path("<empty>")
+
+
 if __name__ == "__main__":
     unittest.main()
