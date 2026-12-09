@@ -311,6 +311,10 @@ public final class MainActivity extends Activity {
         return webView;
     }
 
+    public int getRendererRestartCount() {
+        return rendererRestartCount;
+    }
+
     @Override
     public void onBackPressed() {
         if (webView != null && webView.canGoBack()) {
