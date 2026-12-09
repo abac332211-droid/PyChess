@@ -134,6 +134,19 @@ class TestSearch(unittest.TestCase):
         self.assertGreater(score, 0)
         self.assertEqual((pos.to_fen(), pos.hash, list(pos.history), pos.rep_floor), before)
 
+    def test_alpha_beta_matches_reference_for_internal_claimable_winning_node(self):
+        pos = Position("7k/8/8/8/8/8/p7/1R5K b - - 100 60")
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        reference = minimax_reference(pos.clone(), 2, ply=1)
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+        actual = searcher.negamax(2, -10**9, 10**9, 1)
+        self.assertGreater(reference, 0)
+        self.assertEqual(actual, reference)
+
     def test_internal_claimable_50move_node_keeps_draw_floor_when_losing(self):
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
         config = SearchConfig(
