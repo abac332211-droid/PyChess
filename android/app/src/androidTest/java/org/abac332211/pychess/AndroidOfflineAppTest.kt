@@ -49,8 +49,17 @@ class AndroidOfflineAppTest {
             )
         )
         val location = IntArray(2)
-        webView.getLocationOnScreen(location)
-        val scale = webView.scale
+        var scale = 1.0f
+        val viewInfoLatch = CountDownLatch(1)
+        activity.runOnUiThread {
+            webView.getLocationOnScreen(location)
+            scale = webView.scale
+            viewInfoLatch.countDown()
+        }
+        assertTrue(
+            "WebView screen coordinates were not available on the UI thread",
+            viewInfoLatch.await(8, TimeUnit.SECONDS)
+        )
         val x = location[0] + coordinates.getDouble(0).toFloat() * scale
         val y = location[1] + coordinates.getDouble(1).toFloat() * scale
         val instrumentation = InstrumentationRegistry.getInstrumentation()
