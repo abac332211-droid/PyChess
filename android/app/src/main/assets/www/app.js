@@ -1158,6 +1158,8 @@ async function refreshGameStatus() {
       const historyMismatch =
         message.includes("FEN does not match the supplied game move history") ||
         message.includes("Illegal move in history") ||
+        message.includes("Illegal UCI move") ||
+        message.includes("Invalid UCI move") ||
         message.includes("history must be") ||
         message.includes("startFen") ||
         message.includes("Invalid FEN");
