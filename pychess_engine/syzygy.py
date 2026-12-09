@@ -77,25 +77,19 @@ class SyzygyManager:
             if stop_check is not None and stop_check():
                 return None
             if wdl == 2:
-                dtz = None
-                try:
-                    dtz = self.reader.probe_dtz(b)
-                except Exception:
-                    pass
+                dtz = self.reader.probe_dtz(b)
                 if stop_check is not None and stop_check():
                     return None
-                mag = abs(dtz) if (dtz is not None and dtz > 0) else 500
-                return MATE_THRESHOLD - mag
+                if dtz is None or dtz <= 0:
+                    return None
+                return MATE_THRESHOLD - abs(dtz)
             if wdl == -2:
-                dtz = None
-                try:
-                    dtz = self.reader.probe_dtz(b)
-                except Exception:
-                    pass
+                dtz = self.reader.probe_dtz(b)
                 if stop_check is not None and stop_check():
                     return None
-                mag = abs(dtz) if (dtz is not None and dtz < 0) else 500
-                return -(MATE_THRESHOLD - mag)
+                if dtz is None or dtz >= 0:
+                    return None
+                return -(MATE_THRESHOLD - abs(dtz))
             return 0
         except Exception:
             return None

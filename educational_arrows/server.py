@@ -454,7 +454,22 @@ class EngineBridge:
         searchmoves: list[str] | None,
         multipv: int,
         expected_token: int,
+        history: list[str] | None = None,
     ):
+        if history is None:
+            position_command = "position fen " + fen
+        else:
+            if not isinstance(history, list) or len(history) > MAX_GAME_HISTORY_PLY:
+                raise ValueError("history must be a UCI move list of at most 512 plies")
+            if any(
+                not isinstance(token, str)
+                or re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", token) is None
+                for token in history
+            ):
+                raise ValueError("history must contain only valid UCI move strings")
+            position_command = "position startpos"
+            if history:
+                position_command += " moves " + " ".join(history)
         with self.search_lock:
             with self.state_lock:
                 if expected_token != self.generation:
@@ -478,7 +493,7 @@ class EngineBridge:
                         started = True
                     proc = session["process"]
                     proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
-                    proc.stdin.write("position fen " + fen + "\n")
+                    proc.stdin.write(position_command + "\n")
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
 
@@ -572,14 +587,14 @@ class EngineBridge:
                         session["active_search_id"] = None
                         self._cancel_deadlines.pop(expected_token, None)
 
-    def analyze_moves(self, fen: str, moves: list[tuple], depth: int, client_id=None, request_id=None) -> dict:
+    def analyze_moves(self, fen: str, moves: list[tuple], depth: int, client_id=None, request_id=None, history=None) -> dict:
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             return {"stale": True, "generation": self.generation}
         uci_moves = [move_to_uci(move) for move in moves]
         try:
             search_token, infos, bestmove = self._run_search(
-                fen, depth, uci_moves, len(uci_moves), token
+                fen, depth, uci_moves, len(uci_moves), token, history=history
             )
         finally:
             if request_key is not None:
@@ -643,12 +658,14 @@ class EngineBridge:
             "warning": None if complete else "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا.",
         }
 
-    def best_move(self, fen: str, depth: int = 4, client_id=None, request_id=None) -> str | None:
+    def best_move(self, fen: str, depth: int = 4, client_id=None, request_id=None, history=None) -> str | None:
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
         try:
-            search_token, _infos, bestmove = self._run_search(fen, depth, None, 1, token)
+            search_token, _infos, bestmove = self._run_search(
+                fen, depth, None, 1, token, history=history
+            )
         finally:
             if request_key is not None:
                 with self.state_lock:
@@ -730,13 +747,23 @@ def analyze_payload(payload: dict) -> dict:
         raise ValueError("fen and from must be strings")
     depth = parse_request_depth(payload, DEFAULT_DEPTH)
     client_id, request_id = request_identity(payload)
-    pos, moves = legal_moves_for_square(fen, square)
+    pos, history = _game_position(fen, payload.get("history"))
+    origin = square_index(square)
+    piece = pos.board[origin]
+    if piece == ".":
+        raise ValueError("No piece on selected square")
+    if piece.isupper() != (pos.turn == "w"):
+        raise ValueError("Select a piece belonging to the side to move")
+    moves = [move for move in pos.legal_moves() if move[0] == origin]
     if not moves:
         return {
             "stale": False, "fen": fen, "from": square, "depth": depth,
             "complete": True, "legalMoveCount": 0, "moves": [], "warning": None,
         }
-    result = ENGINE.analyze_moves(fen, moves, depth, client_id=client_id, request_id=request_id)
+    result = ENGINE.analyze_moves(
+        fen, moves, depth, client_id=client_id, request_id=request_id,
+        history=history,
+    )
     result["from"] = square
     return result
 
@@ -855,6 +882,7 @@ def play_payload(payload: dict) -> dict:
             engine_move = ENGINE.best_move(
                 pos.to_fen(), depth=depth,
                 client_id=client_id, request_id=request_id,
+                history=next_history,
             )
             if not engine_move:
                 raise RuntimeError("Engine did not return a legal reply for a non-terminal position")

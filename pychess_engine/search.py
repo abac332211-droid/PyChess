@@ -1,4 +1,3 @@
-from collections import Counter
 from dataclasses import dataclass
 import sys
 import threading
@@ -18,24 +17,25 @@ def _mix_history_word(value):
     return (value ^ (value >> 31)) & mask
 
 
-def transposition_key(pos):
-    """Include reversible repetition context to avoid Graph History Interaction.
+def transposition_key(pos, ply=0):
+    """Hash ordered reversible history and its search-root repetition boundary.
 
-    The TT score may depend on whether a reversible position occurred before.
-    The context multiset includes the reversible segment only (bounded by the
-    halfmove clock and repetition floor), and preserves occurrence counts.
+    Repetition is path-dependent: an ancestor inside the current search line
+    triggers a twofold draw, while earlier game history needs three occurrences.
+    Include each prior hash at its exact distance and the current root-relative
+    ply so TT scores from different repetition contexts cannot alias.
     """
+    mask = (1 << 64) - 1
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
     max_back = min(max(0, len(pos.history) - 1 - pos.rep_floor), max(0, pos.halfmove))
-    start = max(0, len(pos.history) - 1 - max_back)
-    prior = pos.history[start:-1]
-    context = 0
-    if prior:
-        for board_hash, count in sorted(Counter(prior).items()):
-            context ^= _mix_history_word(
-                (int(board_hash) ^ ((int(count) & 0xFFFF) << 48)) & ((1 << 64) - 1)
-            )
-        context = _mix_history_word(context)
+    search_boundary = min(max(int(ply), 0), max_back)
+    context = _mix_history_word(
+        (max_back ^ (search_boundary << 32) ^ 0xD6E8FEB86659FD93) & mask
+    )
+    for back in range(1, max_back + 1):
+        board_hash = int(pos.history[-1 - back]) & mask
+        distance_tag = _mix_history_word((back ^ 0xA5A3564E27F8862B) & mask)
+        context = _mix_history_word(context ^ _mix_history_word(board_hash ^ distance_tag))
     return pos.hash ^ Z_RULE50[rule50] ^ context
 
 
@@ -263,7 +263,7 @@ class Searcher:
 
         tt_score, tt_move = (None, None)
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
-            tt_score, tt_move = self.tt.probe(transposition_key(self.pos), depth, alpha, beta, ply)
+            tt_score, tt_move = self.tt.probe(transposition_key(self.pos, ply), depth, alpha, beta, ply)
             # عند الاقتراب من قاعدة الـ 50 نقلة نستخدم tt_move للترتيب فقط دون قطع بنتيجة مخزنة قديمة
             if ply > 0 and tt_score is not None and self.pos.halfmove < 90:
                 return tt_score
@@ -283,7 +283,7 @@ class Searcher:
             self.pos.halfmove = saved_hm + 1
             self.pos.hash = flipped
             self.pos.history.append(flipped)
-            self.pos.rep_floor = len(self.pos.history) - 1
+            self.pos.rep_floor = len(self.pos.history)
             s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
             self.pos.history.pop()
             self.pos.rep_floor = saved_floor
@@ -343,7 +343,7 @@ class Searcher:
 
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
             flag = TT_UPPER if best_score <= orig_alpha else (TT_LOWER if best_score >= beta else TT_EXACT)
-            self.tt.store(transposition_key(self.pos), depth, best_score, flag, best_move, ply)
+            self.tt.store(transposition_key(self.pos, ply), depth, best_score, flag, best_move, ply)
         return best_score
 
     def extract_pv(self, max_len=20, first_move=None):
@@ -358,7 +358,7 @@ class Searcher:
             if self.pos.hash in seen:
                 break
             seen.add(self.pos.hash)
-            m = self.tt.get_move(transposition_key(self.pos))
+            m = self.tt.get_move(transposition_key(self.pos, len(pv)))
             if m is None or m not in self.pos.legal_moves():
                 break
             pv.append(m)
@@ -400,10 +400,6 @@ class Searcher:
 
     def search_with_pv(self, max_depth=MAX_PLY, silent=False):
         max_depth = max(1, max_depth)
-        if self.node_limit is not None and self.node_limit <= 0:
-            legal = self.pos.legal_moves()
-            m0 = legal[0] if legal else None
-            return m0, ([m0] if m0 else [])
         legal_root = self.pos.legal_moves()
         if not legal_root:
             return None, []
@@ -415,6 +411,13 @@ class Searcher:
             legal_root = [m for m in legal_root if m in self.searchmoves]
             if not legal_root:
                 return None, []
+        if self.root_excluded:
+            legal_root = [m for m in legal_root if m not in self.root_excluded]
+            if not legal_root:
+                return None, []
+        if self.node_limit is not None and self.node_limit <= 0:
+            m0 = legal_root[0] if legal_root else None
+            return m0, ([m0] if m0 else [])
         if self.syzygy is not None and self.multipv == 1 and self.searchmoves is None:
             tb_move, tb_score = self.syzygy.probe_root(self.pos, stop_check=lambda: self._abort)
             if tb_move is not None:
