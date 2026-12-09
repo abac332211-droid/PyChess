@@ -1042,6 +1042,7 @@ def play_payload(payload: dict) -> dict:
             )
             if score_is_valid and score["value"] <= 0:
                 draw_claimed_by_engine = black_claims[0]
+                engine_move = None
                 status = "draw_claimed_by_engine"
         else:
             engine_move = ENGINE.best_move(
