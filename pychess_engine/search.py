@@ -71,6 +71,7 @@ class Searcher:
         self.syzygy = syzygy
         self.config = config if config is not None else SearchConfig()
         self.nodes = 0
+        self._timing_lock = threading.Lock()
         self.start = time.monotonic()
         self.limit = movetime
         self.node_limit = node_limit
@@ -102,6 +103,26 @@ class Searcher:
         self._abort = True
         self.ponder_hit_event.set()
 
+    def timing_state(self):
+        with self._timing_lock:
+            return self.start, self.limit
+
+    def elapsed_ms(self):
+        start, _limit = self.timing_state()
+        return max(int((time.monotonic() - start) * 1000), 1)
+
+    def accept_ponder_hit(self):
+        """Atomically switch a ponder search to its post-hit time budget."""
+        with self._timing_lock:
+            if not self.is_ponder or self.ponder_hit_event.is_set():
+                return False
+            if self.real_budget is not None:
+                self.start = time.monotonic()
+                self.limit = self.real_budget
+            self.real_budget = None
+            self.ponder_hit_event.set()
+            return True
+
     def _tick(self):
         self.nodes += 1
         if self._abort:
@@ -110,8 +131,10 @@ class Searcher:
         if self.node_limit is not None and self.nodes >= self.node_limit:
             self.stop = True
             return
-        if (self.nodes & 1023) == 0 and time.monotonic() - self.start > self.limit:
-            self.stop = True
+        if (self.nodes & 1023) == 0:
+            start, limit = self.timing_state()
+            if time.monotonic() - start > limit:
+                self.stop = True
 
     def _score_move(self, m, ply, tt_move):
         if m == tt_move:
@@ -255,9 +278,22 @@ class Searcher:
                 return tb
 
         tt_score, tt_move = (None, None)
-        if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
-            tt_score, tt_move = self.tt.probe(transposition_key(self.pos, ply), depth, alpha, beta, ply)
-            # عند الاقتراب من قاعدة الـ 50 نقلة نستخدم tt_move للترتيب فقط دون قطع بنتيجة مخزنة قديمة
+        if self.config.use_tt:
+            tt_score, tt_move = self.tt.probe(
+                transposition_key(self.pos, ply), depth, alpha, beta, ply
+            )
+            if ply == 0 and (self.searchmoves is not None or self.root_excluded):
+                # Restricted root searches may use a stored move for ordering,
+                # but never a stored score for a cutoff.
+                tt_score = None
+                if tt_move not in moves:
+                    tt_move = None
+                if self.searchmoves is not None and tt_move not in self.searchmoves:
+                    tt_move = None
+                if tt_move in self.root_excluded:
+                    tt_move = None
+            # Near the fifty-move boundary a stored score is unsafe; retain its
+            # move for ordering only.
             if ply > 0 and tt_score is not None and self.pos.halfmove < 90:
                 return tt_score
 
@@ -345,6 +381,12 @@ class Searcher:
 
     def extract_pv(self, max_len=20, first_move=None):
         pv, undos, seen = [], [], set()
+        if (
+            self.pos.automatic_draw_status() is not None
+            or self.pos.halfmove >= 100
+            or self.pos.is_search_repetition(0)
+        ):
+            return pv
         if first_move is not None:
             if first_move not in self.pos.legal_moves():
                 return pv
@@ -352,6 +394,12 @@ class Searcher:
             pv.append(first_move)
             undos.append((first_move, self.pos.make_move(first_move)))
         while len(pv) < max_len:
+            if (
+                self.pos.automatic_draw_status() is not None
+                or self.pos.halfmove >= 100
+                or self.pos.is_search_repetition(len(pv))
+            ):
+                break
             if self.pos.hash in seen:
                 break
             seen.add(self.pos.hash)
@@ -383,7 +431,7 @@ class Searcher:
 
     def _print_info(self, d, pvs):
         output_stream = self.output_stream if self.output_stream is not None else sys.stdout
-        el = max(int((time.monotonic() - self.start) * 1000), 1)
+        el = self.elapsed_ms()
         nps = self.nodes * 1000 // el
         for i, (score, pv) in enumerate(pvs):
             pv_str = " ".join(move_to_uci(m) for m in pv) if pv else ""
@@ -503,7 +551,8 @@ class Searcher:
                 if top_score > MATE_THRESHOLD and (MATE - top_score + 1) // 2 <= self.mate_limit:
                     break
             iter_time = time.monotonic() - iter_start
-            if time.monotonic() - self.start + iter_time * 2 > self.limit:
+            search_start, search_limit = self.timing_state()
+            if time.monotonic() - search_start + iter_time * 2 > search_limit:
                 break
 
         self.root_excluded = set()
