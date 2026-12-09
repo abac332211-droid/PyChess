@@ -140,6 +140,14 @@ public final class MainActivity extends Activity {
                 pageLoadError = null;
                 pageProgress = 0;
                 rendererRecoveryInProgress = false;
+                if (progressBar != null) {
+                    progressBar.setVisibility(View.VISIBLE);
+                }
+                if (statusText != null) {
+                    statusText.setText(getString(R.string.starting_engine));
+                    statusText.setTextColor(Color.DKGRAY);
+                    statusText.setVisibility(View.VISIBLE);
+                }
             }
 
             @Override
@@ -149,6 +157,14 @@ public final class MainActivity extends Activity {
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
+                if (pageLoaded) {
+                    if (progressBar != null) {
+                        progressBar.setVisibility(View.GONE);
+                    }
+                    if (statusText != null) {
+                        statusText.setVisibility(View.GONE);
+                    }
+                }
             }
 
             @Override
@@ -161,6 +177,7 @@ public final class MainActivity extends Activity {
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
+                    showPageLoadFailure();
                 }
             }
 
@@ -174,6 +191,7 @@ public final class MainActivity extends Activity {
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
+                    showPageLoadFailure();
                 }
             }
 
@@ -281,6 +299,18 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void showPageLoadFailure() {
+        pageLoaded = false;
+        if (progressBar != null) {
+            progressBar.setVisibility(View.GONE);
+        }
+        if (statusText != null) {
+            statusText.setText("تعذر تحميل واجهة الشطرنج: " + pageLoadError);
+            statusText.setTextColor(Color.RED);
+            statusText.setVisibility(View.VISIBLE);
+        }
+    }
+
     private void startEmbeddedApplication() {
         startupExecutor.execute(() -> {
             try {
@@ -302,8 +332,10 @@ public final class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed() || webView == null) {
                         return;
                     }
-                    progressBar.setVisibility(View.GONE);
-                    statusText.setVisibility(View.GONE);
+                    statusText.setText(getString(R.string.starting_engine));
+                    statusText.setTextColor(Color.DKGRAY);
+                    progressBar.setVisibility(View.VISIBLE);
+                    statusText.setVisibility(View.VISIBLE);
                     webView.setVisibility(View.VISIBLE);
                     webView.loadUrl(APP_URL);
                 });
