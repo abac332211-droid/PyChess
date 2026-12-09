@@ -1,9 +1,11 @@
 package org.pychess.educational;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.security.NetworkSecurityPolicy;
 import android.webkit.WebView;
 
 import androidx.test.core.app.ActivityScenario;
@@ -77,6 +79,20 @@ public final class MainActivitySmokeTest {
             });
             MainActivity activity = activityRef.get();
             assertNotNull("Activity was not created", activity);
+
+            NetworkSecurityPolicy networkPolicy = NetworkSecurityPolicy.getInstance();
+            assertTrue(
+                "HTTP must remain permitted for the embedded loopback service",
+                networkPolicy.isCleartextTrafficPermitted("127.0.0.1")
+            );
+            assertTrue(
+                "HTTP must remain permitted for the localhost alias",
+                networkPolicy.isCleartextTrafficPermitted("localhost")
+            );
+            assertFalse(
+                "Cleartext HTTP must be denied for external hosts",
+                networkPolicy.isCleartextTrafficPermitted("example.com")
+            );
 
             while (System.nanoTime() < deadline && !activity.isHostStarted()) {
                 startupError.set(activity.getStartupError());
