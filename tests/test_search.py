@@ -111,7 +111,7 @@ class TestSearch(unittest.TestCase):
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
         s = Searcher(pos, TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True))
         before_context = pos.rep_context
-        s.negamax(3, -10**9, 10**9, 0)
+        s.negamax(3, -100, 100, 1)
         self.assertEqual(pos.halfmove, 99)
         self.assertEqual(pos.rep_context, before_context)
 
@@ -372,6 +372,7 @@ class TestSearch(unittest.TestCase):
             def negamax(self, depth, alpha, beta, ply, can_null=True):
                 if not can_null:
                     self.null_hash = self.pos.hash
+                    self.null_context = self.pos.rep_context
                     return alpha
                 return super().negamax(depth, alpha, beta, ply, can_null)
 
@@ -383,8 +384,13 @@ class TestSearch(unittest.TestCase):
         pos.evaluate = lambda: 100
         searcher = NullHashSearcher(pos, TranspositionTable(1), config=config)
         searcher.null_hash = None
+        searcher.null_context = None
+        original_context = pos.rep_context
         searcher.negamax(3, 9, 10, 1)
         self.assertIsNotNone(searcher.null_hash)
         expected = compute_zobrist(pos.board, "w", pos.castling, -1)
         self.assertEqual(searcher.null_hash, expected)
+        from pychess_engine.position import repetition_context_reset
+        self.assertEqual(searcher.null_context, repetition_context_reset(searcher.null_hash))
+        self.assertEqual(pos.rep_context, original_context)
 
