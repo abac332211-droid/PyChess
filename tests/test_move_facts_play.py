@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from educational_arrows import server as app
-from educational_arrows.server import move_facts, play_payload, StaleRequestError
+from educational_arrows.server import move_facts, play_payload, undo_payload, StaleRequestError
 from pychess_engine.position import Position, uci_to_move
 
 
@@ -116,6 +116,48 @@ class TestPlayPayload(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "engine failure"):
                 play_payload(payload)
         self.assertEqual(payload["fen"], app.START_FEN)
+
+
+class TestUndoPayload(unittest.TestCase):
+    @staticmethod
+    def position_for(history):
+        position = Position(app.START_FEN, strict_fen=True)
+        for index, token in enumerate(history):
+            move = uci_to_move(position, token)
+            if move is None:
+                raise AssertionError(f"Invalid fixture move at {index}: {token}")
+            position.make_move(move)
+        return position
+
+    def test_undo_rewinds_the_human_move_and_black_reply_together(self):
+        history = ["e2e4", "e7e5", "g1f3", "b8c6"]
+        current = self.position_for(history)
+        expected = self.position_for(history[:-2])
+        result = undo_payload({"fen": current.to_fen(), "history": history})
+        self.assertEqual(result["fen"], expected.to_fen())
+        self.assertEqual(result["history"], history[:-2])
+        self.assertEqual(result["pliesUndone"], 2)
+        self.assertIsNone(result["status"])
+
+    def test_undo_rewinds_only_the_final_white_move_after_checkmate(self):
+        # Scholar's mate: the final white move ends the game before Black replies.
+        history = ["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"]
+        current = self.position_for(history)
+        self.assertEqual(current.turn, "b")
+        self.assertTrue(current.in_check())
+        self.assertFalse(current.has_legal_move())
+        expected = self.position_for(history[:-1])
+        result = undo_payload({"fen": current.to_fen(), "history": history})
+        self.assertEqual(result["fen"], expected.to_fen())
+        self.assertEqual(result["history"], history[:-1])
+        self.assertEqual(result["pliesUndone"], 1)
+        self.assertIn("لم يصدر رد", result["message"])
+
+    def test_undo_rejects_unknown_or_empty_history(self):
+        with self.assertRaisesRegex(ValueError, "history"):
+            undo_payload({"fen": app.START_FEN})
+        with self.assertRaisesRegex(ValueError, "no moves"):
+            undo_payload({"fen": app.START_FEN, "history": []})
 
 
 if __name__ == "__main__":
