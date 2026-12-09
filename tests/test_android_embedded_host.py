@@ -9,8 +9,20 @@ from educational_arrows import server as app
 
 
 class TestAndroidEmbeddedHost(unittest.TestCase):
+    def test_android_embedded_assets_match_the_web_source_assets(self):
+        repository_root = Path(__file__).resolve().parents[1]
+        web_root = repository_root / "web"
+        android_root = repository_root / "android/app/src/main/assets/www"
+        for name in ("app.js", "index.html", "style.css"):
+            with self.subTest(asset=name):
+                self.assertEqual(
+                    (android_root / name).read_bytes(),
+                    (web_root / name).read_bytes(),
+                    f"Android's embedded {name} must remain byte-identical to web/{name}",
+                )
+
     def test_stale_activity_stop_cannot_shutdown_a_newer_owner(self):
-        web_root = Path(__file__).resolve().parents[1] / "web"
+        web_root = Path(__file__).resolve().parents[1] / "android/app/src/main/assets/www"
         old_url = android_host.start(str(web_root), 0, "activity-old")
         new_url = android_host.start(str(web_root), 0, "activity-new")
         self.assertEqual(old_url, new_url, "the newer Activity should adopt the running server")
