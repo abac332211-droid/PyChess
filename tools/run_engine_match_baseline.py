@@ -207,7 +207,7 @@ def build_fastchess_command(
         "-pgnout",
         f"file={fastchess_quote(pgn_path.resolve())}",
         "notation=uci", "append=false", "nodes=true", "nps=true", "pv=true",
-        "-event", fastchess_quote(event),
+        "-event", event,
         "-output", "format=fastchess",
         "-strict",
     ])
