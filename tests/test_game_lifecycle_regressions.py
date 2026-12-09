@@ -71,22 +71,14 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             pos.make_move(uci_to_move(pos, token))
         self.assertEqual(pos.turn, "w")
 
-        completed_analysis = {
-            "bestmove": "f6g8",
-            "info": {
-                "score": {"kind": "cp", "value": 25},
-                "depth": 4,
-                "multipv": 1,
-            },
-        }
-        with patch.object(server.ENGINE, "best_move_analysis", return_value=completed_analysis) as analyse:
+        with patch.object(server.ENGINE, "best_move", return_value="f6g8") as best:
             result = server.play_payload({
                 "fen": pos.to_fen(),
                 "history": history,
                 "move": "f3g1",
                 "depth": 4,
             })
-        analyse.assert_called_once()
+        best.assert_called_once()
         self.assertEqual(result["engineMove"], "f6g8")
         self.assertEqual(result["status"], "fivefold_repetition")
         self.assertEqual(result["history"][-2:], ["f3g1", "f6g8"])
