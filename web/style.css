@@ -172,3 +172,14 @@ button, select { font: inherit; }
   .arrow-label { font-size: 13px; }
   .move-list { max-height: 320px; }
 }
+
+.game-history, .draw-claims { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.game-history h3, .draw-claims h3 { margin: 0 0 8px; font-size: 13px; }
+.game-history p, .draw-claims p { margin: 6px 0; color: #63736b; font-size: 11px; line-height: 1.7; }
+.game-moves { display: grid; grid-template-columns: 1fr; gap: 5px; max-height: 180px; overflow-y: auto; padding: 0 22px 0 0; margin: 0; }
+.game-moves li { color: #344c40; direction: ltr; text-align: left; font-size: 12px; font-variant-numeric: tabular-nums; }
+.game-moves .muted { color: #87928b; direction: rtl; text-align: right; list-style: none; }
+.draw-claim-buttons { display: grid; gap: 6px; margin-top: 8px; }
+.draw-claim-button { min-height: 36px; padding: 7px 10px; border: 1px solid #d8c99b; border-radius: 7px; background: #fff9e9; color: #69501a; cursor: pointer; font: inherit; font-size: 11px; text-align: right; }
+.draw-claim-button:focus-visible { outline: 3px solid #bd9a3d; outline-offset: 2px; }
+.game-result { margin-top: 10px !important; padding: 9px; border-radius: 7px; background: #eef5ef; color: #285b3e !important; font-weight: 700; }
