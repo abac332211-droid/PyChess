@@ -7,7 +7,7 @@ import chess.pgn
 
 from tools.run_engine_match_baseline import (
     OPENING_LINES,
-    fastchess_quote,
+    fastchess_arg_value,
     build_fastchess_command,
     default_epd_lines,
     validate_epd_lines,
@@ -30,11 +30,9 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_epd_lines(["this is not an EPD position"])
 
-    def test_fastchess_values_are_quoted_for_paths_with_spaces(self):
-        quoted = fastchess_quote('C:\\Program Files\\PyChess')
-        self.assertTrue(quoted.startswith('"'))
-        self.assertTrue(quoted.endswith('"'))
-        self.assertIn("Program Files", quoted)
+    def test_fastchess_argv_keeps_paths_with_spaces_as_one_raw_value(self):
+        path = 'C:\\Program Files\\PyChess'
+        self.assertEqual(fastchess_arg_value(path), path)
 
     def test_command_pins_fair_shared_engine_settings_and_colour_pairs(self):
         with tempfile.TemporaryDirectory() as directory:
