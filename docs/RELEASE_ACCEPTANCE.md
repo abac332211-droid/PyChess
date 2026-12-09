@@ -133,6 +133,22 @@ do not prove the elimination of every possible graph-history interaction in
 all search heuristics, extensions, null moves and history-dependent pruning.
 Continue treating deeper GHI analysis as a review item.
 
+## Static Exchange Evaluation (SEE)
+
+SEE is used for capture ordering only. It follows the least valuable legal
+attacker on the contested square, recomputes x-rays after each recapture,
+rejects recaptures that expose the moving side's king, and accounts for
+en-passant and promotion material. It does not yet prune captures or claim a
+complete minimax of all alternative exchange sequences.
+
+Reference tests cover undefended captures, losing exchanges, rook x-rays,
+pinned recapturers, en-passant discovered lines, capture promotions, caller
+position immutability, and the move-ordering band for losing captures. A paired
+CI benchmark compares the prior MVV-LVA ordering with SEE ordering on fixed
+start, Italian and Scandinavian positions at a fixed depth. Node count, NPS,
+elapsed time, best move and principal variation are measured separately. No
+Elo or playing-strength improvement is claimed from the benchmark alone.
+
 ## Required validation
 
 The CI workflow runs the current and new Python tests on both supported
