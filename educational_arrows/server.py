@@ -1317,6 +1317,10 @@ def play_payload(payload: dict) -> dict:
             status = pos.automatic_draw_status()
 
     game = _game_status(pos) if status is None else {"status": status, "claimOptions": []}
+    legacy_draws = draw_claim_options(pos) if status is None else {
+        "claimable": {"threefold": False, "fiftyMove": False},
+        "claimMoves": {"threefold": [], "fiftyMove": []},
+    }
     messages = {
         "checkmate": "انتهت المباراة بكش مات",
         "stalemate": "وصلت المباراة إلى جمود",
@@ -1336,6 +1340,10 @@ def play_payload(payload: dict) -> dict:
         "message": messages.get(status),
         "drawClaimedByEngine": draw_claimed_by_engine,
         "claimOptions": game.get("claimOptions", []),
+        "halfmoveClock": pos.halfmove,
+        "repetitionCount": pos.repetition_count(),
+        "claimable": legacy_draws["claimable"],
+        "claimMoves": legacy_draws["claimMoves"],
     }
 
 
