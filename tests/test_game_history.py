@@ -23,9 +23,10 @@ class RecordingEngine:
 
     def best_move(
         self, fen, depth=4, client_id=None, request_id=None,
-        history=None, start_fen=None,
+        history=None, start_fen=None, moves=None,
     ):
-        self.play_history = None if history is None else list(history)
+        effective_history = history if history is not None else moves
+        self.play_history = None if effective_history is None else list(effective_history)
         self.play_start_fen = start_fen
         return "a7a6"
 
@@ -62,7 +63,7 @@ class TestGameHistoryPropagation(unittest.TestCase):
                 self.best_move_called = False
 
             def best_move_analysis(self, current_fen, depth=4, client_id=None,
-                                   request_id=None, history=None, start_fen=None):
+                                   request_id=None, history=None, start_fen=None, moves=None):
                 position = Position(current_fen)
                 legal = position.legal_moves()
                 self.assert_nonempty = bool(legal)
@@ -98,7 +99,7 @@ class TestGameHistoryPropagation(unittest.TestCase):
 
         class IncompleteClaimEngine:
             def best_move_analysis(self, current_fen, depth=4, client_id=None,
-                                   request_id=None, history=None, start_fen=None):
+                                   request_id=None, history=None, start_fen=None, moves=None):
                 position = Position(current_fen)
                 legal = position.legal_moves()
                 return {
@@ -187,9 +188,9 @@ class TestGameHistoryPropagation(unittest.TestCase):
                 self.history = None
 
             def best_move(self, fen, depth=4, client_id=None, request_id=None,
-                          history=None, start_fen=None):
+                          history=None, start_fen=None, moves=None):
                 self.start_fen = start_fen
-                self.history = history
+                self.history = history if history is not None else moves
                 self.position = Position(fen)
                 return "e8f8"
 
