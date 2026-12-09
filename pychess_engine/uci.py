@@ -11,6 +11,8 @@ from .search import Searcher, SearchConfig
 from .syzygy import SyzygyManager
 from .tt import MAX_HASH_MB, TranspositionTable
 
+MAX_MOVE_OVERHEAD_MS = 5000
+
 _GO_KEYWORDS = {
     "searchmoves", "ponder", "wtime", "btime", "winc", "binc",
     "movestogo", "depth", "nodes", "mate", "movetime", "infinite",
@@ -300,7 +302,7 @@ def handle_setoption(engine, tokens, error_stream=None):
         engine.ponder = value.lower() in ("true", "1")
     elif name == "move overhead":
         try:
-            engine.move_overhead_ms = max(0, int(value))
+            engine.move_overhead_ms = max(0, min(int(value), MAX_MOVE_OVERHEAD_MS))
         except ValueError:
             pass
     elif name == "evalfile":
@@ -338,7 +340,7 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
                 print("option name Ponder type check default false", file=output_stream)
                 print("option name OwnBook type check default true", file=output_stream)
                 print("option name Deterministic type check default false", file=output_stream)
-                print("option name Move Overhead type spin default 30 min 0 max 5000", file=output_stream)
+                print(f"option name Move Overhead type spin default 30 min 0 max {MAX_MOVE_OVERHEAD_MS}", file=output_stream)
                 print("option name SyzygyPath type string default <empty>", file=output_stream)
                 print("option name EvalFile type string default <empty>", file=output_stream)
                 print("uciok", file=output_stream)
