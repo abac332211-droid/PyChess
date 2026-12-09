@@ -248,16 +248,41 @@ class Position:
 
         Search nodes pass their already generated legal move list and set
         assume_nonterminal=True after checking mate/stalemate and automatic
-        draws. The announced move is tested transactionally and never remains
-        applied to the live position.
+        draws. A cheap history precheck avoids simulating every move at ordinary
+        nodes where no announced repetition is mathematically possible.
         """
         if not assume_nonterminal and self.automatic_draw_status() is not None:
             return False
         if self.is_threefold() or self.halfmove >= 100:
             return True
 
+        max_back = min(
+            max(0, len(self.history) - 1 - self.rep_floor),
+            max(0, self.halfmove),
+        )
+        seen_hashes = set()
+        announced_repetition_possible = False
+        # The announced child has the opposite side to move. Its same-turn
+        # ancestors are therefore at odd distances from the current position.
+        for back in range(1, max_back + 1, 2):
+            position_hash = self.history[-1 - back]
+            if position_hash in seen_hashes:
+                announced_repetition_possible = True
+                break
+            seen_hashes.add(position_hash)
+
+        announced_fifty_possible = self.halfmove >= 99
+        if not announced_fifty_possible and not announced_repetition_possible:
+            return False
+
         moves = self.legal_moves() if legal_moves is None else legal_moves
         for move in moves:
+            frm, to, _ = move
+            piece = self.board[frm]
+            # Pawn moves and captures zero the clock and reset the reversible
+            # repetition window; neither can announce one of these claims.
+            if piece.upper() == "P" or self.board[to] != ".":
+                continue
             undo = self.make_move(move)
             try:
                 # A move that immediately ends the game (mate/stalemate), or
@@ -270,7 +295,11 @@ class Position:
                     or self.halfmove >= 150
                 ):
                     continue
-                if self.is_threefold() or self.halfmove >= 100:
+                if (
+                    announced_fifty_possible and self.halfmove >= 100
+                ) or (
+                    announced_repetition_possible and self.is_threefold()
+                ):
                     return True
             finally:
                 self.unmake_move(move, undo)
