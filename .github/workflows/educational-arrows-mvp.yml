@@ -6,6 +6,7 @@ on:
       - feature/educational-arrows-mvp
       - fix/engineering-remediation
       - feat/opponent-difficulty-2026-12-09
+      - feat/play-undo-2026-12-09
       - hardening/tt-uci-atomic-2026-12-08
       - hardening/release-acceptance-gates-2026-12-08
   pull_request:
