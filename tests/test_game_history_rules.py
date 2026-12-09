@@ -76,6 +76,21 @@ class GameHistoryTests(unittest.TestCase):
         self.assertEqual(result["moves"], moves)
         self.assertEqual(result["fen"], pos.to_fen())
 
+    def test_claimed_result_is_revalidated_after_page_reload(self):
+        pos, moves = replay_game_history(KNIGHT_LOOP * 2)
+        claimed = claim_draw_payload({
+            "fen": pos.to_fen(),
+            "moves": moves,
+            "kind": "threefold",
+        })
+        restored = game_state_payload({
+            "fen": claimed["fen"],
+            "moves": claimed["moves"],
+            "claim": claimed["claim"],
+        })
+        self.assertEqual(restored["status"], "threefold_claim")
+        self.assertEqual(restored["claim"], claimed["claim"])
+
     def test_play_round_trip_returns_both_moves_and_complete_history(self):
         with patch("educational_arrows.server.ENGINE.best_move", return_value="e7e5"):
             result = play_payload({
