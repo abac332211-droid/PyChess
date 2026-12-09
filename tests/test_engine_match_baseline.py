@@ -11,6 +11,7 @@ from tools.run_engine_match_baseline import (
     build_fastchess_command,
     default_epd_lines,
     validate_epd_lines,
+    validate_fastchess_warnings,
     validate_match_pgn,
 )
 
@@ -71,6 +72,60 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
         event_index = command.index("-event")
         self.assertEqual(command[event_index + 1], "PyChess baseline pilot")
 
+
+    def test_command_does_not_use_strict_all_warnings_fatal_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline = root / "baseline"
+            candidate = root / "candidate"
+            baseline.mkdir()
+            candidate.mkdir()
+            command = build_fastchess_command(
+                fastchess="fastchess",
+                python="/usr/bin/python3.12",
+                baseline_name="baseline-engine",
+                baseline_dir=baseline,
+                candidate_name="candidate-engine",
+                candidate_dir=candidate,
+                epd_path=root / "openings.epd",
+                pgn_path=root / "match.pgn",
+                rounds=1,
+                nodes_per_move=10000,
+                hash_mb=32,
+                concurrency=1,
+                seed=20261209,
+                event="PV warning policy test",
+            )
+        self.assertNotIn("-strict", command)
+
+    def test_only_known_baseline_pv_repetition_warning_is_allowed(self):
+        baseline = "PyChess-baseline-ba76826"
+        warning = (
+            "Warning; PV continues after threefold repetition - "
+            f"move f7e7 from {baseline}"
+        )
+        result = validate_fastchess_warnings(
+            warning + "\n", "", baseline_name=baseline
+        )
+        self.assertEqual(result["accepted_count"], 1)
+        self.assertEqual(result["accepted"][0]["engine"], baseline)
+        self.assertEqual(result["accepted"][0]["move"], "f7e7")
+
+    def test_unknown_or_candidate_repetition_warnings_are_rejected(self):
+        baseline = "PyChess-baseline-ba76826"
+        candidate = "PyChess-candidate-1234567"
+        with self.assertRaisesRegex(ValueError, "Unapproved"):
+            validate_fastchess_warnings(
+                "Warning; unexpected condition\n", "", baseline_name=baseline
+            )
+        candidate_warning = (
+            "Warning; PV continues after threefold repetition - "
+            f"move f7e7 from {candidate}"
+        )
+        with self.assertRaisesRegex(ValueError, "not from the pinned baseline"):
+            validate_fastchess_warnings(
+                candidate_warning, "", baseline_name=baseline
+            )
 
     def test_pgn_validation_requires_complete_two_colour_pair_and_scores_candidate(self):
         fen, _epd = validate_epd_lines([default_epd_lines()[0]])[0]
