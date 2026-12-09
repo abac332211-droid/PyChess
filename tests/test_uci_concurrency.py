@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from pychess_engine.position import Position, move_to_uci, uci_to_move
 from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, parse_position_command, stop_active_search, uci_loop
