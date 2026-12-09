@@ -260,6 +260,9 @@ def main():
 
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
+            # The previous scenario deliberately persisted play mode across reload;
+            # switch back to teaching mode so the next square selection starts /api/analyze.
+            page.locator("#mode-teach").click()
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__delayNextAnalysis = true;
