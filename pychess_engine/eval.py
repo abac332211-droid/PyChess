@@ -1,4 +1,4 @@
-import importlib.util
+import ast
 import math
 import sys
 from .constants import START_FEN, TOTAL_PHASE, PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, PST_EG
@@ -101,18 +101,99 @@ def reset_eval_defaults():
     CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
 
 
+MAX_EVAL_FILE_BYTES = 256 * 1024
+MAX_EVAL_AST_NODES = 20_000
+_EVAL_ASSIGNMENTS = {"PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"}
+
+
+def _safe_evalfile_value(node, variables=None):
+    """Evaluate a small, non-executable literal subset used by tuning files."""
+    variables = variables or {}
+    if isinstance(node, ast.Name) and node.id in variables:
+        return variables[node.id]
+
+    # Preserve the common data-only PST idiom:
+    # {piece: [0] * 64 for piece in "PNBRQK"}
+    if isinstance(node, ast.DictComp):
+        if len(node.generators) != 1:
+            raise ValueError("EvalFile dictionary comprehensions must have one generator")
+        generator = node.generators[0]
+        if (
+            generator.is_async
+            or generator.ifs
+            or not isinstance(generator.target, ast.Name)
+            or not isinstance(generator.iter, ast.Constant)
+            or not isinstance(generator.iter.value, str)
+            or len(generator.iter.value) > 6
+        ):
+            raise ValueError("EvalFile dictionary comprehension is not a permitted literal")
+        result = {}
+        for item in generator.iter.value:
+            scoped = dict(variables)
+            scoped[generator.target.id] = item
+            key = _safe_evalfile_value(node.key, scoped)
+            if key in result:
+                raise ValueError("EvalFile dictionary comprehension has duplicate keys")
+            result[key] = _safe_evalfile_value(node.value, scoped)
+        return result
+
+    # Permit bounded list/tuple/string repetition for compact 64-square tables.
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        left = _safe_evalfile_value(node.left, variables)
+        right = _safe_evalfile_value(node.right, variables)
+        if isinstance(left, (list, tuple, str)) and type(right) is int and 0 <= right <= 64:
+            return left * right
+        if isinstance(right, (list, tuple, str)) and type(left) is int and 0 <= left <= 64:
+            return right * left
+        raise ValueError("EvalFile repetition must be a literal sequence multiplied by 0..64")
+    return ast.literal_eval(node)
+
+
+def _read_evalfile_data(path):
+    with open(path, "rb") as handle:
+        payload = handle.read(MAX_EVAL_FILE_BYTES + 1)
+    if len(payload) > MAX_EVAL_FILE_BYTES:
+        raise ValueError(f"EvalFile exceeds {MAX_EVAL_FILE_BYTES} bytes")
+    source = payload.decode("utf-8")
+    tree = ast.parse(source, filename=str(path), mode="exec")
+    if sum(1 for _ in ast.walk(tree)) > MAX_EVAL_AST_NODES:
+        raise ValueError(f"EvalFile exceeds {MAX_EVAL_AST_NODES} syntax nodes")
+
+    staged = {}
+    for index, statement in enumerate(tree.body):
+        if (
+            index == 0
+            and isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Constant)
+            and isinstance(statement.value.value, str)
+        ):
+            continue  # Optional module docstring.
+        if (
+            not isinstance(statement, ast.Assign)
+            or len(statement.targets) != 1
+            or not isinstance(statement.targets[0], ast.Name)
+        ):
+            raise ValueError(
+                "EvalFile accepts only literal assignments; imports, calls and executable statements are forbidden"
+            )
+        name = statement.targets[0].id
+        if name not in _EVAL_ASSIGNMENTS:
+            raise ValueError(f"Unsupported EvalFile assignment: {name}")
+        if name in staged:
+            raise ValueError(f"Duplicate EvalFile assignment: {name}")
+        staged[name] = _safe_evalfile_value(statement.value)
+    missing = _EVAL_ASSIGNMENTS.difference(staged)
+    if missing:
+        raise ValueError(f"Missing EvalFile assignments: {', '.join(sorted(missing))}")
+    return staged
+
+
 def load_eval_file(path):
     global CURRENT_VALUES_MG, CURRENT_VALUES_EG, CURRENT_PST_MG, CURRENT_PST_EG
     try:
-        spec = importlib.util.spec_from_file_location("_tuned_eval", path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot load {path}")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        # Never import/execute a tuning file. Accept only bounded literal data.
+        source_data = _read_evalfile_data(path)
         required = "PNBRQK"
-        for name in ("PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"):
-            if not hasattr(mod, name):
-                raise ValueError(f"Missing {name}")
 
         def valid_number(value, minimum, maximum):
             return (
@@ -124,7 +205,7 @@ def load_eval_file(path):
 
         staged_values = []
         for name in ("PIECE_VALUES_MG", "PIECE_VALUES_EG"):
-            source = getattr(mod, name)
+            source = source_data[name]
             if not isinstance(source, dict):
                 raise ValueError(f"{name} must be a mapping")
             staged = {}
@@ -138,7 +219,7 @@ def load_eval_file(path):
 
         staged_tables = []
         for name in ("PST_MG", "PST_EG"):
-            source = getattr(mod, name)
+            source = source_data[name]
             if not isinstance(source, dict):
                 raise ValueError(f"{name} must be a mapping")
             staged = {}
@@ -157,7 +238,7 @@ def load_eval_file(path):
         # Mutate global evaluation state only after every value and table passed.
         CURRENT_VALUES_MG, CURRENT_VALUES_EG = staged_values
         CURRENT_PST_MG, CURRENT_PST_EG = staged_tables
-        print(f"info string loaded eval from {path}", file=sys.stderr)
+        print(f"info string loaded EvalFile data from {path}", file=sys.stderr)
         return True
     except Exception as exc:
         print(f"info string eval load failed: {exc}", file=sys.stderr)
