@@ -122,4 +122,20 @@ The first executed tournament, [run 48279710504](https://github.com/abac332211-d
 
 All captured instances identify the pinned **main baseline** engine, not the candidate. Fastchess documents that `-strict` exits with code 1 on any warning; the runner had enabled that global switch. Therefore the failure identifies an overly broad warning-fatal policy combined with a known baseline PV-reporting warning. It is not a completed match, a candidate loss, or a strength result. The run's incomplete PGN is not scored.
 
-The runner is now being corrected to remove the global `-strict` switch and apply a narrow, explicit warning allowlist: only this PV-after-threefold warning from the exact baseline engine name is tolerated and recorded in the manifest. Unknown warnings, malformed warning lines, or the same warning from the candidate are rejected. Even with that allowlist, the run is accepted only if Fastchess exits successfully and the PGN validator confirms all 40 completed games, all 20 opening positions, and both colour assignments for every opening. See the upstream [Fastchess manual](https://github.com/Disservin/fastchess/blob/master/man.md#testing--debugging), which defines the all-warnings-fatal behaviour of `-strict`.
+The runner now removes the global `-strict` switch and applies a narrow, explicit warning allowlist: only this PV-after-threefold warning from the exact baseline engine name is tolerated and recorded in the manifest. Unknown warnings, malformed warning lines, or the same warning from the candidate are rejected. A run is accepted only if Fastchess exits successfully and the PGN validator confirms all 40 completed games, all 20 opening positions, and both colour assignments for every opening. See the upstream [Fastchess manual](https://github.com/Disservin/fastchess/blob/master/man.md#testing--debugging), which defines the all-warnings-fatal behaviour of `-strict`.
+
+### First completed matched-engine pilot
+
+The first completed pilot is [workflow run 48281269533](https://github.com/abac332211-droid/PyChess/actions/runs/48281269533), comparing baseline `ba76826c53344c94bb18b6bb6774617c80f2d675` with candidate `2ba22c073d16caf21188d91f7f1fdaacb874cbfa`. Fastchess completed all 40 games across 20 colour-paired openings and the PGN validator accepted the match.
+
+| Candidate result | Games |
+|---|---:|
+| Wins | 15 |
+| Draws | 5 |
+| Losses | 20 |
+| Points | 17.5 / 40 |
+| Score | 43.75% |
+
+This is an unfavourable pilot signal against the pinned `main` baseline, not a statistically conclusive strength result. No Elo estimate or SPRT conclusion is claimed. The match was deterministic, node-limited to 10,000 nodes per move, with both engines receiving the same Hash option (32 MB requested; the engine reports 19.0 MB allocated), Threads=1, OwnBook=false, and the same Python 3.12 interpreter. The candidate scored 9/20 as White and 8.5/20 as Black, so the result is not explained by a single colour assignment. The 13 accepted repetition-PV warnings were all emitted by the baseline engine.
+
+The next step is to isolate engine changes and run controlled ablation matches before proposing any strength-oriented change. Do not infer that the entire development branch is stronger than `main`, and do not merge the mixed-scope branch based on this pilot.
