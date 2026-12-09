@@ -25,7 +25,21 @@ _HTTPD = None
 _HTTP_THREAD = None
 _HOST_SESSION_ID = None
 _HOST_SESSION_COUNTER = 0
+_HOST_STOPPING = True
+_REQUEST_SOCKET_TIMEOUT_SECONDS = 15
 _ORIGINAL_ENSURE_STARTED = app.EngineBridge._ensure_started
+
+
+class _DrainingThreadingHTTPServer(ThreadingHTTPServer):
+    """Wait for accepted request handlers to finish before restoring the engine bridge."""
+
+    daemon_threads = False
+    block_on_close = True
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(_REQUEST_SOCKET_TIMEOUT_SECONDS)
+        return request, client_address
 
 
 class _QueueReader:
@@ -144,6 +158,8 @@ class _InProcessUCIProcess:
 
 
 def _ensure_started_in_process(self):
+    if _HOST_STOPPING:
+        raise RuntimeError("Android embedded host is stopping")
     session = self.session
     if session is not None and session["process"].poll() is None and session.get("ready"):
         return session
@@ -192,7 +208,7 @@ def _ensure_started_in_process(self):
 
 def start(web_root: str, port: int = 18765, session_id: str | None = None) -> str:
     """Start the loopback server and assign ownership to the calling activity."""
-    global _HTTPD, _HTTP_THREAD, _HOST_SESSION_ID, _HOST_SESSION_COUNTER
+    global _HTTPD, _HTTP_THREAD, _HOST_SESSION_ID, _HOST_SESSION_COUNTER, _HOST_STOPPING
     with _SERVER_LOCK:
         if session_id is None:
             _HOST_SESSION_COUNTER += 1
@@ -201,6 +217,7 @@ def start(web_root: str, port: int = 18765, session_id: str | None = None) -> st
         if _HTTPD is not None:
             # A newly-created Activity may adopt the still-running in-process
             # server. Any delayed stop from its predecessor then becomes stale.
+            _HOST_STOPPING = False
             _HOST_SESSION_ID = session_id
             return f"http://127.0.0.1:{_HTTPD.server_address[1]}/"
 
@@ -209,13 +226,14 @@ def start(web_root: str, port: int = 18765, session_id: str | None = None) -> st
             raise FileNotFoundError(f"PyChess web assets not found in {root}")
 
         app.WEB_ROOT = root
+        _HOST_STOPPING = False
         app.EngineBridge._ensure_started = _ensure_started_in_process
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
+            httpd = _DrainingThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
         except Exception:
+            _HOST_STOPPING = True
             app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
             raise
-        httpd.daemon_threads = True
         thread = threading.Thread(
             target=httpd.serve_forever,
             name="pychess-android-http",
@@ -227,8 +245,8 @@ def start(web_root: str, port: int = 18765, session_id: str | None = None) -> st
 
 
 def stop(session_id: str | None = None) -> bool:
-    """Stop only the owned session, keeping close/rebind atomic with start()."""
-    global _HTTPD, _HTTP_THREAD, _HOST_SESSION_ID
+    """Stop the owned session, drain accepted handlers, then allow a later start."""
+    global _HTTPD, _HTTP_THREAD, _HOST_SESSION_ID, _HOST_STOPPING
     with _SERVER_LOCK:
         if session_id is not None and session_id != _HOST_SESSION_ID:
             return False
@@ -236,16 +254,26 @@ def stop(session_id: str | None = None) -> bool:
         if httpd is None:
             return False
 
-        # Keep the lifecycle lock until the socket is closed, the UCI worker
-        # has shut down, and the serve_forever thread has exited. A new start()
-        # cannot bind the same port during this interval.
-        httpd.shutdown()
-        httpd.server_close()
-        app.ENGINE.close()
-        app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2.0)
-        _HTTPD = None
-        _HTTP_THREAD = None
-        _HOST_SESSION_ID = None
+        # Close the engine-start gate before cancellation. Requests accepted
+        # before shutdown but not yet inside EngineBridge must not fall through
+        # to the desktop subprocess implementation after the bridge is closed.
+        _HOST_STOPPING = True
+        try:
+            httpd.shutdown()
+        finally:
+            try:
+                app.ENGINE.close()
+            finally:
+                try:
+                    # Non-daemon request workers are joined here. The socket
+                    # timeout bounds idle local clients; accepted handlers that
+                    # need the engine now fail closed through the gate above.
+                    httpd.server_close()
+                finally:
+                    app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+                    if thread is not None and thread is not threading.current_thread():
+                        thread.join(timeout=2.0)
+                    _HTTPD = None
+                    _HTTP_THREAD = None
+                    _HOST_SESSION_ID = None
         return True
