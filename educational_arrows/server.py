@@ -23,7 +23,7 @@ from pychess_engine.position import Position, move_to_uci, uci_to_move
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 SQUARE_RE = re.compile(r"^[a-h][1-8]$")
 MAX_REQUEST_BYTES = 32768
-MAX_GAME_HISTORY_PLY = 512
+MAX_GAME_HISTORY_PLY = 2048
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
 
