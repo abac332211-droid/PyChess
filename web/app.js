@@ -63,13 +63,6 @@ function restoreGameState() {
     if (!saved || typeof saved.fen !== "string") return;
     if (saved.mode !== "teach" && saved.mode !== "play") return;
     if (saved.history !== null && !Array.isArray(saved.history)) return;
-    if (Number.isInteger(saved.opponentLevel) && saved.opponentLevel >= 1 && saved.opponentLevel <= 5) {
-      state.opponentLevel = saved.opponentLevel;
-    }
-    $("opponent-level").value = String(state.opponentLevel);
-    $("depth-row").hidden = state.mode === "play";
-    $("opponent-level-row").hidden = state.mode !== "play";
-    $("opponent-level-note").hidden = state.mode !== "play";
     if (Array.isArray(saved.history) && saved.history.some(move =>
       typeof move !== "string" || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)
     )) return;
@@ -86,6 +79,13 @@ function restoreGameState() {
     $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
     $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
     $("play-help").hidden = state.mode !== "play";
+    if (Number.isInteger(saved.opponentLevel) && saved.opponentLevel >= 1 && saved.opponentLevel <= 5) {
+      state.opponentLevel = saved.opponentLevel;
+    }
+    $("opponent-level").value = String(state.opponentLevel);
+    $("depth-row").hidden = state.mode === "play";
+    $("opponent-level-row").hidden = state.mode !== "play";
+    $("opponent-level-note").hidden = state.mode !== "play";
   } catch (_) {
     // Invalid saved state is ignored and the new-game position is retained.
   }
