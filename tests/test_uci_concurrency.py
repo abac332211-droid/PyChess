@@ -5,8 +5,7 @@ import threading
 import unittest
 from contextlib import redirect_stdout
 
-from pychess_engine.position import Position
-from pychess_engine.position import move_to_uci
+from pychess_engine.position import Position, move_to_uci, uci_to_move
 from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, parse_position_command, stop_active_search, uci_loop
 
 
@@ -36,6 +35,41 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertLessEqual(parse_go(pos, "go wtime 40 btime 5000".split(), move_overhead_ms=30)["time"], 0.010)
         self.assertGreater(parse_go(pos, "go btime 5000".split(), move_overhead_ms=30)["time"], 0.5)
         self.assertEqual(parse_go(pos, "go depth 5".split(), move_overhead_ms=30)["time"], float("inf"))
+
+    def test_evalfile_empty_restores_default_weights(self):
+        from pychess_engine import eval as eval_mod
+
+        engine = EngineState()
+        fen = "4k3/8/8/8/8/8/7P/4K3 w - - 0 1"
+        default_score = Position(fen).evaluate()
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n")
+            f.write("PIECE_VALUES_EG = {'P':777,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n")
+            path = f.name
+        try:
+            handle_setoption(engine, f"setoption name EvalFile value {path}".split())
+            self.assertNotEqual(Position(fen).evaluate(), default_score)
+            handle_setoption(engine, "setoption name EvalFile value <empty>".split())
+            self.assertEqual(Position(fen).evaluate(), default_score)
+        finally:
+            os.remove(path)
+            eval_mod.reset_eval_defaults()
+
+    def test_search_worker_failure_still_returns_a_legal_bestmove(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        output = io.StringIO()
+        with patch("pychess_engine.uci.Searcher.search_with_pv", side_effect=RuntimeError("injected search failure")):
+            with redirect_stdout(output):
+                searcher = handle_go(engine, pos, parse_go(pos, "go depth 2".split()))
+                self.assertTrue(searcher.done_event.wait(timeout=2.0))
+        lines = output.getvalue().splitlines()
+        self.assertTrue(any("search failed: RuntimeError: injected search failure" in line for line in lines))
+        best_lines = [line for line in lines if line.startswith("bestmove ")]
+        self.assertEqual(len(best_lines), 1)
+        self.assertIsNotNone(uci_to_move(pos, best_lines[0].split()[1]))
 
     def test_ponder_option_controls_bestmove_ponder_advertisement(self):
         pos = Position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3")

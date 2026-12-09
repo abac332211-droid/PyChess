@@ -136,6 +136,14 @@ class TestHttpHandler(unittest.TestCase):
         self.assertEqual(status_502, 502)
         self.assertEqual(status_504, 504)
 
+    def test_claim_draw_endpoint_rejects_unclaimable_position(self):
+        status, _, body = self.request(
+            "POST", "/api/claim-draw",
+            {"fen": app.START_FEN, "historyBaseFen": app.START_FEN, "history": []},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("لا يوجد حق", json.loads(body)["error"])
+
     def test_cancel_requires_request_identity(self):
         status, _, _ = self.request("POST", "/api/cancel", {})
         self.assertEqual(status, 400)

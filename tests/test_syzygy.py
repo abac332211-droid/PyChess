@@ -156,6 +156,29 @@ class TestSyzygy(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertFalse(dtz_called.is_set())
 
+    def test_root_wdl_probe_uses_zeroed_clock_but_preserves_real_clock(self):
+        seen_clocks = []
+
+        class ClockAwareReader(_FakeReader):
+            def probe_wdl(self, board):
+                seen_clocks.append(board.halfmove_clock)
+                if board.halfmove_clock != 0:
+                    raise AssertionError("WDL probe requires a zeroing position")
+                return 0
+
+            def probe_dtz(self, board):
+                raise AssertionError("DTZ is not needed for drawn WDL")
+
+        mgr = SyzygyManager()
+        mgr.reader = ClockAwareReader(lambda board: 0)
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 20 50")
+        move, score = mgr.probe_root(pos)
+        self.assertIsNotNone(move)
+        self.assertEqual(score, 0)
+        self.assertTrue(seen_clocks)
+        self.assertEqual(set(seen_clocks), {0})
+        self.assertEqual(pos.halfmove, 20)
+
     def test_root_probe_honors_stop_after_blocking_wdl_read(self):
         entered, release = threading.Event(), threading.Event()
 

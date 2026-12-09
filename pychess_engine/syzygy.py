@@ -125,7 +125,11 @@ class SyzygyManager:
                 if board.is_checkmate():
                     return m, MATE - 1
                 try:
-                    wdl_opp = self.reader.probe_wdl(board)
+                    # Probe WDL on a zeroing position, while retaining the
+                    # actual clock for DTZ and the explicit rule-50 adjustment.
+                    wdl_board = board.copy(stack=False)
+                    wdl_board.halfmove_clock = 0
+                    wdl_opp = self.reader.probe_wdl(wdl_board)
                 except Exception:
                     return None, None
                 if stop_check is not None and stop_check():
