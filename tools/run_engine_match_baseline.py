@@ -207,9 +207,62 @@ def build_fastchess_command(
         "notation=uci", "append=false", "nodes=true", "nps=true", "pv=true",
         "-event", event,
         "-output", "format=fastchess",
-        "-strict",
     ])
     return command
+
+
+
+_PV_REPETITION_WARNING_PREFIX = "Warning; PV continues after threefold repetition - move "
+_UCI_MOVE_PATTERN = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?$", re.IGNORECASE)
+
+
+def validate_fastchess_warnings(
+    stdout: str,
+    stderr: str,
+    *,
+    baseline_name: str,
+) -> dict[str, Any]:
+    """Allow only the known baseline PV-after-repetition diagnostic.
+
+    The pinned main baseline currently emits a PV-reporting warning after
+    search repetition. Keep it visible in evidence and reject every other
+    warning, including the same warning from the candidate engine.
+    """
+    accepted: list[dict[str, str]] = []
+    for stream_name, payload in (("stdout", stdout), ("stderr", stderr)):
+        for raw_line in payload.splitlines():
+            line = raw_line.strip()
+            if "warning" not in line.lower():
+                continue
+            if not line.startswith(_PV_REPETITION_WARNING_PREFIX):
+                raise ValueError(
+                    f"Unapproved Fastchess warning in {stream_name}: {line}"
+                )
+            remainder = line[len(_PV_REPETITION_WARNING_PREFIX):]
+            try:
+                move, engine_name = remainder.split(" from ", 1)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Malformed baseline repetition warning in {stream_name}: {line}"
+                ) from exc
+            if not _UCI_MOVE_PATTERN.fullmatch(move) or engine_name != baseline_name:
+                raise ValueError(
+                    f"Repetition PV warning is not from the pinned baseline in {stream_name}: {line}"
+                )
+            accepted.append({
+                "stream": stream_name,
+                "engine": engine_name,
+                "move": move,
+                "message": line,
+            })
+    return {
+        "accepted_count": len(accepted),
+        "accepted": accepted,
+        "policy": (
+            "Only baseline PV-after-threefold-repetition warnings are tolerated; "
+            "every other warning fails validation."
+        ),
+    }
 
 
 def validate_match_pgn(
@@ -472,6 +525,10 @@ def main(argv: list[str] | None = None) -> int:
         if version_result.returncode:
             raise RuntimeError(f"Fastchess version check failed: {fastchess_version}")
         manifest["runtime"]["fastchess_version"] = fastchess_version
+        manifest["fastchess_warning_policy"] = (
+            "Only baseline PV-after-threefold-repetition warnings are allowed; "
+            "all other warnings fail the run."
+        )
         manifest["status"] = "running"
         write_json(manifest_path, manifest)
 
@@ -497,6 +554,17 @@ def main(argv: list[str] | None = None) -> int:
             manifest["status"] = "timeout"
             write_json(manifest_path, manifest)
             raise RuntimeError(f"Fastchess exceeded {args.timeout_seconds} seconds") from exc
+
+        try:
+            warning_summary = validate_fastchess_warnings(
+                stdout, stderr, baseline_name=baseline_name
+            )
+        except ValueError as exc:
+            manifest["status"] = "warning_rejected"
+            manifest["warning_policy_error"] = str(exc)
+            write_json(manifest_path, manifest)
+            raise
+        manifest["fastchess_warning_summary"] = warning_summary
 
         summary = validate_match_pgn(
             pgn_path,
