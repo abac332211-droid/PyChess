@@ -180,7 +180,7 @@ class TestUCIConcurrency(unittest.TestCase):
             yield "uci"
             yield "isready"
             yield "position startpos moves g1f3 g8f6"
-            yield "go ponder wtime 1000 btime 1000 winc 0 binc 0"
+            yield "go ponder depth 1 wtime 1000 btime 1000 winc 0 binc 0"
             searcher = engine.active_searcher
             self.assertIsNotNone(searcher)
             captured["searcher"] = searcher
