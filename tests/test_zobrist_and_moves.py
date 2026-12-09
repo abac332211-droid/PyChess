@@ -1,7 +1,7 @@
 import random
 import unittest
 from pychess_engine.constants import START_FEN, compute_zobrist
-from pychess_engine.position import Position, move_to_uci
+from pychess_engine.position import Position, clone_position, move_to_uci
 
 try:
     import chess
@@ -28,7 +28,7 @@ class TestZobristAndMoves(unittest.TestCase):
     def test_forward_and_restore_all_legal_moves(self):
         for fen in self.FENS:
             pos = Position(fen)
-            h0, fen0, hist0 = pos.hash, pos.to_fen(), pos.history[:]
+            h0, fen0, hist0, ctx0 = pos.hash, pos.to_fen(), pos.history[:], pos.rep_context
             assert_full_state(self, pos, "init")
             legal = pos.legal_moves()
             self.assertEqual((pos.hash, pos.to_fen(), pos.history), (h0, fen0, hist0))
@@ -38,7 +38,7 @@ class TestZobristAndMoves(unittest.TestCase):
                 assert_full_state(self, pos, f"after make_move({u})")
                 pos.unmake_move(m, undo)
                 assert_full_state(self, pos, f"after unmake_move({u})")
-                self.assertEqual((pos.hash, pos.to_fen(), pos.history), (h0, fen0, hist0))
+                self.assertEqual((pos.hash, pos.to_fen(), pos.history, pos.rep_context), (h0, fen0, hist0, ctx0))
 
     def test_random_playout_and_reverse_unmake(self):
         rng = random.Random(2026)
@@ -49,17 +49,17 @@ class TestZobristAndMoves(unittest.TestCase):
                 legal = pos.legal_moves()
                 if not legal:
                     break
-                snapshots.append((pos.hash, pos.to_fen(), pos.history[:]))
+                snapshots.append((pos.hash, pos.to_fen(), pos.history[:], pos.rep_context))
                 m = rng.choice(legal)
                 undo = pos.make_move(m)
                 assert_full_state(self, pos, f"random step {move_to_uci(m)}")
                 stack.append((m, undo))
             while stack:
                 m, undo = stack.pop()
-                eh, ef, ehist = snapshots.pop()
+                eh, ef, ehist, ectx = snapshots.pop()
                 pos.unmake_move(m, undo)
                 assert_full_state(self, pos, f"reverse unmake {move_to_uci(m)}")
-                self.assertEqual((pos.hash, pos.to_fen(), pos.history), (eh, ef, ehist))
+                self.assertEqual((pos.hash, pos.to_fen(), pos.history, pos.rep_context), (eh, ef, ehist, ectx))
 
     @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
     def test_random_games_match_python_chess(self):
@@ -78,6 +78,28 @@ class TestZobristAndMoves(unittest.TestCase):
                         pos.make_move(m)
                         break
                 board.push_uci(chosen)
+
+    def test_cloned_position_preserves_repetition_context(self):
+        pos = Position(START_FEN)
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8"):
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == uci)
+            pos.make_move(move)
+        cloned = clone_position(pos)
+        self.assertEqual(cloned.rep_context, pos.rep_context)
+        self.assertEqual(cloned.repetition_count(), pos.repetition_count())
+
+    def test_rejected_fen_load_restores_repetition_context_atomically(self):
+        pos = Position(START_FEN)
+        for uci in ("g1f3", "g8f6", "f3g1"):
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == uci)
+            pos.make_move(move)
+        before = (pos.to_fen(), pos.hash, pos.history[:], pos.rep_floor, pos.rep_context)
+        with self.assertRaisesRegex(ValueError, "Kings are adjacent"):
+            pos.load_fen("8/8/8/8/8/8/4k3/4K3 w - - 0 1", strict=True)
+        self.assertEqual(
+            (pos.to_fen(), pos.hash, pos.history, pos.rep_floor, pos.rep_context),
+            before,
+        )
 
     def test_en_passant_hash_requires_a_legal_capture(self):
         legal_ep = Position("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")
