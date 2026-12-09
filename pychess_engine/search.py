@@ -381,11 +381,10 @@ class Searcher:
 
     def extract_pv(self, max_len=20, first_move=None):
         pv, undos, seen = [], [], set()
-        if (
-            self.pos.automatic_draw_status() is not None
-            or self.pos.halfmove >= 100
-            or self.pos.is_search_repetition(0)
-        ):
+        # An announced draw claim at the root is a game-controller choice,
+        # not an automatic terminal state. Keep the root line available; stop
+        # only after the PV has entered a child where a claim is available.
+        if self.pos.automatic_draw_status() is not None:
             return pv
         if first_move is not None:
             if first_move not in self.pos.legal_moves():
@@ -394,9 +393,10 @@ class Searcher:
             pv.append(first_move)
             undos.append((first_move, self.pos.make_move(first_move)))
         while len(pv) < max_len:
-            if (
-                self.pos.automatic_draw_status() is not None
-                or self.pos.halfmove >= 100
+            if self.pos.automatic_draw_status() is not None:
+                break
+            if len(pv) > 0 and (
+                self.pos.halfmove >= 100
                 or self.pos.is_search_repetition(len(pv))
             ):
                 break
