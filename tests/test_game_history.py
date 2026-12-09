@@ -112,7 +112,7 @@ class TestGameHistoryPropagation(unittest.TestCase):
                 }
 
             def best_move(self, current_fen, depth=4, client_id=None,
-                          request_id=None, history=None):
+                          request_id=None, history=None, start_fen=None, moves=None):
                 position = Position(current_fen)
                 move = position.legal_moves()[0]
                 return move_to_uci(move)
