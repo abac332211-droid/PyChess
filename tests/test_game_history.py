@@ -2,20 +2,31 @@ import unittest
 from unittest.mock import patch
 
 from educational_arrows import server as app
+from educational_arrows.server import build_uci_position_command
 from pychess_engine.position import Position, move_to_uci, uci_to_move
 
 
 class RecordingEngine:
     def __init__(self):
         self.analyze_history = None
+        self.analyze_start_fen = None
         self.play_history = None
+        self.play_start_fen = None
 
-    def analyze_moves(self, fen, moves, depth, client_id=None, request_id=None, history=None):
+    def analyze_moves(
+        self, fen, moves, depth, client_id=None, request_id=None,
+        history=None, start_fen=None,
+    ):
         self.analyze_history = None if history is None else list(history)
+        self.analyze_start_fen = start_fen
         return {"stale": False, "fen": fen, "depth": depth, "moves": []}
 
-    def best_move(self, fen, depth=4, client_id=None, request_id=None, history=None):
+    def best_move(
+        self, fen, depth=4, client_id=None, request_id=None,
+        history=None, start_fen=None,
+    ):
         self.play_history = None if history is None else list(history)
+        self.play_start_fen = start_fen
         return "a7a6"
 
 
@@ -114,6 +125,83 @@ class TestGameHistoryPropagation(unittest.TestCase):
 
         self.assertEqual(result["status"], None)
         self.assertIsNotNone(result["engineMove"])
+
+    def test_declared_custom_start_fen_is_used_to_rebuild_and_analyse_history(self):
+        start_fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 12 7"
+        origin = Position(start_fen)
+        move = uci_to_move(origin, "d2d3")
+        self.assertIsNotNone(move)
+        origin.make_move(move)
+        current_fen = origin.to_fen()
+        history = ["d2d3"]
+
+        state = app.game_status_payload({
+            "fen": current_fen,
+            "startFen": start_fen,
+            "history": history,
+        })
+        self.assertEqual(state["startFen"], start_fen)
+        self.assertEqual(state["history"], history)
+
+        with patch.object(app, "ENGINE", self.engine):
+            app.analyze_payload({
+                "fen": current_fen,
+                "startFen": start_fen,
+                "history": history,
+                "from": "e8",
+                "depth": 1,
+            })
+        self.assertEqual(self.engine.analyze_history, history)
+        self.assertEqual(self.engine.analyze_start_fen, start_fen)
+
+    def test_custom_start_fen_uci_command_replays_and_checks_complete_history(self):
+        start_fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 12 7"
+        expected = Position(start_fen)
+        expected.make_move(uci_to_move(expected, "d2d3"))
+        command = build_uci_position_command(
+            start_fen,
+            ["d2d3"],
+            expected_fen=expected.to_fen(),
+        )
+        self.assertEqual(
+            command,
+            "position fen " + start_fen + " moves d2d3",
+        )
+        with self.assertRaisesRegex(ValueError, "FEN does not match"):
+            build_uci_position_command(
+                start_fen,
+                ["d2d3"],
+                expected_fen=start_fen,
+            )
+
+    def test_play_payload_forwards_custom_start_fen_to_engine(self):
+        start_fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 12 7"
+
+        class CustomOriginEngine:
+            def __init__(self):
+                self.start_fen = None
+                self.history = None
+
+            def best_move(self, fen, depth=4, client_id=None, request_id=None,
+                          history=None, start_fen=None):
+                self.start_fen = start_fen
+                self.history = history
+                self.position = Position(fen)
+                return "e8f8"
+
+        engine = CustomOriginEngine()
+        with patch.object(app, "ENGINE", engine):
+            result = app.play_payload({
+                "fen": start_fen,
+                "startFen": start_fen,
+                "history": [],
+                "move": "d2d3",
+                "depth": 1,
+            })
+        self.assertEqual(engine.start_fen, start_fen)
+        self.assertEqual(engine.history, ["d2d3"])
+        self.assertEqual(result["startFen"], start_fen)
+        self.assertEqual(result["history"], ["d2d3", "e8f8"])
 
     def test_play_payload_includes_human_move_before_engine_search(self):
         with patch.object(app, "ENGINE", self.engine):
