@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
     private volatile int rendererRestartCount = 0;
     private TextView statusText;
     private volatile boolean activityDestroyed = false;
+    private volatile boolean activityChangingConfiguration = false;
     private Runnable rendererRecoveryTimeout;
     private volatile boolean pageLoaded = false;
     private volatile boolean hostStarted = false;
@@ -348,7 +349,9 @@ public final class MainActivity extends Activity {
                 }
                 hostStarted = true;
                 if (activityDestroyed) {
-                    stopEmbeddedHostAsync();
+                    if (!activityChangingConfiguration) {
+                        stopEmbeddedHostAsync();
+                    }
                     return;
                 }
 
@@ -452,6 +455,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        activityChangingConfiguration = isChangingConfigurations();
         activityDestroyed = true;
         cancelRendererRecoveryTimeout();
         startupExecutor.shutdownNow();
