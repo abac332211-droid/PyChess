@@ -1,7 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 from educational_arrows.server import (
     EngineBridge,
+    best_move_payload,
+    best_move_score_text,
     classify_candidates,
     legal_moves_for_square,
     parse_info_line,
@@ -10,6 +13,10 @@ from educational_arrows.server import (
 from pychess_engine.position import move_to_uci
 
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+BLACK_TO_MOVE = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"
+CHECKMATE = "7k/6Q1/5K2/8/8/8/8/8 b - - 0 1"
+STALEMATE = "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"
+PROMOTION = "7k/P7/8/8/8/8/8/7K w - - 0 1"
 
 
 class EducationalArrowsTests(unittest.TestCase):
@@ -73,6 +80,105 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(parsed["multipv"], 2)
         self.assertEqual(parsed["score"], {"kind": "cp", "value": -32})
         self.assertEqual(parsed["pv"], ["e2e4", "e7e5"])
+
+    def test_best_move_analysis_is_unrestricted_single_pv_and_keeps_info(self):
+        bridge = EngineBridge()
+        info = {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},
+                "pv": ["e2e4", "e7e5"]}
+        with patch.object(bridge, "_run_search", return_value=(1, {1: info}, "e2e4")) as run:
+            result = bridge.best_move_analysis(START, depth=2)
+        self.assertEqual(result["bestmove"], "e2e4")
+        self.assertEqual(result["info"], info)
+        args, kwargs = run.call_args
+        self.assertEqual(args, (START, 2, None, 1, 1))
+        self.assertEqual(kwargs, {"history": None, "start_fen": None})
+
+    def test_best_move_payload_returns_matching_legal_move_score_and_pv(self):
+        info = {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},
+                "pv": ["e2e4", "e7e5"]}
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {"bestmove": "e2e4", "info": info}
+            result = best_move_payload({"fen": START, "depth": 2})
+        self.assertEqual(result["uci"], "e2e4")
+        self.assertEqual((result["from"], result["to"]), ("e2", "e4"))
+        self.assertEqual(result["score"], {"kind": "cp", "value": 24})
+        self.assertEqual(result["pv"], ["e2e4", "e7e5"])
+        self.assertEqual(result["depth"], 2)
+        self.assertEqual(result["source"], "PyChess UCI")
+        args, kwargs = engine.best_move_analysis.call_args
+        self.assertEqual(args, (START,))
+        self.assertEqual(kwargs, {
+            "depth": 2, "client_id": None, "request_id": None,
+            "history": None, "start_fen": START,
+        })
+
+    def test_best_move_mate_text_uses_side_to_move_not_user_pronouns(self):
+        self.assertIn("صاحب الدور", best_move_score_text({"kind": "mate", "value": 2}))
+        self.assertIn("صاحب الدور", best_move_score_text({"kind": "mate", "value": -3}))
+        self.assertNotIn("لصالحك", best_move_score_text({"kind": "mate", "value": 2}))
+
+    def test_best_move_payload_supports_black_to_move(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e7e5",
+                "info": {"depth": 1, "score": {"kind": "cp", "value": 10}, "pv": ["e7e5"]},
+            }
+            result = best_move_payload({"fen": BLACK_TO_MOVE, "depth": 1})
+        self.assertEqual(result["uci"], "e7e5")
+        self.assertEqual(result["from"], "e7")
+        self.assertEqual(result["to"], "e5")
+
+    def test_best_move_payload_supports_promotion_and_reports_the_fact(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "a7a8q",
+                "info": {"depth": 1, "score": {"kind": "cp", "value": 800},
+                         "pv": ["a7a8q"]},
+            }
+            result = best_move_payload({"fen": PROMOTION, "depth": 1})
+        self.assertEqual(result["promotion"], "q")
+        self.assertIn("ترقية البيدق", result["reason"])
+        self.assertEqual(result["pv"], ["a7a8q"])
+
+    def test_best_move_payload_does_not_search_terminal_positions(self):
+        for fen, expected in ((CHECKMATE, "checkmate"), (STALEMATE, "stalemate")):
+            with self.subTest(status=expected):
+                with patch("educational_arrows.server.ENGINE") as engine:
+                    result = best_move_payload({"fen": fen, "depth": 2})
+                    engine.best_move_analysis.assert_not_called()
+                self.assertEqual(result["terminal"], expected)
+                self.assertIsNone(result["uci"])
+                self.assertEqual(result["pv"], [])
+
+    def test_best_move_payload_rejects_illegal_engine_move(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {"bestmove": "e2e5", "info": None}
+            with self.assertRaisesRegex(RuntimeError, "not legal"):
+                best_move_payload({"fen": START, "depth": 1})
+
+    def test_best_move_payload_hides_mismatched_score_and_pv(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4",
+                "info": {"depth": 2, "score": {"kind": "cp", "value": 50},
+                         "pv": ["d2d4"]},
+            }
+            result = best_move_payload({"fen": START, "depth": 2})
+        self.assertEqual(result["uci"], "e2e4")
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["pv"], [])
+        self.assertTrue(result["warning"])
+
+    def test_best_move_payload_rejects_a_partially_illegal_pv(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4",
+                "info": {"depth": 2, "score": {"kind": "cp", "value": 50},
+                         "pv": ["e2e4", "e7e3"]},
+            }
+            result = best_move_payload({"fen": START, "depth": 2})
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["pv"], [])
 
     def test_new_generation_invalidates_old_search_result(self):
         bridge = EngineBridge()

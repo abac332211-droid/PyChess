@@ -6,6 +6,24 @@ from .constants import (
 from . import eval as eval_mod
 
 
+_REP_CONTEXT_SEED = 0x6A09E667F3BCC909
+_REP_CONTEXT_MASK = (1 << 64) - 1
+
+
+def repetition_context_step(context: int, position_hash: int) -> int:
+    """Extend a rolling 64-bit signature with the next position hash."""
+    value = (
+        (context ^ (position_hash & _REP_CONTEXT_MASK)) * 0x100000001B3
+    ) & _REP_CONTEXT_MASK
+    value ^= value >> 32
+    return value & _REP_CONTEXT_MASK
+
+
+def repetition_context_reset(position_hash: int) -> int:
+    """Start a new repetition signature at an irreversible boundary."""
+    return repetition_context_step(_REP_CONTEXT_SEED, position_hash)
+
+
 class Position:
     def __init__(self, fen=START_FEN, strict_fen=True):
         self.board = ["."] * 64
@@ -17,6 +35,7 @@ class Position:
         self.hash = 0
         self.history = []
         self.rep_floor = 0
+        self.rep_context = 0
         self.load_fen(fen, strict=strict_fen)
 
     def load_fen(self, fen, strict=True):
@@ -107,23 +126,33 @@ class Position:
         if strict and ep != -1 and halfmove != 0:
             raise ValueError("En passant square requires halfmove == 0")
 
-        prev = (self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor)
+        prev = (
+            self.board, self.turn, self.castling, self.ep, self.halfmove,
+            self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+        )
         self.board, self.turn, self.castling, self.ep = board, turn, castling, ep
         self.halfmove, self.fullmove = halfmove, fullmove
 
         if strict:
             wk_sq, bk_sq = board.index("K"), board.index("k")
             if abs(wk_sq % 8 - bk_sq % 8) <= 1 and abs(wk_sq // 8 - bk_sq // 8) <= 1:
-                self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor = prev
+                (
+                    self.board, self.turn, self.castling, self.ep, self.halfmove,
+                    self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+                ) = prev
                 raise ValueError("Kings are adjacent in FEN")
             opp_king = bk_sq if turn == "w" else wk_sq
             if self.attacked(opp_king, turn == "w"):
-                self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor = prev
+                (
+                    self.board, self.turn, self.castling, self.ep, self.halfmove,
+                    self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+                ) = prev
                 raise ValueError("Side not to move is in check")
 
         self.hash = compute_zobrist(self.board, self.turn, self.castling, self.ep)
         self.history = [self.hash]
         self.rep_floor = 0
+        self.rep_context = repetition_context_reset(self.hash)
 
     def to_fen(self):
         rows = []
@@ -210,6 +239,127 @@ class Position:
 
     def is_threefold(self):
         return self.repetition_count() >= 3
+
+    def is_fivefold_repetition(self):
+        return self.repetition_count() >= 5
+
+    def has_draw_claim_option(self, legal_moves=None, assume_nonterminal=False):
+        """Return whether a draw can be claimed now or by announcing a legal move.
+
+        Search nodes pass their already generated legal move list and set
+        assume_nonterminal=True after checking mate/stalemate and automatic
+        draws. A cheap history precheck avoids simulating every move at ordinary
+        nodes where no announced repetition is mathematically possible.
+        """
+        if not assume_nonterminal and self.automatic_draw_status() is not None:
+            return False
+        if self.is_threefold() or self.halfmove >= 100:
+            return True
+
+        max_back = min(
+            max(0, len(self.history) - 1 - self.rep_floor),
+            max(0, self.halfmove),
+        )
+        seen_hashes = set()
+        announced_repetition_possible = False
+        # The announced child has the opposite side to move. Its same-turn
+        # ancestors are therefore at odd distances from the current position.
+        for back in range(1, max_back + 1, 2):
+            position_hash = self.history[-1 - back]
+            if position_hash in seen_hashes:
+                announced_repetition_possible = True
+                break
+            seen_hashes.add(position_hash)
+
+        announced_fifty_possible = self.halfmove >= 99
+        if not announced_fifty_possible and not announced_repetition_possible:
+            return False
+
+        moves = self.legal_moves() if legal_moves is None else legal_moves
+        for move in moves:
+            frm, to, _ = move
+            piece = self.board[frm]
+            # Pawn moves and captures zero the clock and reset the reversible
+            # repetition window; neither can announce one of these claims.
+            if piece.upper() == "P" or self.board[to] != ".":
+                continue
+            undo = self.make_move(move)
+            try:
+                # A move that immediately ends the game (mate/stalemate), or
+                # reaches an automatic draw, cannot be used for a claim.
+                if not self.has_legal_move():
+                    continue
+                if (
+                    self.is_insufficient_material()
+                    or self.is_fivefold_repetition()
+                    or self.halfmove >= 150
+                ):
+                    continue
+                if (
+                    announced_fifty_possible and self.halfmove >= 100
+                ) or (
+                    announced_repetition_possible and self.is_threefold()
+                ):
+                    return True
+            finally:
+                self.unmake_move(move, undo)
+        return False
+
+    def draw_claim_options(self):
+        """List draw claims available now or by announcing a specific legal move."""
+        if self.automatic_draw_status() is not None:
+            return []
+        options = []
+        if self.is_threefold():
+            options.append({"claim": "threefold_repetition", "move": None})
+        if self.halfmove >= 100:
+            options.append({"claim": "fifty_moves", "move": None})
+        if options:
+            return options
+
+        for move in self.legal_moves():
+            undo = self.make_move(move)
+            try:
+                if self.automatic_draw_status() is None:
+                    if self.is_threefold():
+                        options.append({"claim": "threefold_repetition", "move": move_to_uci(move)})
+                    if self.halfmove >= 100:
+                        options.append({"claim": "fifty_moves", "move": move_to_uci(move)})
+            finally:
+                self.unmake_move(move, undo)
+        return options
+
+    def can_claim_threefold(self):
+        return any(option["claim"] == "threefold_repetition" for option in self.draw_claim_options())
+
+    def can_claim_fifty_moves(self):
+        return any(option["claim"] == "fifty_moves" for option in self.draw_claim_options())
+
+    def is_seventyfive_moves(self):
+        return self.halfmove >= 150
+
+    def is_checkmate(self):
+        return self.in_check() and not self.has_legal_move()
+
+    def is_stalemate(self):
+        return not self.in_check() and not self.has_legal_move()
+
+    def automatic_draw_status(self):
+        """Automatic result; checkmate takes precedence over the 75-move rule."""
+        if self.is_checkmate():
+            return "checkmate"
+        if self.is_stalemate():
+            return "stalemate"
+        if self.is_insufficient_material():
+            return "dead_position"
+        if self.is_fivefold_repetition():
+            return "fivefold_repetition"
+        if self.is_seventyfive_moves():
+            return "seventyfive_moves"
+        return None
+
+    def claimable_draws(self):
+        return sorted({option["claim"] for option in self.draw_claim_options()})
 
     def is_search_repetition(self, ply):
         n = len(self.history)
@@ -409,7 +559,10 @@ class Position:
             b[rf] = "."
             h ^= Z_PIECE[PIECE_IDX[rook]][rf] ^ Z_PIECE[PIECE_IDX[rook]][rt]
 
-        undo = (frm, to, p, captured, cap_sq, self.castling, self.ep, self.halfmove, self.fullmove, self.turn, old_hash)
+        undo = (
+            frm, to, p, captured, cap_sq, self.castling, self.ep,
+            self.halfmove, self.fullmove, self.turn, old_hash, self.rep_context,
+        )
 
         cr = self.castling
         if p == "K":
@@ -445,10 +598,17 @@ class Position:
             h ^= Z_EP[self.ep % 8]
         self.hash = h ^ Z_TURN
         self.history.append(self.hash)
+        if self.halfmove == 0 or cr != undo[5]:
+            self.rep_context = repetition_context_reset(self.hash)
+        else:
+            self.rep_context = repetition_context_step(undo[11], self.hash)
         return undo
 
     def unmake_move(self, m, undo):
-        (frm, to, p, captured, cap_sq, old_cr, old_ep, old_hm, old_fm, old_turn, old_h) = undo
+        (
+            frm, to, p, captured, cap_sq, old_cr, old_ep,
+            old_hm, old_fm, old_turn, old_h, old_rep_context,
+        ) = undo
         b = self.board
         b[frm] = p
         b[to] = "."
@@ -461,6 +621,7 @@ class Position:
             b[rf] = b[rt]
             b[rt] = "."
         self.castling, self.ep, self.halfmove, self.fullmove, self.turn, self.hash = old_cr, old_ep, old_hm, old_fm, old_turn, old_h
+        self.rep_context = old_rep_context
         self.history.pop()
 
     def evaluate(self):
@@ -473,6 +634,7 @@ def clone_position(pos):
     p.turn, p.castling, p.ep = pos.turn, pos.castling, pos.ep
     p.halfmove, p.fullmove = pos.halfmove, pos.fullmove
     p.hash, p.history, p.rep_floor = pos.hash, pos.history[:], pos.rep_floor
+    p.rep_context = pos.rep_context
     return p
 
 

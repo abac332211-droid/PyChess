@@ -71,11 +71,76 @@ class TestPlayPayload(unittest.TestCase):
         final = Position(result["fen"], strict_fen=True)
         self.assertEqual(final.turn, "w")
 
+    def test_engine_plays_winning_capture_instead_of_claiming_fifty_move_draw(self):
+        payload = {
+            "fen": "7k/8/8/8/8/8/p7/1R5K w - - 99 60",
+            "move": "h1g1",
+            "depth": 2,
+        }
+        analysis = {
+            "bestmove": "a2b1q",
+            "info": {
+                "depth": 2,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 450},
+                "pv": ["a2b1q"],
+            },
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis) as search:
+            with patch.object(app.ENGINE, "best_move") as ordinary_search:
+                result = play_payload(payload)
+        search.assert_called_once()
+        ordinary_search.assert_not_called()
+        self.assertEqual(result["engineMove"], "a2b1q")
+        self.assertIsNone(result["status"])
+        final = Position(result["fen"], strict_fen=True)
+        self.assertEqual(final.halfmove, 0)
+        self.assertEqual(final.turn, "w")
+
+    def test_partial_search_score_does_not_trigger_a_draw_claim(self):
+        payload = {
+            "fen": "7k/8/8/8/8/8/p7/1R5K w - - 99 60",
+            "move": "h1g1",
+            "depth": 2,
+        }
+        analysis = {
+            "bestmove": "a2b1q",
+            "info": {
+                "depth": 1,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": -25},
+                "pv": ["a2b1q"],
+            },
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
+            result = play_payload(payload)
+        self.assertEqual(result["engineMove"], "a2b1q")
+        self.assertIsNone(result["status"])
+
+    def test_engine_claims_available_draw_when_best_completed_score_is_not_positive(self):
+        payload = {
+            "fen": "7k/8/8/8/8/8/p7/1R5K w - - 99 60",
+            "move": "h1g1",
+            "depth": 2,
+        }
+        analysis = {
+            "bestmove": "a2b1q",
+            "info": {
+                "depth": 2,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": -25},
+                "pv": ["a2b1q"],
+            },
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
+            result = play_payload(payload)
+        self.assertIsNone(result["engineMove"])
+        self.assertEqual(result["status"], "draw_claimed_by_engine")
+        self.assertEqual(result["drawClaimedByEngine"]["claim"], "fifty_moves")
+
     def test_terminal_checkmate_is_returned_without_engine_move(self):
         payload = {
             "fen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1",
-            "startFen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1",
-            "moves": [],
             "move": "g6g7", "depth": 2,
         }
         with patch.object(app.ENGINE, "best_move") as engine:
@@ -88,8 +153,6 @@ class TestPlayPayload(unittest.TestCase):
     def test_terminal_stalemate_is_returned_without_engine_move(self):
         payload = {
             "fen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1",
-            "startFen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1",
-            "moves": [],
             "move": "b5b6", "depth": 2,
         }
         with patch.object(app.ENGINE, "best_move") as engine:

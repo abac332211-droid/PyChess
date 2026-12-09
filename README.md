@@ -32,10 +32,10 @@ The browser runner's dependencies are pinned and hash-locked in requirements-bro
 ## What is included
 
 - Select a piece belonging to the side to move and get its legal moves from Position.legal_moves().
-- Ask the local PyChess engine over UCI for a same-depth MultiPV search restricted by searchmoves.
+- Ask the local PyChess engine over UCI for a same-depth MultiPV search restricted by `searchmoves`, or request a separate full-position Best Move analysis with a validated principal variation.
 - Draw arrows only for legal root moves that have an engine score and principal variation.
 - Select an arrow to inspect score, PV, observable move facts, and the best other candidate.
-- Toggle arrows, reset the position, or switch to white-vs-engine play mode. Play mode honours the selected UI depth (2–5), stores the full UCI game history under the Android-compatible `pychess.game.v1` key, and revalidates it on the server after reload. Older `{fen, mode, lastMove}` saves keep their board position; a notice explains that moves made before the history-aware update cannot be recovered for repetition claims. Threefold repetition and the 50-move rule can be claimed (including by declaring an intended next move); fivefold repetition, the 75-move rule, stalemate, checkmate and recognised insufficient-material positions end automatically. Promotions allow Q/R/B/N selection.
+- Toggle arrows, reset the position, or switch to white-vs-engine play mode. Play mode honours the selected UI depth (2–5), stores the full UCI game history in `pychess.game.v2`, migrates replayable `pychess.game.v1` saves without deleting the legacy recovery copy, and revalidates the FEN/history pair on the server after reload. Histories may begin at the standard initial position or a validated custom `startFen`; up to 2048 plies are accepted. Older `{fen, mode, lastMove}` saves keep their board position for study, but cannot be resumed without a complete trusted move history. Threefold repetition and the 50-move rule can be claimed (including by declaring an intended next move); fivefold repetition, the 75-move rule, stalemate, checkmate and engine-recognised insufficient-material positions end automatically. Promotions allow Q/R/B/N selection.
 
 Color bands compare candidates within the current search: first-ranked move green; score loss up to 0.40 pawns blue; up to 1.50 pawns yellow; larger loss red. Mate scores are ordered as mate outcomes rather than treated as ordinary centipawns. Scores are from the current side-to-move perspective. These bands are a presentation rule, not a universal chess-blunder definition.
 
@@ -50,3 +50,7 @@ See docs/EDUCATIONAL_ARROWS_MVP.md for architecture, checks, and current limitat
 ## Development roadmap
 
 The current engineering priorities, release gates, CI evidence, and staged strength-development plan are documented in [Development Roadmap — December 2026](docs/DEVELOPMENT_ROADMAP_2026-12.md). The roadmap distinguishes completed branch work from changes awaiting review or merge; it does not imply release approval.
+
+## Release acceptance gates
+
+The source-level Android release review and its known limitations are tracked in [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md). An APK built before that gate is completed is experimental only; CI success does not represent human review or stable-release approval.

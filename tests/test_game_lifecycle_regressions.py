@@ -1,0 +1,134 @@
+"""Regression coverage for game-history and terminal-result boundaries."""
+import unittest
+from unittest.mock import patch
+
+from educational_arrows import server
+from pychess_engine.position import Position, uci_to_move
+
+
+START_FEN = server.START_FEN
+KNIGHT_LOOP = ["g1f3", "g8f6", "f3g1", "f6g8"]
+
+
+class TestGameLifecycleRegressions(unittest.TestCase):
+    def test_threefold_claim_by_announced_move_is_available(self):
+        pos = Position(START_FEN)
+        pos.make_move(uci_to_move(pos, "g1f3"))
+        intended = uci_to_move(pos, "g8f6")
+        undo = pos.make_move(intended)
+        repeated_hash = pos.hash
+        pos.unmake_move(intended, undo)
+
+        # Synthetic prior occurrences isolate the announced-successor rule:
+        # the current position is not threefold, but g8f6 would be.
+        pos.history = [repeated_hash, 0, repeated_hash, pos.hash]
+        pos.halfmove = 3
+        self.assertFalse(pos.is_threefold())
+        self.assertIn(
+            {"claim": "threefold_repetition", "move": "g8f6"},
+            pos.draw_claim_options(),
+        )
+
+    def test_seventyfive_move_draw_after_human_move_skips_engine(self):
+        fen = START_FEN.rsplit(" ", 2)[0] + " 149 76"
+        with patch.object(server.ENGINE, "best_move", side_effect=AssertionError("engine must not be called")) as best:
+            result = server.play_payload({
+                "fen": fen,
+                "history": None,
+                "move": "g1f3",
+                "depth": 2,
+            })
+        best.assert_not_called()
+        self.assertEqual(result["status"], "seventyfive_moves")
+        self.assertEqual(result["humanMove"], "g1f3")
+        self.assertIsNone(result["engineMove"])
+
+    def test_seventyfive_move_draw_after_engine_reply(self):
+        fen = START_FEN.rsplit(" ", 2)[0] + " 148 75"
+        completed_analysis = {
+            "bestmove": "g8f6",
+            "info": {
+                "score": {"kind": "cp", "value": 25},
+                "depth": 2,
+                "multipv": 1,
+            },
+        }
+        with patch.object(server.ENGINE, "best_move_analysis", return_value=completed_analysis) as analyse:
+            result = server.play_payload({
+                "fen": fen,
+                "history": None,
+                "move": "g1f3",
+                "depth": 2,
+            })
+        analyse.assert_called_once()
+        self.assertEqual(result["engineMove"], "g8f6")
+        self.assertEqual(result["status"], "seventyfive_moves")
+
+    def test_fivefold_repetition_is_checked_after_engine_reply(self):
+        history = KNIGHT_LOOP * 3 + ["g1f3", "g8f6"]
+        pos = Position(START_FEN)
+        for token in history:
+            pos.make_move(uci_to_move(pos, token))
+        self.assertEqual(pos.turn, "w")
+
+        completed_analysis = {
+            "bestmove": "f6g8",
+            "info": {
+                "score": {"kind": "cp", "value": 25},
+                "depth": 4,
+                "multipv": 1,
+            },
+        }
+        with patch.object(server.ENGINE, "best_move_analysis", return_value=completed_analysis) as analyse:
+            result = server.play_payload({
+                "fen": pos.to_fen(),
+                "history": history,
+                "move": "f3g1",
+                "depth": 4,
+            })
+        analyse.assert_called_once()
+        self.assertEqual(result["engineMove"], "f6g8")
+        self.assertEqual(result["status"], "fivefold_repetition")
+        self.assertEqual(result["history"][-2:], ["f3g1", "f6g8"])
+
+    def test_fifty_move_claim_remains_available_after_engine_reply(self):
+        fen = "4k3/8/8/8/8/3R4/8/4K3 w - - 99 50"
+        completed_analysis = {
+            "bestmove": "e8f8",
+            "info": {
+                "score": {"kind": "cp", "value": 25},
+                "depth": 2,
+                "multipv": 1,
+            },
+        }
+        with patch.object(server.ENGINE, "best_move_analysis", return_value=completed_analysis) as analyse:
+            result = server.play_payload({
+                "fen": fen,
+                "history": None,
+                "move": "d3d4",
+                "depth": 2,
+            })
+        analyse.assert_called_once()
+        self.assertIsNone(result["status"])
+        self.assertEqual(result["engineMove"], "e8f8")
+        self.assertIn(
+            {"claim": "fifty_moves", "move": None},
+            result["claimOptions"],
+        )
+
+    def test_announced_fifty_move_claim_is_not_available_when_move_checkmates(self):
+        pos = Position("7k/8/5KQ1/8/8/8/8/8 w - - 99 50")
+        mate = uci_to_move(pos, "g6g7")
+        self.assertIsNotNone(mate)
+        undo = pos.make_move(mate)
+        self.assertEqual(pos.automatic_draw_status(), "checkmate")
+        pos.unmake_move(mate, undo)
+
+        self.assertFalse(any(
+            option == {"claim": "fifty_moves", "move": "g6g7"}
+            for option in pos.draw_claim_options()
+        ))
+
+
+if __name__ == "__main__":
+    unittest.main()

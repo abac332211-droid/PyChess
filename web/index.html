@@ -11,7 +11,7 @@
     <div class="brand-mark" aria-hidden="true">♞</div>
     <div class="brand-copy">
       <h1>PyChess <span>الأسهم التعليمية</span></h1>
-      <p>حلّل نقلات القطعة المحددة من المحرك نفسه</p>
+      <p>حلّل الوضعية كاملة أو نقلات القطعة المحددة من محرك PyChess نفسه</p>
     </div>
     <div class="engine-state"><span class="online-dot"></span> محرك PyChess عبر UCI</div>
   </header>
@@ -38,8 +38,10 @@
             <marker id="head-blue" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
             <marker id="head-yellow" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
             <marker id="head-red" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
+            <marker id="head-best-move" markerUnits="userSpaceOnUse" markerWidth="30" markerHeight="26" refX="22" refY="13" orient="auto"><path d="M0,0 L12,6.5 L0,13 z" fill="#8554d6"></path></marker>
           </defs>
           <g id="arrows"></g>
+          <g id="best-move-layer" aria-label="سهم أفضل نقلة للموقف كله"></g>
         </svg>
       </div>
       <div class="board-footer">
@@ -63,6 +65,18 @@
           <option value="5">5 — أبطأ</option>
         </select>
       </div>
+
+      <section id="best-move-panel" class="panel-block best-move-panel">
+        <div class="panel-title">
+          <h2>أفضل نقلة للموقف كله</h2>
+          <span class="best-move-scope">بحث كامل</span>
+        </div>
+        <p class="best-move-intro">يبحث المحرك في جميع النقلات القانونية من الوضعية الحالية، بغض النظر عن القطعة المحددة. لا ينفّذ النقلة تلقائياً.</p>
+        <button id="best-move-button" class="button best-move-button" type="button">تحليل أفضل نقلة للموقف</button>
+        <div id="best-move-result" class="best-move-result empty" role="status" aria-live="polite">
+          اضغط على الزر لعرض أفضل نقلة وتقييم المحرك والخط الرئيسي.
+        </div>
+      </section>
 
       <section class="panel-block">
         <div class="panel-title">
@@ -99,17 +113,14 @@
 
       <section id="play-help" class="panel-block play-help" hidden>
         <h2>طريقة اللعب</h2>
-        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
+        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. يحتفظ التطبيق بتاريخ النقلات للتحقق من التكرار. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
         <div class="game-history">
           <h3>سجل المباراة</h3>
           <ol id="game-moves" class="game-moves"><li class="muted">لم تبدأ المباراة بعد</li></ol>
         </div>
-        <div id="draw-claims" class="draw-claims" aria-live="polite" hidden>
-          <h3>خيارات التعادل</h3>
-          <p>يمكن المطالبة بالتعادل عند تحقق الشروط، أما التكرار خمس مرات وقاعدة 75 نقلة فينهيان المباراة تلقائيًا.</p>
-          <div id="draw-claim-buttons" class="draw-claim-buttons"></div>
-        </div>
-        <p id="game-result" class="game-result" role="status" hidden></p>
+        <p id="game-result" class="game-result" role="status" aria-live="polite" hidden></p>
+        <select id="claim-option" class="claim-option" aria-label="نوع مطالبة التعادل" hidden></select>
+        <button id="claim-draw" class="button secondary claim-button" type="button" hidden>مطالبة بالتعادل</button>
       </section>
       <div id="busy" class="busy" hidden><span class="spinner"></span> يجري التحليل...</div>
       <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>

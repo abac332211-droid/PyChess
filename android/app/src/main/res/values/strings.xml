@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PyChess</string>
+    <string name="starting_engine">يتم تشغيل محرك PyChess…</string>
+    <string name="startup_error">تعذر تشغيل التطبيق</string>
+</resources>
