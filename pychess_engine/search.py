@@ -10,7 +10,7 @@ from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 
 
 def transposition_key(pos):
-    """Key TT scores by board identity and the halfmove-clock draw horizon."""
+    """Key TT scores by board, rule-50 clock, and reversible history context."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
     return pos.hash ^ Z_RULE50[rule50] ^ pos.rep_context
 
