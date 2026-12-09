@@ -91,6 +91,18 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertEqual(fen_position.turn, "b")
         self.assertEqual(fen_position.board[52], "R")
 
+    def test_position_command_preserves_full_repetition_context(self):
+        commands = (
+            "position startpos moves "
+            "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8"
+        )
+        pos = parse_position_command(commands.split())
+        self.assertEqual(pos.repetition_count(), 3)
+        fresh_fen = Position(pos.to_fen())
+        self.assertEqual(pos.hash, fresh_fen.hash)
+        self.assertEqual(pos.halfmove, fresh_fen.halfmove)
+        self.assertNotEqual(pos.rep_context, fresh_fen.rep_context)
+
     def test_position_parser_rejects_incomplete_or_malformed_commands(self):
         invalid_commands = (
             "position",
@@ -157,6 +169,75 @@ class TestUCIConcurrency(unittest.TestCase):
             stop_active_search(engine, superseded=False)
             self.assertTrue(s_inf.done_event.wait(timeout=2.0))
         self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 2)
+
+    def test_textual_uci_ponderhit_unblocks_completed_ponder_search(self):
+        engine = EngineState()
+        engine.own_book = False
+        output = io.StringIO()
+        captured = {}
+
+        def commands():
+            yield "uci"
+            yield "isready"
+            yield "position startpos moves g1f3 g8f6"
+            yield "go ponder depth 1 wtime 1000 btime 1000 winc 0 binc 0"
+            searcher = engine.active_searcher
+            self.assertIsNotNone(searcher)
+            captured["searcher"] = searcher
+            self.assertTrue(searcher.search_completed_event.wait(timeout=3.0))
+            self.assertFalse(searcher.done_event.is_set())
+            budget = searcher.real_budget
+            self.assertIsNotNone(budget)
+            captured["budget"] = budget
+            captured["start_before_ponderhit"] = searcher.start
+            yield "ponderhit"
+            self.assertTrue(searcher.done_event.wait(timeout=3.0))
+            yield "quit"
+
+        with redirect_stdout(output):
+            uci_loop(engine, input_stream=commands())
+
+        searcher = captured["searcher"]
+        self.assertTrue(searcher.done_event.is_set())
+        self.assertFalse(searcher.thread.is_alive())
+        self.assertIsNone(searcher.real_budget)
+        self.assertEqual(searcher.limit, captured["budget"])
+        self.assertGreaterEqual(searcher.start, captured["start_before_ponderhit"])
+        lines = output.getvalue().splitlines()
+        self.assertIn("uciok", lines)
+        self.assertIn("readyok", lines)
+        self.assertEqual(len([line for line in lines if line.startswith("bestmove ")]), 1)
+        self.assertIsNone(engine.active_searcher)
+
+    def test_uci_reports_automatic_root_draw_without_book_continuation(self):
+        engine = EngineState()
+        engine.own_book = True
+        pos = Position()
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8") * 4:
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == uci)
+            pos.make_move(move)
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            searcher = handle_go(engine, pos, parse_go(pos, "go depth 1".split()))
+
+        self.assertIsNone(searcher)
+        lines = output.getvalue().splitlines()
+        self.assertTrue(any("automatic root draw: fivefold repetition" in line for line in lines), lines)
+        self.assertEqual([line for line in lines if line.startswith("bestmove ")], ["bestmove 0000"])
+        self.assertIsNone(engine.active_searcher)
+
+    def test_uci_root_checkmate_precedes_75_move_draw(self):
+        engine = EngineState()
+        output = io.StringIO()
+        mate = Position("7k/6Q1/6K1/8/8/8/8/8 b - - 150 76")
+        with redirect_stdout(output):
+            result = handle_go(engine, mate, parse_go(mate, "go depth 1".split()))
+        self.assertIsNone(result)
+        lines = output.getvalue().splitlines()
+        self.assertTrue(any("root position has no legal moves" in line for line in lines), lines)
+        self.assertFalse(any("automatic root draw" in line for line in lines), lines)
+        self.assertEqual([line for line in lines if line.startswith("bestmove ")], ["bestmove 0000"])
 
     def test_resource_mutations_and_syzygy_abort(self):
         engine = EngineState()
