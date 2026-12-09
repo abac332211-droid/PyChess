@@ -80,12 +80,49 @@ class TestSearch(unittest.TestCase):
         score97 = Searcher(parent_hm97, tt, movetime=5.0, searchmoves=[mv], config=SearchConfig(use_quiesce=False, use_null_move=False)).negamax(3, -10**9, 10**9, 0)
         self.assertNotEqual(score97, -555)
 
-    def test_null_move_preserves_halfmove_toward_50_move_rule(self):
-        # وضعية بها مادة تسمح بـ Null Move و halfmove == 99؛ تنفيذ Null Move لا يصفّر العداد
+    def test_null_move_at_halfmove_99_does_not_create_a_false_50move_draw(self):
+        class NullClockSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.null_child_halfmove = None
+                self.null_child_score = None
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if not can_null:
+                    self.null_child_halfmove = self.pos.halfmove
+                    self.null_child_score = super().negamax(
+                        depth, alpha, beta, ply, can_null
+                    )
+                    return self.null_child_score
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
-        s = Searcher(pos, TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True))
-        s.negamax(3, -10**9, 10**9, 0)
-        self.assertEqual(pos.halfmove, 99)
+        # Force the null-move condition while keeping the child evaluation observable.
+        pos.evaluate = lambda: 100
+        before = (
+            pos.to_fen(), pos.hash, pos.history[:], pos.rep_floor, pos.rep_context
+        )
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=True,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = NullClockSearcher(pos, TranspositionTable(1), config=config)
+
+        # Null move is only considered below the root; this window deliberately
+        # satisfies the null-move beta and material conditions.
+        searcher.negamax(3, 9, 10, 1)
+
+        self.assertEqual(searcher.null_child_halfmove, 99)
+        self.assertEqual(
+            searcher.null_child_score, 100,
+            "the synthetic null position must not be adjudicated as a 50-move draw",
+        )
+        self.assertEqual(
+            (pos.to_fen(), pos.hash, pos.history, pos.rep_floor, pos.rep_context),
+            before,
+            "null-move search must restore the caller's complete position state",
+        )
 
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
@@ -480,12 +517,15 @@ class TestSearch(unittest.TestCase):
         class NullBoundarySearcher(Searcher):
             def negamax(self, depth, alpha, beta, ply, can_null=True):
                 if not can_null:
-                    self.null_boundary = (self.pos.rep_floor, len(self.pos.history))
-                    return 0
+                    self.null_boundary = (
+                        self.pos.rep_floor, len(self.pos.history), self.pos.halfmove
+                    )
+                    # Force a fail-high so this test does not search unrelated moves.
+                    return -5000
                 return super().negamax(depth, alpha, beta, ply, can_null)
 
         pos = Position()
-        pos.evaluate = lambda: 0
+        pos.evaluate = lambda: 5000
         config = SearchConfig(
             use_tt=False, use_quiesce=False, use_null_move=True,
             use_lmr=False, use_pvs=True, use_aspiration=False,
@@ -493,12 +533,16 @@ class TestSearch(unittest.TestCase):
         )
         searcher = NullBoundarySearcher(pos, TranspositionTable(1), config=config)
         searcher.null_boundary = None
-        searcher.negamax(4, 4998, 4999, 0)
+        searcher.negamax(4, 4998, 4999, 1)
         self.assertIsNotNone(searcher.null_boundary, "test position did not enter null-move pruning")
-        floor, history_len = searcher.null_boundary
+        floor, history_len, halfmove = searcher.null_boundary
         self.assertEqual(
             floor, history_len,
             "rep_floor must be one past the synthetic null hash so it cannot count as a legal repetition",
+        )
+        self.assertEqual(
+            halfmove, pos.halfmove,
+            "a synthetic null move must preserve the real rule-50 halfmove clock",
         )
 
     def test_root_syzygy_probe_flushes_stdout_without_custom_stream(self):
