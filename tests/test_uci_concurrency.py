@@ -31,6 +31,17 @@ class _BlockingSyzygyReader:
 
 
 class TestUCIConcurrency(unittest.TestCase):
+    def test_move_overhead_setoption_enforces_advertised_bounds(self):
+        engine = EngineState()
+        handle_setoption(engine, "setoption name Move Overhead value 9000".split())
+        self.assertEqual(engine.move_overhead_ms, 5000)
+
+        handle_setoption(engine, "setoption name Move Overhead value -20".split())
+        self.assertEqual(engine.move_overhead_ms, 0)
+
+        handle_setoption(engine, "setoption name Move Overhead value 250".split())
+        self.assertEqual(engine.move_overhead_ms, 250)
+
     def test_time_budget_and_move_overhead_edge_cases(self):
         pos = Position()
         self.assertAlmostEqual(parse_go(pos, "go movetime 500".split(), move_overhead_ms=100)["time"], 0.4, places=3)
