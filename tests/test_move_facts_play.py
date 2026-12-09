@@ -64,7 +64,7 @@ class TestPlayPayload(unittest.TestCase):
             "fen": app.START_FEN, "move": "e2e4", "depth": 2,
             "clientId": "test-client", "requestId": 1,
         }
-        with patch.object(app.ENGINE, "best_move", return_value="e7e5"):
+        with patch.object(app.ENGINE, "best_move_for_level", return_value="e7e5"):
             result = play_payload(payload)
         self.assertEqual(result["engineMove"], "e7e5")
         self.assertIsNone(result["status"])
@@ -76,7 +76,7 @@ class TestPlayPayload(unittest.TestCase):
             "fen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1",
             "move": "g6g7", "depth": 2,
         }
-        with patch.object(app.ENGINE, "best_move") as engine:
+        with patch.object(app.ENGINE, "best_move_for_level") as engine:
             result = play_payload(payload)
         engine.assert_not_called()
         self.assertEqual(result["status"], "checkmate")
@@ -88,7 +88,7 @@ class TestPlayPayload(unittest.TestCase):
             "fen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1",
             "move": "b5b6", "depth": 2,
         }
-        with patch.object(app.ENGINE, "best_move") as engine:
+        with patch.object(app.ENGINE, "best_move_for_level") as engine:
             result = play_payload(payload)
         engine.assert_not_called()
         self.assertEqual(result["status"], "stalemate")
@@ -99,7 +99,7 @@ class TestPlayPayload(unittest.TestCase):
         payload = {"fen": app.START_FEN, "move": "e2e4", "depth": 2}
         for reply in (None, "e2e5"):
             with self.subTest(reply=reply):
-                with patch.object(app.ENGINE, "best_move", return_value=reply):
+                with patch.object(app.ENGINE, "best_move_for_level", return_value=reply):
                     with self.assertRaises(RuntimeError):
                         play_payload(payload)
         self.assertEqual(payload["fen"], app.START_FEN)
@@ -109,10 +109,10 @@ class TestPlayPayload(unittest.TestCase):
             "fen": app.START_FEN, "move": "e2e4", "depth": 2,
             "clientId": "test-client", "requestId": 2,
         }
-        with patch.object(app.ENGINE, "best_move", side_effect=StaleRequestError("cancelled")):
+        with patch.object(app.ENGINE, "best_move_for_level", side_effect=StaleRequestError("cancelled")):
             with self.assertRaises(StaleRequestError):
                 play_payload(payload)
-        with patch.object(app.ENGINE, "best_move", side_effect=RuntimeError("engine failure")):
+        with patch.object(app.ENGINE, "best_move_for_level", side_effect=RuntimeError("engine failure")):
             with self.assertRaisesRegex(RuntimeError, "engine failure"):
                 play_payload(payload)
         self.assertEqual(payload["fen"], app.START_FEN)
