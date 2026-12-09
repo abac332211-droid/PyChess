@@ -962,7 +962,7 @@ def play_payload(payload: dict) -> dict:
             depth=depth,
             client_id=client_id,
             request_id=request_id,
-            moves=moves,
+            moves=list(moves),
             start_fen=start_fen,
         )
         if not engine_move or engine_move == "0000":
