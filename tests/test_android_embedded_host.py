@@ -85,6 +85,95 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         self.assertEqual(int(new_urls[0].rsplit(":", 1)[1].rstrip("/")), port)
         self.assertTrue(android_host.stop("activity-after"))
 
+    def test_stop_drains_accepted_requests_and_blocks_late_engine_start(self):
+        web_root = Path(__file__).resolve().parents[1] / "android/app/src/main/assets/www"
+        request_entered = threading.Event()
+        release_request = threading.Event()
+        engine_close_entered = threading.Event()
+        request_finished = threading.Event()
+        stop_finished = threading.Event()
+        response_status = []
+        stop_results = []
+
+        original_do_get = app.Handler.do_GET
+        original_engine_close = app.ENGINE.close
+
+        def delayed_get(handler):
+            if handler.path == "/api/health":
+                request_entered.set()
+                if not release_request.wait(timeout=5):
+                    handler.send_error(503, "test request was not released")
+                    return
+                try:
+                    # Simulate an already-accepted request reaching the engine
+                    # only after shutdown has begun.
+                    android_host._ensure_started_in_process(app.ENGINE)
+                except RuntimeError as error:
+                    handler._json(503, {"error": str(error)})
+                    return
+            original_do_get(handler)
+
+        def tracked_engine_close():
+            engine_close_entered.set()
+            return original_engine_close()
+
+        app.Handler.do_GET = delayed_get
+        app.ENGINE.close = tracked_engine_close
+        base_url = android_host.start(str(web_root), 0, "activity-drain")
+        port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
+
+        def send_request():
+            try:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                connection.request("GET", "/api/health", headers={"Connection": "close"})
+                response = connection.getresponse()
+                response_status.append(response.status)
+                response.read()
+                connection.close()
+            finally:
+                request_finished.set()
+
+        def stop_host():
+            try:
+                stop_results.append(android_host.stop("activity-drain"))
+            finally:
+                stop_finished.set()
+
+        request_thread = threading.Thread(target=send_request, daemon=True)
+        stop_thread = threading.Thread(target=stop_host, daemon=True)
+        try:
+            request_thread.start()
+            self.assertTrue(request_entered.wait(timeout=2))
+            stop_thread.start()
+            self.assertTrue(engine_close_entered.wait(timeout=2))
+            self.assertTrue(android_host._HOST_STOPPING)
+            self.assertFalse(
+                stop_finished.wait(timeout=0.05),
+                "stop() must wait for accepted non-daemon HTTP handlers to finish",
+            )
+            release_request.set()
+            request_thread.join(timeout=5)
+            stop_thread.join(timeout=5)
+            self.assertFalse(request_thread.is_alive())
+            self.assertFalse(stop_thread.is_alive())
+            self.assertTrue(request_finished.is_set())
+            self.assertEqual(response_status, [503])
+            self.assertEqual(stop_results, [True])
+            self.assertTrue(android_host._HOST_STOPPING)
+            self.assertIs(
+                app.EngineBridge._ensure_started,
+                android_host._ORIGINAL_ENSURE_STARTED,
+                "the desktop ensure_started implementation may be restored only after handlers drain",
+            )
+        finally:
+            release_request.set()
+            if not stop_finished.is_set():
+                android_host.stop("activity-drain")
+            request_thread.join(timeout=5)
+            stop_thread.join(timeout=5)
+            app.Handler.do_GET = original_do_get
+            app.ENGINE.close = original_engine_close
+
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "android/app/src/main/assets/www"
         base_url = android_host.start(str(web_root), 0)
