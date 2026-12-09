@@ -950,6 +950,9 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
   window.__PYCHESS_TEST__ = Object.freeze({
     setPosition(fen, mode = "teach") {
       setMode(mode);
+      // setMode("play") starts an async state refresh in normal use. Isolate
+      // test fixtures from that request so a prior game cannot race a fixture.
+      cancelActiveRequest();
       state.fen = fen;
       state.gameStartFen = fen;
       state.gameMoves = [];
