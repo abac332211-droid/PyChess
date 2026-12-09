@@ -1,0 +1,194 @@
+package org.pychess.educational;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity {
+    public static final int SERVER_PORT = 18765;
+    private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
+    private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
+
+    private WebView webView;
+    private ProgressBar progressBar;
+    private TextView statusText;
+    private volatile boolean pageLoaded = false;
+    private volatile boolean hostStarted = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        buildLoadingView();
+        startEmbeddedApplication();
+    }
+
+    private void buildLoadingView() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+
+        webView = new WebView(this);
+        webView.setId(R.id.game_web_view);
+        webView.setVisibility(View.GONE);
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setDatabaseEnabled(false);
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setBackgroundColor(Color.WHITE);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String host = request.getUrl().getHost();
+                return host == null || !(host.equals("127.0.0.1") || host.equals("localhost"));
+            }
+        });
+
+        progressBar = new ProgressBar(this);
+        FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+        );
+
+        statusText = new TextView(this);
+        statusText.setText(getString(R.string.starting_engine));
+        statusText.setTextColor(Color.DKGRAY);
+        statusText.setTextSize(16);
+        statusText.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL
+        );
+        statusParams.topMargin = 64;
+
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+        root.addView(progressBar, progressParams);
+        root.addView(statusText, statusParams);
+        setContentView(root);
+    }
+
+    private void startEmbeddedApplication() {
+        startupExecutor.execute(() -> {
+            try {
+                File webRoot = new File(getFilesDir(), "pychess-web");
+                copyAssetDirectory("www", webRoot);
+
+                if (!Python.isStarted()) {
+                    Python.start(new AndroidPlatform(getApplicationContext()));
+                }
+                PyObject host = Python.getInstance().getModule("educational_arrows.android_host");
+                PyObject result = host.callAttr("start", webRoot.getAbsolutePath(), SERVER_PORT);
+                String localUrl = result.toString();
+                if (!APP_URL.equals(localUrl)) {
+                    throw new IllegalStateException("Unexpected local server address: " + localUrl);
+                }
+                hostStarted = true;
+
+                runOnUiThread(() -> {
+                    progressBar.setVisibility(View.GONE);
+                    statusText.setVisibility(View.GONE);
+                    webView.setVisibility(View.VISIBLE);
+                    webView.loadUrl(APP_URL);
+                });
+            } catch (Throwable error) {
+                runOnUiThread(() -> {
+                    progressBar.setVisibility(View.GONE);
+                    statusText.setText(getString(R.string.startup_error) + "\n" + error);
+                    statusText.setTextColor(Color.RED);
+                });
+            }
+        });
+    }
+
+    private void copyAssetDirectory(String assetPath, File destination) throws Exception {
+        String[] children = getAssets().list(assetPath);
+        if (children == null || children.length == 0) {
+            File parent = destination.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IllegalStateException("Cannot create " + parent);
+            }
+            try (InputStream input = getAssets().open(assetPath);
+                 FileOutputStream output = new FileOutputStream(destination)) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+            }
+            return;
+        }
+
+        if (!destination.exists() && !destination.mkdirs()) {
+            throw new IllegalStateException("Cannot create " + destination);
+        }
+        for (String child : children) {
+            copyAssetDirectory(assetPath + "/" + child, new File(destination, child));
+        }
+    }
+
+    public boolean isPageLoaded() {
+        return pageLoaded;
+    }
+
+    public WebView getGameWebView() {
+        return webView;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (isFinishing() && hostStarted && Python.isStarted()) {
+            new Thread(() -> {
+                try {
+                    Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
+                } catch (Throwable ignored) {
+                    // The process is shutting down; there is no user-facing recovery action.
+                }
+            }, "pychess-android-shutdown").start();
+        }
+        if (webView != null) {
+            webView.destroy();
+        }
+        startupExecutor.shutdown();
+        super.onDestroy();
+    }
+}
