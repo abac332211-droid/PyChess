@@ -56,6 +56,91 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(tt.probe(transposition_key(fresh), 5, -1000, 1000, 1)[0], 777)
         self.assertEqual(tt.probe(transposition_key(clocked), 5, -1000, 1000, 1), (None, None))
 
+    def test_tt_key_includes_complete_reversible_history_context(self):
+        history_pos = Position()
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8"):
+            move = uci_to_move(history_pos, uci)
+            self.assertIsNotNone(move)
+            history_pos.make_move(move)
+
+        fen_only_pos = Position(history_pos.to_fen())
+        self.assertEqual(history_pos.to_fen(), fen_only_pos.to_fen())
+        self.assertEqual(history_pos.hash, fen_only_pos.hash)
+        self.assertEqual(history_pos.halfmove, fen_only_pos.halfmove)
+        self.assertNotEqual(history_pos.rep_context, fen_only_pos.rep_context)
+        self.assertNotEqual(transposition_key(history_pos), transposition_key(fen_only_pos))
+        self.assertNotEqual(transposition_key(history_pos, 0), transposition_key(history_pos, 1))
+
+        tt = TranspositionTable(1)
+        tt.store(transposition_key(fen_only_pos), 5, 777, TT_EXACT, None, 1)
+        self.assertEqual(tt.probe(transposition_key(fen_only_pos), 5, -1000, 1000, 1)[0], 777)
+        self.assertEqual(tt.probe(transposition_key(history_pos), 5, -1000, 1000, 1), (None, None))
+
+    def test_reversible_history_context_restores_on_unmake_and_resets_on_pawn_move(self):
+        from pychess_engine.position import repetition_context_reset
+
+        pos = Position()
+        original = pos.rep_context
+        move = uci_to_move(pos, "g1f3")
+        undo = pos.make_move(move)
+        self.assertNotEqual(pos.rep_context, original)
+        pos.unmake_move(move, undo)
+        self.assertEqual(pos.rep_context, original)
+
+        pawn = uci_to_move(pos, "e2e4")
+        undo = pos.make_move(pawn)
+        self.assertEqual(pos.rep_context, repetition_context_reset(pos.hash))
+        pos.unmake_move(pawn, undo)
+        self.assertEqual(pos.rep_context, original)
+
+    def test_repetition_context_resets_when_castling_rights_are_lost(self):
+        from pychess_engine.position import repetition_context_reset
+
+        pos = Position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 4 3")
+        move = uci_to_move(pos, "e1d1")
+        self.assertIsNotNone(move)
+        before = pos.rep_context
+        undo = pos.make_move(move)
+        self.assertEqual(pos.halfmove, 5)
+        self.assertNotIn("K", pos.castling)
+        self.assertNotIn("Q", pos.castling)
+        self.assertEqual(pos.rep_context, repetition_context_reset(pos.hash))
+        pos.unmake_move(move, undo)
+        self.assertEqual(pos.rep_context, before)
+
+    def test_root_automatic_draws_return_no_move_but_threefold_remains_claimable(self):
+        from pychess_engine.search import root_automatic_draw_reason
+
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        fivefold = Position()
+        for uci in cycle * 4:
+            move = uci_to_move(fivefold, uci)
+            self.assertIsNotNone(move)
+            fivefold.make_move(move)
+        self.assertEqual(fivefold.repetition_count(), 5)
+        self.assertEqual(root_automatic_draw_reason(fivefold), "fivefold repetition")
+        self.assertEqual(Searcher(fivefold, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True), (None, []))
+
+        seventyfive = Position(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 150 76"
+        )
+        self.assertEqual(root_automatic_draw_reason(seventyfive), "seventy-five-move rule")
+        self.assertEqual(Searcher(seventyfive, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True), (None, []))
+
+        dead = Position("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+        self.assertEqual(root_automatic_draw_reason(dead), "insufficient material")
+        self.assertEqual(Searcher(dead, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True), (None, []))
+
+        threefold = Position()
+        for uci in cycle * 2:
+            move = uci_to_move(threefold, uci)
+            threefold.make_move(move)
+        self.assertEqual(threefold.repetition_count(), 3)
+        self.assertIsNone(root_automatic_draw_reason(threefold))
+        move, pv = Searcher(threefold, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True)
+        self.assertIsNotNone(move)
+        self.assertEqual(pv, [move])
+
     def test_tt_does_not_override_50move_draw_at_ply_1_or_hm98(self):
         tt = TranspositionTable(1)
         child_hm0 = Position("4k3/8/8/8/8/3R4/8/4K3 b - - 0 1")
@@ -74,8 +159,10 @@ class TestSearch(unittest.TestCase):
         # وضعية بها مادة تسمح بـ Null Move و halfmove == 99؛ تنفيذ Null Move لا يصفّر العداد
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
         s = Searcher(pos, TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True))
-        s.negamax(3, -10**9, 10**9, 0)
+        before_context = pos.rep_context
+        s.negamax(3, -100, 100, 1)
         self.assertEqual(pos.halfmove, 99)
+        self.assertEqual(pos.rep_context, before_context)
 
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
@@ -334,6 +421,7 @@ class TestSearch(unittest.TestCase):
             def negamax(self, depth, alpha, beta, ply, can_null=True):
                 if not can_null:
                     self.null_hash = self.pos.hash
+                    self.null_context = self.pos.rep_context
                     return alpha
                 return super().negamax(depth, alpha, beta, ply, can_null)
 
@@ -345,8 +433,13 @@ class TestSearch(unittest.TestCase):
         pos.evaluate = lambda: 100
         searcher = NullHashSearcher(pos, TranspositionTable(1), config=config)
         searcher.null_hash = None
+        searcher.null_context = None
+        original_context = pos.rep_context
         searcher.negamax(3, 9, 10, 1)
         self.assertIsNotNone(searcher.null_hash)
         expected = compute_zobrist(pos.board, "w", pos.castling, -1)
         self.assertEqual(searcher.null_hash, expected)
+        from pychess_engine.position import repetition_context_reset
+        self.assertEqual(searcher.null_context, repetition_context_reset(searcher.null_hash))
+        self.assertEqual(pos.rep_context, original_context)
 
