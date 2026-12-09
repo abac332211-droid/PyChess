@@ -101,8 +101,23 @@ dead-position test or keep this limitation visible.
 External piece values and piece-square-table entries now have explicit finite
 numeric bounds. The evaluator independently rejects non-finite or out-of-range
 components and static scores, so a mutated runtime table cannot silently
-produce an integer score. EvalFile loading remains staged/atomic. Sending
+produce an integer score.
+
+EvalFile is treated as data, not executable Python. The loader parses the
+source with Python's AST and accepts only four named assignments containing
+literal values. It also accepts the bounded static-PST idiom
+`{piece: [0] * 64 for piece in "PNBRQK"}`; it rejects imports, function calls,
+arbitrary statements, duplicate assignments, unknown names, oversized files,
+and oversized syntax trees. Numeric and table validation is staged, and the
+live evaluation tables change only after the entire file passes. This keeps
+the existing data-only tuning-file format while preventing a supplied
+`.py` EvalFile from executing arbitrary code. Sending
 `setoption name EvalFile value <empty>` restores all four default tables.
+
+UCI search inputs are also bounded before search starts: depth/mate/movestogo
+are capped at MAX_PLY, time and clock fields at 24 hours, nodes at the signed
+64-bit limit, and Move Overhead at 5,000 ms. The Move Overhead option clamps
+out-of-range values and reports the clamp.
 
 An exception raised inside the asynchronous UCI search worker is caught at the
 worker boundary. The client receives an informational failure line and
