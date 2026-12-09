@@ -1037,7 +1037,7 @@ def play_payload(payload: dict) -> dict:
                 and isinstance(score.get("value"), int)
                 and not isinstance(score.get("value"), bool)
                 and isinstance(info.get("depth"), int)
-                and 0 < info["depth"] <= depth
+                and info["depth"] == depth
                 and info.get("multipv", 1) == 1
             )
             if score_is_valid and score["value"] <= 0:
