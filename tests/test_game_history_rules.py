@@ -102,6 +102,36 @@ class GameHistoryTests(unittest.TestCase):
         self.assertIsNone(result["engineMove"])
         self.assertEqual(result["moves"], ["g1f3"])
 
+    def test_intended_move_that_checkmates_cannot_be_used_for_fifty_move_claim(self):
+        start = START_FEN.rsplit(" ", 2)[0] + " 99 50"
+        with patch(
+            "educational_arrows.server.automatic_game_status",
+            side_effect=[None, "checkmate"],
+        ):
+            with self.assertRaisesRegex(ValueError, "لا تتوفر شروط المطالبة"):
+                claim_draw_payload({
+                    "fen": start,
+                    "startFen": start,
+                    "moves": [],
+                    "kind": "fiftyMove",
+                    "intendedMove": "g1f3",
+                })
+
+    def test_play_rejects_a_previously_claimed_draw(self):
+        pos, moves = replay_game_history(KNIGHT_LOOP * 2)
+        claim = {"kind": "threefold", "intendedMove": None}
+        with patch("educational_arrows.server.ENGINE.best_move") as engine:
+            with self.assertRaisesRegex(ValueError, "claimed draw"):
+                play_payload({
+                    "fen": pos.to_fen(),
+                    "startFen": START_FEN,
+                    "moves": moves,
+                    "claim": claim,
+                    "move": "e2e4",
+                    "depth": 1,
+                })
+        engine.assert_not_called()
+
     def test_75_move_rule_ends_after_engine_reply(self):
         start = START_FEN.rsplit(" ", 2)[0] + " 148 75"
         with patch("educational_arrows.server.ENGINE.best_move", return_value="g8f6"):
