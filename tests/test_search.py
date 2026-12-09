@@ -56,6 +56,42 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(tt.probe(transposition_key(fresh), 5, -1000, 1000, 1)[0], 777)
         self.assertEqual(tt.probe(transposition_key(clocked), 5, -1000, 1000, 1), (None, None))
 
+    def test_tt_key_includes_complete_reversible_history_context(self):
+        history_pos = Position()
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8"):
+            move = uci_to_move(history_pos, uci)
+            self.assertIsNotNone(move)
+            history_pos.make_move(move)
+
+        fen_only_pos = Position(history_pos.to_fen())
+        self.assertEqual(history_pos.to_fen(), fen_only_pos.to_fen())
+        self.assertEqual(history_pos.hash, fen_only_pos.hash)
+        self.assertEqual(history_pos.halfmove, fen_only_pos.halfmove)
+        self.assertNotEqual(history_pos.rep_context, fen_only_pos.rep_context)
+        self.assertNotEqual(transposition_key(history_pos), transposition_key(fen_only_pos))
+
+        tt = TranspositionTable(1)
+        tt.store(transposition_key(fen_only_pos), 5, 777, TT_EXACT, None, 1)
+        self.assertEqual(tt.probe(transposition_key(fen_only_pos), 5, -1000, 1000, 1)[0], 777)
+        self.assertEqual(tt.probe(transposition_key(history_pos), 5, -1000, 1000, 1), (None, None))
+
+    def test_reversible_history_context_restores_on_unmake_and_resets_on_pawn_move(self):
+        from pychess_engine.position import repetition_context_reset
+
+        pos = Position()
+        original = pos.rep_context
+        move = uci_to_move(pos, "g1f3")
+        undo = pos.make_move(move)
+        self.assertNotEqual(pos.rep_context, original)
+        pos.unmake_move(move, undo)
+        self.assertEqual(pos.rep_context, original)
+
+        pawn = uci_to_move(pos, "e2e4")
+        undo = pos.make_move(pawn)
+        self.assertEqual(pos.rep_context, repetition_context_reset(pos.hash))
+        pos.unmake_move(pawn, undo)
+        self.assertEqual(pos.rep_context, original)
+
     def test_tt_does_not_override_50move_draw_at_ply_1_or_hm98(self):
         tt = TranspositionTable(1)
         child_hm0 = Position("4k3/8/8/8/8/3R4/8/4K3 b - - 0 1")
@@ -74,8 +110,10 @@ class TestSearch(unittest.TestCase):
         # وضعية بها مادة تسمح بـ Null Move و halfmove == 99؛ تنفيذ Null Move لا يصفّر العداد
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
         s = Searcher(pos, TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True))
+        before_context = pos.rep_context
         s.negamax(3, -10**9, 10**9, 0)
         self.assertEqual(pos.halfmove, 99)
+        self.assertEqual(pos.rep_context, before_context)
 
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
