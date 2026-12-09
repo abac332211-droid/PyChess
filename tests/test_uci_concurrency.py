@@ -50,6 +50,15 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertLessEqual(parse_go(pos, "go wtime 40 btime 5000".split(), move_overhead_ms=30)["time"], 0.010)
         self.assertGreater(parse_go(pos, "go btime 5000".split(), move_overhead_ms=30)["time"], 0.5)
         self.assertEqual(parse_go(pos, "go depth 5".split(), move_overhead_ms=30)["time"], float("inf"))
+        # Direct callers cannot bypass the same bound advertised by UCI.
+        self.assertEqual(
+            parse_go(pos, "go movetime 10000".split(), move_overhead_ms=9000)["time"],
+            5.0,
+        )
+        self.assertEqual(
+            parse_go(pos, "go movetime 10000".split(), move_overhead_ms=-50)["time"],
+            10.0,
+        )
 
     def test_ponder_option_controls_bestmove_ponder_advertisement(self):
         pos = Position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3")
