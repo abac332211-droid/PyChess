@@ -29,6 +29,7 @@ const state = {
   requestController: null,
   busy: false,
   lastMove: null,
+  gameStartFen: START_FEN,
   gameMoves: [],
   gameStatus: null,
   claimable: null,
@@ -48,10 +49,12 @@ function restoreSavedGame() {
     const saved = JSON.parse(raw);
     if (
       !saved || typeof saved.fen !== "string" || saved.fen.length > 160 ||
+      (saved.startFen !== undefined && (typeof saved.startFen !== "string" || saved.startFen.length > 160)) ||
       !Array.isArray(saved.moves) || saved.moves.length > 2048 ||
       !saved.moves.every(move => typeof move === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move))
     ) throw new Error("Saved game is invalid");
     state.fen = saved.fen;
+    state.gameStartFen = saved.startFen || START_FEN;
     state.gameMoves = saved.moves.slice();
     state.gameClaim = saved.claim && ["threefold", "fiftyMove"].includes(saved.claim.kind)
       ? {kind: saved.claim.kind, intendedMove: saved.claim.intendedMove || null}
@@ -60,6 +63,7 @@ function restoreSavedGame() {
     state.lastMove = last ? {from: last.slice(0, 2), to: last.slice(2, 4)} : null;
   } catch (_error) {
     state.fen = START_FEN;
+    state.gameStartFen = START_FEN;
     state.gameMoves = [];
     state.gameClaim = null;
     state.lastMove = null;
@@ -71,6 +75,7 @@ function persistGameState() {
   try {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
       fen: state.fen,
+      startFen: state.gameStartFen,
       moves: state.gameMoves,
       claim: state.gameClaim
     }));
@@ -135,6 +140,7 @@ function renderDrawClaims() {
 
 function applyGameState(result) {
   state.fen = result.fen;
+  state.gameStartFen = result.startFen || state.gameStartFen;
   state.gameMoves = Array.isArray(result.moves) ? result.moves.slice() : [];
   state.gameStatus = result.status || null;
   state.gameClaim = result.claim || null;
@@ -163,6 +169,7 @@ async function refreshGameState() {
   try {
     const result = await postJson("/api/game-state", {
       fen: fenAtStart,
+      startFen: state.gameStartFen,
       moves: movesAtStart,
       claim: state.gameClaim
     }, controller.signal);
@@ -173,6 +180,7 @@ async function refreshGameState() {
   } catch (error) {
     if (request === state.requestId && error.name !== "AbortError") {
       state.fen = START_FEN;
+      state.gameStartFen = START_FEN;
       state.gameMoves = [];
       state.gameStatus = null;
       state.gameClaim = null;
@@ -789,6 +797,7 @@ async function claimDraw(kind, intendedMove) {
   try {
     const result = await postJson("/api/claim", {
       fen: fenAtStart,
+      startFen: state.gameStartFen,
       moves: movesAtStart,
       kind,
       intendedMove: intendedMove || null
@@ -833,6 +842,7 @@ async function playMove(uci) {
   try {
     const result = await postJson("/api/play", {
       fen: oldFen,
+      startFen: state.gameStartFen,
       moves: state.gameMoves,
       move: uci,
       depth: Number($("depth").value),
@@ -898,6 +908,7 @@ function resetBoard() {
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.fen = START_FEN;
+  state.gameStartFen = START_FEN;
   state.gameMoves = [];
   state.gameStatus = null;
   state.gameClaim = null;
@@ -939,6 +950,13 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     setPosition(fen, mode = "teach") {
       setMode(mode);
       state.fen = fen;
+      state.gameStartFen = fen;
+      state.gameMoves = [];
+      state.gameStatus = null;
+      state.gameClaim = null;
+      state.claimable = null;
+      state.claimMoves = null;
+      persistGameState();
       state.selected = null;
       state.moves = [];
       state.legalMoves = [];
@@ -973,6 +991,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         selectedMove: state.selectedMove,
         busy: state.busy,
         lastMove: state.lastMove,
+        gameStartFen: state.gameStartFen,
         gameMoves: state.gameMoves.slice(),
         gameStatus: state.gameStatus,
         gameClaim: state.gameClaim,
