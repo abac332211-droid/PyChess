@@ -16,7 +16,7 @@ _GO_KEYWORDS = {
     "movestogo", "depth", "nodes", "mate", "movetime", "infinite",
 }
 
-_MAX_UCI_TIME_MS = 2_147_483_647
+_MAX_UCI_TIME_MS = 86_400_000  # 24 hours in milliseconds
 _MAX_UCI_NODES = (1 << 63) - 1
 _MAX_MOVE_OVERHEAD_MS = 5_000
 
