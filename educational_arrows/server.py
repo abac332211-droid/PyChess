@@ -1131,21 +1131,77 @@ def game_status_payload(payload: dict) -> dict:
 
 def claim_draw_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
-    claim = payload.get("claim", "")
-    move = payload.get("move")
-    if not isinstance(fen, str) or not isinstance(claim, str):
-        raise ValueError("fen and claim must be strings")
-    if claim not in ("threefold_repetition", "fifty_moves"):
+    legacy = "kind" in payload or "intendedMove" in payload
+    raw_claim = payload.get("claim", payload.get("kind", ""))
+    move = payload.get("move", payload.get("intendedMove"))
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    if isinstance(raw_claim, dict):
+        move = raw_claim.get("move", raw_claim.get("intendedMove", move))
+        raw_claim = raw_claim.get("claim", raw_claim.get("kind", ""))
+        legacy = True
+    claim = {
+        "threefold": "threefold_repetition",
+        "fiftyMove": "fifty_moves",
+    }.get(raw_claim, raw_claim)
+    if not isinstance(claim, str) or claim not in ("threefold_repetition", "fifty_moves"):
         raise ValueError("Unsupported draw claim")
     if move is not None and not isinstance(move, str):
         raise ValueError("move must be a UCI string")
+
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
     if pos.turn != "w":
         raise DrawClaimError("Only the human player's turn can claim a draw")
-    options = pos.draw_claim_options()
-    if not any(option["claim"] == claim and option["move"] == move for option in options):
+
+    # Check the current position first. When a claim is announced by a move,
+    # separately verify that the move is legal and does not end the game.
+    if automatic_game_status(pos) is not None:
         raise DrawClaimError("The requested draw claim is not available in this position")
+    if move is None:
+        available = any(
+            option["claim"] == claim and option["move"] is None
+            for option in pos.draw_claim_options()
+        )
+    else:
+        announced = uci_to_move(pos, move)
+        if announced is None:
+            raise DrawClaimError("The announced move is not legal")
+        undo = pos.make_move(announced)
+        try:
+            announced_status = automatic_game_status(pos)
+            if announced_status is not None:
+                raise DrawClaimError("لا تتوفر شروط المطالبة بعد نقلة تنهي المباراة")
+            available = (
+                pos.is_threefold() if claim == "threefold_repetition"
+                else pos.halfmove >= 100
+            )
+        finally:
+            pos.unmake_move(announced, undo)
+
+    if not available:
+        raise DrawClaimError("The requested draw claim is not available in this position")
+
+    if legacy:
+        kind = "threefold" if claim == "threefold_repetition" else "fiftyMove"
+        status = "threefold_claim" if claim == "threefold_repetition" else "fifty_moves_claim"
+        claim_record = {"kind": kind, "intendedMove": move}
+        message = (
+            "تم قبول مطالبة التعادل بالتكرار الثلاثي"
+            if claim == "threefold_repetition"
+            else "تم قبول مطالبة التعادل بقاعدة الخمسين نقلة"
+        )
+        return {
+            "fen": pos.to_fen(),
+            "startFen": start_fen,
+            "history": history,
+            "moves": history,
+            "status": status,
+            "claim": claim_record,
+            "message": message,
+            **draw_claim_options(pos),
+        }
+
     return {
         "fen": pos.to_fen(),
         "startFen": start_fen,
@@ -1160,7 +1216,6 @@ def claim_draw_payload(payload: dict) -> dict:
         ),
         "claimOptions": [],
     }
-
 
 def play_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
