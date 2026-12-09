@@ -108,6 +108,39 @@ class TestSearch(unittest.TestCase):
         pos.unmake_move(move, undo)
         self.assertEqual(pos.rep_context, before)
 
+    def test_root_automatic_draws_return_no_move_but_threefold_remains_claimable(self):
+        from pychess_engine.search import root_automatic_draw_reason
+
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        fivefold = Position()
+        for uci in cycle * 4:
+            move = uci_to_move(fivefold, uci)
+            self.assertIsNotNone(move)
+            fivefold.make_move(move)
+        self.assertEqual(fivefold.repetition_count(), 5)
+        self.assertEqual(root_automatic_draw_reason(fivefold), "fivefold repetition")
+        self.assertEqual(Searcher(fivefold, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True), (None, []))
+
+        seventyfive = Position(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 150 76"
+        )
+        self.assertEqual(root_automatic_draw_reason(seventyfive), "seventy-five-move rule")
+        self.assertEqual(Searcher(seventyfive, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True), (None, []))
+
+        dead = Position("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+        self.assertEqual(root_automatic_draw_reason(dead), "insufficient material")
+        self.assertEqual(Searcher(dead, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True), (None, []))
+
+        threefold = Position()
+        for uci in cycle * 2:
+            move = uci_to_move(threefold, uci)
+            threefold.make_move(move)
+        self.assertEqual(threefold.repetition_count(), 3)
+        self.assertIsNone(root_automatic_draw_reason(threefold))
+        move, pv = Searcher(threefold, TranspositionTable(1), node_limit=0).search_with_pv(1, silent=True)
+        self.assertIsNotNone(move)
+        self.assertEqual(pv, [move])
+
     def test_tt_does_not_override_50move_draw_at_ply_1_or_hm98(self):
         tt = TranspositionTable(1)
         child_hm0 = Position("4k3/8/8/8/8/3R4/8/4K3 b - - 0 1")
