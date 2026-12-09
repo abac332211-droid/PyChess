@@ -13,6 +13,9 @@ CURRENT_VALUES_EG = dict(PIECE_VALUES_EG)
 CURRENT_PST_MG = {k: v[:] for k, v in PST_MG.items()}
 CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
 
+# Keep every accepted tuning coefficient comfortably inside integer-score bounds.
+MAX_ABS_EVAL_COEFFICIENT = 100_000
+
 VERIFY_FENS = [
     START_FEN,
     "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
@@ -105,6 +108,7 @@ def load_eval_file(path):
                 isinstance(value, (int, float))
                 and not isinstance(value, bool)
                 and math.isfinite(value)
+                and abs(value) <= MAX_ABS_EVAL_COEFFICIENT
             )
 
         staged_values = []

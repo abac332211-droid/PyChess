@@ -3,7 +3,8 @@ import os
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
@@ -16,11 +17,11 @@ class _BlockingSyzygyReader:
         self.release = threading.Event()
 
     def probe_wdl(self, b):
-        self.entered.set()
-        self.release.wait(timeout=2.0)
-        return 0
+        raise AssertionError("root Syzygy probing must use DTZ directly")
 
     def probe_dtz(self, b):
+        self.entered.set()
+        self.release.wait(timeout=2.0)
         return 0
 
     def close(self):
@@ -36,6 +37,50 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertLessEqual(parse_go(pos, "go wtime 40 btime 5000".split(), move_overhead_ms=30)["time"], 0.010)
         self.assertGreater(parse_go(pos, "go btime 5000".split(), move_overhead_ms=30)["time"], 0.5)
         self.assertEqual(parse_go(pos, "go depth 5".split(), move_overhead_ms=30)["time"], float("inf"))
+
+    def test_go_parser_enforces_explicit_numeric_upper_bounds(self):
+        pos = Position()
+        self.assertEqual(parse_go(pos, "go depth 128".split())["depth"], 128)
+        self.assertEqual(
+            parse_go(pos, "go nodes 9223372036854775807".split())["node_limit"],
+            (1 << 63) - 1,
+        )
+        self.assertEqual(
+            parse_go(pos, "go movetime 86400000".split())["time"],
+            86399.97,
+        )
+
+        invalid = (
+            "go depth 129",
+            "go mate 129",
+            "go nodes 9223372036854775808",
+            "go movestogo 129",
+            "go movetime 86400001",
+            "go wtime 86400001",
+            "go btime 86400001",
+            "go winc 86400001",
+            "go binc 86400001",
+            "go movetime " + ("9" * 5000),
+        )
+        for command in invalid:
+            with self.subTest(command=command[:48]):
+                with self.assertRaises(ValueError):
+                    parse_go(pos, command.split())
+
+    def test_move_overhead_is_bounded_and_clamped_at_setoption_boundary(self):
+        engine = EngineState()
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            handle_setoption(engine, "setoption name Move Overhead value 999999999999999999".split())
+        self.assertEqual(engine.move_overhead_ms, 5000)
+        self.assertIn("clamping", stderr.getvalue())
+        self.assertAlmostEqual(
+            parse_go(Position(), "go movetime 1000".split(), engine.move_overhead_ms)["time"],
+            0.001,
+            places=4,
+        )
+        with self.assertRaisesRegex(ValueError, "Move Overhead"):
+            parse_go(Position(), "go movetime 1000".split(), move_overhead_ms=5001)
 
     def test_ponder_option_controls_bestmove_ponder_advertisement(self):
         pos = Position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3")
@@ -157,6 +202,27 @@ class TestUCIConcurrency(unittest.TestCase):
             stop_active_search(engine, superseded=False)
             self.assertTrue(s_inf.done_event.wait(timeout=2.0))
         self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 2)
+
+    def test_search_worker_exception_returns_terminal_bestmove(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        stdout, stderr = io.StringIO(), io.StringIO()
+
+        with patch(
+            "pychess_engine.uci.Searcher.search_with_pv",
+            side_effect=RuntimeError("forced regression failure"),
+        ):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                searcher = handle_go(engine, pos, parse_go(pos, "go depth 1".split()))
+                self.assertTrue(searcher.done_event.wait(timeout=3.0))
+
+        output = stdout.getvalue().splitlines()
+        self.assertEqual([line for line in output if line.startswith("bestmove ")], ["bestmove 0000"])
+        self.assertFalse(any(line.startswith("info score ") for line in output))
+        self.assertIn("search failed: RuntimeError", stderr.getvalue())
+        self.assertTrue(searcher.search_completed_event.is_set())
+        self.assertIsNone(engine.active_searcher)
 
     def test_resource_mutations_and_syzygy_abort(self):
         engine = EngineState()

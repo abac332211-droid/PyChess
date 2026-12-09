@@ -111,8 +111,27 @@ class SyzygyManager:
         except Exception:
             return None, None
 
+        legal_moves = list(board.legal_moves)
+        if not legal_moves:
+            return None, None
+        # Check immediate mates before tablebase I/O. A mate in one is exact
+        # even if a table file is unavailable for another legal move.
+        for uci_mv in legal_moves:
+            if stop_check is not None and stop_check():
+                return None, None
+            m = uci_to_move(pos, uci_mv.uci())
+            if m is None:
+                return None, None
+            board.push(uci_mv)
+            try:
+                is_mate = board.is_checkmate()
+            finally:
+                board.pop()
+            if is_mate:
+                return m, MATE - 1
+
         best_move, best_score = None, -INF
-        for uci_mv in list(board.legal_moves):
+        for uci_mv in legal_moves:
             if stop_check is not None and stop_check():
                 return None, None
             m = uci_to_move(pos, uci_mv.uci())
@@ -122,25 +141,18 @@ class SyzygyManager:
             try:
                 if stop_check is not None and stop_check():
                     return None, None
-                if board.is_checkmate():
-                    return m, MATE - 1
+                # probe_wdl() is only defined for positions reached directly
+                # after a capture or pawn move. probe_dtz() computes the
+                # WDL/DTZ result for quiet successors too, so use it directly
+                # and infer the sign from the signed DTZ value.
                 try:
-                    wdl_opp = self.reader.probe_wdl(board)
+                    dtz_opp = self.reader.probe_dtz(board)
                 except Exception:
+                    return None, None
+                if isinstance(dtz_opp, bool) or not isinstance(dtz_opp, int):
                     return None, None
                 if stop_check is not None and stop_check():
                     return None, None
-                wdl_us = -wdl_opp
-                dtz_opp = None
-                if wdl_us in (2, -2):
-                    try:
-                        dtz_opp = self.reader.probe_dtz(board)
-                    except Exception:
-                        return None, None
-                    if stop_check is not None and stop_check():
-                        return None, None
-                    if (wdl_opp == -2 and (dtz_opp is None or dtz_opp >= 0)) or (wdl_opp == 2 and (dtz_opp is None or dtz_opp <= 0)):
-                        return None, None
             finally:
                 # Keep the python-chess board balanced on cancellation, probe
                 # failure and every early return.
@@ -153,26 +165,21 @@ class SyzygyManager:
             finally:
                 pos.unmake_move(m, undo)
 
-            if is_draw:
+            if is_draw or dtz_opp == 0:
                 sc = 0
-            elif wdl_us == 2:
+            else:
                 total_hm = hm_after + abs(dtz_opp)
                 if total_hm > 100:
                     sc = 0
                 elif total_hm >= 99:
+                    # DTZ values may be rounded by one ply; let normal search
+                    # resolve positions close to the automatic 50-move limit.
                     return None, None
-                else:
+                elif dtz_opp < 0:
+                    # The opponent to move is losing, hence the root side wins.
                     sc = MATE_THRESHOLD - abs(dtz_opp)
-            elif wdl_us == -2:
-                total_hm = hm_after + abs(dtz_opp)
-                if total_hm > 100:
-                    sc = 0
-                elif total_hm >= 99:
-                    return None, None
                 else:
                     sc = -(MATE_THRESHOLD - abs(dtz_opp))
-            else:
-                sc = 0
 
             if sc > best_score:
                 best_score, best_move = sc, m
