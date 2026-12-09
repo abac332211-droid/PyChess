@@ -384,6 +384,14 @@ class Searcher:
                     self.history[m[0]][m[1]] = v
                 break
 
+        # UCI cannot encode a draw claim. If the root claim is optimal and
+        # no continuation scores above zero, retain a legal fallback move so
+        # the completed neutral-depth info reaches the game controller. The
+        # controller, not UCI, decides whether to accept the available claim.
+        if ply == 0 and claim_available and best_move is None and moves:
+            best_move = moves[0]
+            self.best = best_move
+
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
             flag = TT_UPPER if best_score <= orig_alpha else (TT_LOWER if best_score >= beta else TT_EXACT)
             self.tt.store(transposition_key(self.pos, ply), depth, best_score, flag, best_move, ply)
