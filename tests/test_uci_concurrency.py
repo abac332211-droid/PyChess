@@ -44,9 +44,9 @@ class TestUCIConcurrency(unittest.TestCase):
         fen = "4k3/8/8/8/8/8/7P/4K3 w - - 0 1"
         default_score = Position(fen).evaluate()
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n")
-            f.write("PIECE_VALUES_EG = {'P':777,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n")
-            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n")
+            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n")
+            f.write("PIECE_VALUES_EG = {'P':777,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\n")
             path = f.name
         try:
             handle_setoption(engine, f"setoption name EvalFile value {path}".split())
