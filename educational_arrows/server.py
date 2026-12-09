@@ -1020,14 +1020,37 @@ def play_payload(payload: dict) -> dict:
     if status is None:
         black_claims = pos.draw_claim_options()
         if black_claims:
-            draw_claimed_by_engine = black_claims[0]
-            status = "draw_claimed_by_engine"
+            # A draw claim is an option, not an automatic result. Let the engine
+            # search the position and claim only when its best completed score
+            # is not better than a draw.
+            analysis = ENGINE.best_move_analysis(
+                pos.to_fen(), depth=depth,
+                client_id=client_id, request_id=request_id,
+                history=next_history,
+            )
+            engine_move = analysis.get("bestmove")
+            info = analysis.get("info")
+            score = info.get("score") if isinstance(info, dict) else None
+            score_is_valid = (
+                isinstance(score, dict)
+                and score.get("kind") in ("cp", "mate")
+                and isinstance(score.get("value"), int)
+                and not isinstance(score.get("value"), bool)
+                and isinstance(info.get("depth"), int)
+                and 0 < info["depth"] <= depth
+                and info.get("multipv", 1) == 1
+            )
+            if score_is_valid and score["value"] <= 0:
+                draw_claimed_by_engine = black_claims[0]
+                status = "draw_claimed_by_engine"
         else:
             engine_move = ENGINE.best_move(
                 pos.to_fen(), depth=depth,
                 client_id=client_id, request_id=request_id,
                 history=next_history,
             )
+
+        if status is None:
             if not engine_move:
                 raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
             reply = uci_to_move(pos, engine_move)
