@@ -84,6 +84,38 @@ class TestEval(unittest.TestCase):
             finally:
                 os.remove(path)
 
+    def test_eval_file_rejects_executable_python_without_running_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = os.path.join(directory, "executed.txt")
+            path = os.path.join(directory, "malicious_eval.py")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n"
+                    "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n"
+                    "PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\n"
+                    "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n"
+                    f"open({marker!r}, 'w').write('executed')\\n"
+                )
+            before = (
+                eval_mod.CURRENT_VALUES_MG.copy(),
+                eval_mod.CURRENT_VALUES_EG.copy(),
+                {k: v[:] for k, v in eval_mod.CURRENT_PST_MG.items()},
+                {k: v[:] for k, v in eval_mod.CURRENT_PST_EG.items()},
+            )
+            self.assertFalse(load_eval_file(path))
+            self.assertFalse(os.path.exists(marker))
+            self.assertEqual(eval_mod.CURRENT_VALUES_MG, before[0])
+            self.assertEqual(eval_mod.CURRENT_VALUES_EG, before[1])
+            self.assertEqual(eval_mod.CURRENT_PST_MG, before[2])
+            self.assertEqual(eval_mod.CURRENT_PST_EG, before[3])
+
+    def test_eval_file_rejects_oversized_sources_before_parsing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "oversized_eval.py")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("#" + ("x" * eval_mod.MAX_EVAL_FILE_BYTES))
+            self.assertFalse(load_eval_file(path))
+
     def test_evaluation_rejects_non_finite_live_table_values(self):
         original = eval_mod.CURRENT_PST_MG["P"][48]
         try:
