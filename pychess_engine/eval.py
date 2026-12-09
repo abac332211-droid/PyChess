@@ -106,15 +106,11 @@ MAX_EVAL_AST_NODES = 20_000
 _EVAL_ASSIGNMENTS = {"PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"}
 
 
-def _safe_evalfile_value(node, variables=None):
-    """Evaluate a small, non-executable literal subset used by tuning files."""
-    variables = variables or {}
-    if isinstance(node, ast.Name) and node.id in variables:
-        return variables[node.id]
-
-    # Preserve the common data-only PST idiom:
-    # {piece: [0] * 64 for piece in "PNBRQK"}
+def _safe_evalfile_value(node):
+    """Evaluate literals and the one bounded PST mapping idiom we support."""
     if isinstance(node, ast.DictComp):
+        # Permit only: {p: [literal_number] * 64 for p in "PNBRQK"}.
+        # No nested comprehensions or general expressions are evaluated.
         if len(node.generators) != 1:
             raise ValueError("EvalFile dictionary comprehensions must have one generator")
         generator = node.generators[0]
@@ -123,31 +119,38 @@ def _safe_evalfile_value(node, variables=None):
             or generator.ifs
             or not isinstance(generator.target, ast.Name)
             or not isinstance(generator.iter, ast.Constant)
-            or not isinstance(generator.iter.value, str)
-            or len(generator.iter.value) > 6
+            or generator.iter.value != "PNBRQK"
+            or not isinstance(node.key, ast.Name)
+            or node.key.id != generator.target.id
         ):
-            raise ValueError("EvalFile dictionary comprehension is not a permitted literal")
-        result = {}
-        for item in generator.iter.value:
-            scoped = dict(variables)
-            scoped[generator.target.id] = item
-            key = _safe_evalfile_value(node.key, scoped)
-            if key in result:
-                raise ValueError("EvalFile dictionary comprehension has duplicate keys")
-            result[key] = _safe_evalfile_value(node.value, scoped)
-        return result
+            raise ValueError("EvalFile dictionary comprehension is not the permitted PST pattern")
 
-    # Permit bounded list/tuple/string repetition for compact 64-square tables.
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-        left = _safe_evalfile_value(node.left, variables)
-        right = _safe_evalfile_value(node.right, variables)
-        if isinstance(left, (list, tuple, str)) and type(right) is int and 0 <= right <= 64:
-            return left * right
-        if isinstance(right, (list, tuple, str)) and type(left) is int and 0 <= left <= 64:
-            return right * left
-        raise ValueError("EvalFile repetition must be a literal sequence multiplied by 0..64")
+        repetition = node.value
+        if not isinstance(repetition, ast.BinOp) or not isinstance(repetition.op, ast.Mult):
+            raise ValueError("EvalFile PST comprehension must repeat a literal list")
+        if isinstance(repetition.left, (ast.List, ast.Tuple)):
+            sequence_node, count_node = repetition.left, repetition.right
+        elif isinstance(repetition.right, (ast.List, ast.Tuple)):
+            sequence_node, count_node = repetition.right, repetition.left
+        else:
+            raise ValueError("EvalFile PST comprehension must repeat a literal list")
+        if (
+            not isinstance(count_node, ast.Constant)
+            or type(count_node.value) is not int
+            or not 0 <= count_node.value <= 64
+        ):
+            raise ValueError("EvalFile PST repetition count must be an integer in [0, 64]")
+        sequence = ast.literal_eval(sequence_node)
+        if not isinstance(sequence, (list, tuple)) or not sequence:
+            raise ValueError("EvalFile PST repetition source must be a non-empty literal list")
+        return {
+            piece: list(sequence * count_node.value)
+            for piece in "PNBRQK"
+        }
+
+    # literal_eval rejects calls, names, comprehensions, operators such as **
+    # and every other construct capable of running arbitrary Python.
     return ast.literal_eval(node)
-
 
 def _read_evalfile_data(path):
     with open(path, "rb") as handle:
