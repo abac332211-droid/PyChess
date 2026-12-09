@@ -143,7 +143,7 @@ class TestEval(unittest.TestCase):
             "PIECE_VALUES_MG = {'P':777,'N':777,'B':777,'R':777,'Q':777,'K':777}\n"
             "PIECE_VALUES_EG = {'P':888,'N':888,'B':888,'R':888,'Q':888,'K':888}\n"
             "PST_MG = {p: [123]*64 for p in 'PNBRQK'}\n"
-            "PST_EG = {p: [-321]*64 for p in 'PNBRQK'}\n"
+            "PST_EG = {p: [-123]*64 for p in 'PNBRQK'}\n"
         )
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
             handle.write(custom)
