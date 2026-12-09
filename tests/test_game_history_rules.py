@@ -9,7 +9,7 @@ from educational_arrows.server import (
     play_payload,
     replay_game_history,
 )
-from pychess_engine.position import Position
+from pychess_engine.position import Position, uci_to_move
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 KNIGHT_LOOP = ["g1f3", "g8f6", "f3g1", "f6g8"]
@@ -19,7 +19,9 @@ class GameHistoryTests(unittest.TestCase):
     def test_complete_history_rebuilds_repetition_context(self):
         pos, normalized = replay_game_history(KNIGHT_LOOP * 2)
         self.assertEqual(normalized, KNIGHT_LOOP * 2)
-        self.assertEqual(pos.to_fen(), START_FEN)
+        self.assertEqual(pos.to_fen().split()[:4], START_FEN.split()[:4])
+        self.assertEqual(pos.halfmove, 8)
+        self.assertEqual(pos.fullmove, 5)
         self.assertEqual(pos.repetition_count(), 3)
 
     def test_fen_without_matching_complete_history_is_rejected(self):
@@ -47,7 +49,16 @@ class GameHistoryTests(unittest.TestCase):
         self.assertFalse(state["claimable"]["threefold"])
 
     def test_claim_can_be_based_on_declared_next_move_for_threefold(self):
-        pos, _ = replay_game_history(KNIGHT_LOOP + ["g1f3"])
+        pos = Position(START_FEN)
+        first = uci_to_move(pos, "g1f3")
+        pos.make_move(first)
+        intended = uci_to_move(pos, "g8f6")
+        undo = pos.make_move(intended)
+        repeated_hash = pos.hash
+        pos.unmake_move(intended, undo)
+        # Model two prior occurrences of the intended successor position.
+        pos.history = [repeated_hash, 0, repeated_hash, pos.hash]
+        pos.halfmove = 3
         options = draw_claim_options(pos)
         self.assertIn("g8f6", options["claimMoves"]["threefold"])
 
