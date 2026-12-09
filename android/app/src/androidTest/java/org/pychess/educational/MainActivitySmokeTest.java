@@ -11,6 +11,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -20,32 +25,87 @@ public final class MainActivitySmokeTest {
     private static final long WEB_STARTUP_TIMEOUT_SECONDS = 180;
     private static final long ENGINE_API_TIMEOUT_SECONDS = 120;
 
+    private static String probeLocalHealthEndpoint() throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(
+            "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/api/health"
+        ).openConnection();
+        connection.setRequestMethod("GET");
+        connection.setConnectTimeout(10000);
+        connection.setReadTimeout(10000);
+        connection.setInstanceFollowRedirects(false);
+        try {
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 400
+                ? connection.getErrorStream()
+                : connection.getInputStream();
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            if (stream != null) {
+                try (InputStream input = stream) {
+                    input.transferTo(body);
+                }
+            }
+            String response = body.toString(StandardCharsets.UTF_8);
+            assertTrue(
+                "Local Android HTTP health endpoint returned HTTP " + status + ": " + response,
+                status == 200 && response.contains("\"ok\": true")
+            );
+            return response;
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     @Test
     public void launchesArabicBoardAndRunsEmbeddedEngine() throws Exception {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             long deadline = System.nanoTime()
                 + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            AtomicReference<Boolean> hostStarted = new AtomicReference<>(false);
             AtomicReference<Boolean> loaded = new AtomicReference<>(false);
-            AtomicReference<String> pageDiagnostics =
+            AtomicReference<String> diagnostics =
                 new AtomicReference<>("Activity has not yet been inspected");
+
+            while (System.nanoTime() < deadline && !hostStarted.get()) {
+                scenario.onActivity(activity -> {
+                    hostStarted.set(activity.isHostStarted());
+                    diagnostics.set(describeActivity(activity));
+                });
+                if (!hostStarted.get() && diagnostics.get().contains("startupError=")) {
+                    break;
+                }
+                if (!hostStarted.get()) {
+                    Thread.sleep(250);
+                }
+            }
+            assertTrue(
+                "Embedded Python HTTP host did not start within "
+                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",
+                hostStarted.get()
+            );
+
+            String health = probeLocalHealthEndpoint();
+            assertTrue("Local HTTP health response was empty", !health.isEmpty());
+
             while (System.nanoTime() < deadline && !loaded.get()) {
                 scenario.onActivity(activity -> {
                     WebView current = activity.getGameWebView();
-                    loaded.set(activity.isPageLoaded());
-                    pageDiagnostics.set(
-                        "loaded=" + activity.isPageLoaded()
-                            + ", url=" + (current == null ? "<null>" : current.getUrl())
-                            + ", progress=" + (current == null ? -1 : current.getProgress())
-                            + ", visibility=" + (current == null ? -1 : current.getVisibility())
-                    );
+                    loaded.set(activity.isPageLoaded() && activity.getPageLoadError() == null);
+                    diagnostics.set(describeActivity(activity)
+                        + ", url=" + (current == null ? "<null>" : current.getUrl())
+                        + ", progress=" + (current == null ? -1 : current.getProgress())
+                        + ", visibility=" + (current == null ? -1 : current.getVisibility()));
                 });
                 if (!loaded.get()) {
+                    String current = diagnostics.get();
+                    if (current.contains("pageLoadError=")) {
+                        break;
+                    }
                     Thread.sleep(250);
                 }
             }
             assertTrue(
                 "PyChess web interface did not finish loading within "
-                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + pageDiagnostics.get() + ")",
+                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",
                 loaded.get()
             );
 
@@ -77,11 +137,24 @@ public final class MainActivitySmokeTest {
                 );
             });
 
-            assertTrue("Embedded engine API did not return within " + ENGINE_API_TIMEOUT_SECONDS + "s", completed.await(ENGINE_API_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(
+                "Embedded engine API did not return within "
+                    + ENGINE_API_TIMEOUT_SECONDS + "s",
+                completed.await(ENGINE_API_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            );
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
             assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
         }
+    }
+
+    private static String describeActivity(MainActivity activity) {
+        return "hostStarted=" + activity.isHostStarted()
+            + ", startupError=" + activity.getStartupError()
+            + ", pageLoaded=" + activity.isPageLoaded()
+            + ", pageLoadError=" + activity.getPageLoadError()
+            + ", consoleError=" + activity.getPageConsoleError()
+            + ", currentPageUrl=" + activity.getCurrentPageUrl();
     }
 }

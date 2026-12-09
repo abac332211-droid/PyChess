@@ -5,6 +5,9 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
+import android.webkit.ConsoleMessage;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -33,6 +36,10 @@ public final class MainActivity extends Activity {
     private TextView statusText;
     private volatile boolean pageLoaded = false;
     private volatile boolean hostStarted = false;
+    private volatile String startupError = null;
+    private volatile String pageLoadError = null;
+    private volatile String pageConsoleError = null;
+    private volatile String currentPageUrl = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -57,10 +64,54 @@ public final class MainActivity extends Activity {
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setBackgroundColor(Color.WHITE);
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    pageConsoleError = message.message()
+                            + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
+                }
+                return true;
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                currentPageUrl = url == null ? "" : url;
+                pageLoaded = false;
+                pageLoadError = null;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
+                currentPageUrl = url == null ? "" : url;
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
+            }
+
+            @Override
+            public void onReceivedError(
+                    WebView view,
+                    WebResourceRequest request,
+                    WebResourceError error
+            ) {
+                if (request.isForMainFrame()) {
+                    pageLoadError = "WebView main-frame error "
+                            + error.getErrorCode() + ": " + error.getDescription()
+                            + " [" + request.getUrl() + "]";
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(
+                    WebView view,
+                    WebResourceRequest request,
+                    android.webkit.WebResourceResponse response
+            ) {
+                if (request.isForMainFrame()) {
+                    pageLoadError = "WebView main-frame HTTP "
+                            + response.getStatusCode() + " " + response.getReasonPhrase()
+                            + " [" + request.getUrl() + "]";
+                }
             }
 
             @Override
@@ -122,9 +173,11 @@ public final class MainActivity extends Activity {
                     webView.loadUrl(APP_URL);
                 });
             } catch (Throwable error) {
+                startupError = error.getClass().getSimpleName() + ": "
+                        + String.valueOf(error.getMessage());
                 runOnUiThread(() -> {
                     progressBar.setVisibility(View.GONE);
-                    statusText.setText(getString(R.string.startup_error) + "\n" + error);
+                    statusText.setText(getString(R.string.startup_error) + "\n" + startupError);
                     statusText.setTextColor(Color.RED);
                 });
             }
@@ -159,6 +212,26 @@ public final class MainActivity extends Activity {
 
     public boolean isPageLoaded() {
         return pageLoaded;
+    }
+
+    public boolean isHostStarted() {
+        return hostStarted;
+    }
+
+    public String getStartupError() {
+        return startupError;
+    }
+
+    public String getPageLoadError() {
+        return pageLoadError;
+    }
+
+    public String getPageConsoleError() {
+        return pageConsoleError;
+    }
+
+    public String getCurrentPageUrl() {
+        return currentPageUrl;
     }
 
     public WebView getGameWebView() {
