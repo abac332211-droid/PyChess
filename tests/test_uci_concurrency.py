@@ -3,7 +3,8 @@ import os
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
@@ -16,11 +17,11 @@ class _BlockingSyzygyReader:
         self.release = threading.Event()
 
     def probe_wdl(self, b):
-        self.entered.set()
-        self.release.wait(timeout=2.0)
-        return 0
+        raise AssertionError("root Syzygy probing must use DTZ directly")
 
     def probe_dtz(self, b):
+        self.entered.set()
+        self.release.wait(timeout=2.0)
         return 0
 
     def close(self):
@@ -157,6 +158,27 @@ class TestUCIConcurrency(unittest.TestCase):
             stop_active_search(engine, superseded=False)
             self.assertTrue(s_inf.done_event.wait(timeout=2.0))
         self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 2)
+
+    def test_search_worker_exception_returns_terminal_bestmove(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        stdout, stderr = io.StringIO(), io.StringIO()
+
+        with patch(
+            "pychess_engine.uci.Searcher.search_with_pv",
+            side_effect=RuntimeError("forced regression failure"),
+        ):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                searcher = handle_go(engine, pos, parse_go(pos, "go depth 1".split()))
+                self.assertTrue(searcher.done_event.wait(timeout=3.0))
+
+        output = stdout.getvalue().splitlines()
+        self.assertEqual([line for line in output if line.startswith("bestmove ")], ["bestmove 0000"])
+        self.assertFalse(any(line.startswith("info score ") for line in output))
+        self.assertIn("search failed: RuntimeError", stderr.getvalue())
+        self.assertTrue(searcher.search_completed_event.is_set())
+        self.assertIsNone(engine.active_searcher)
 
     def test_resource_mutations_and_syzygy_abort(self):
         engine = EngineState()
