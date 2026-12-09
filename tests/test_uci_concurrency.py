@@ -31,6 +31,44 @@ class _BlockingSyzygyReader:
 
 
 class TestUCIConcurrency(unittest.TestCase):
+    def test_opening_book_cannot_override_automatic_draw_positions(self):
+        repeated = parse_position_command(
+            ("position startpos moves " + " ".join(
+                ["g1f3", "g8f6", "f3g1", "f6g8"] * 4
+            )).split()
+        )
+        seventyfive = Position(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 150 76"
+        )
+
+        for pos, expected_status in (
+            (repeated, "fivefold_repetition"),
+            (seventyfive, "seventyfive_moves"),
+        ):
+            with self.subTest(status=expected_status):
+                self.assertEqual(pos.automatic_draw_status(), expected_status)
+                self.assertIsNotNone(
+                    EngineState().book.probe(pos, deterministic=True),
+                    "fixture must collide with a real opening-book position",
+                )
+
+                engine = EngineState()
+                engine.own_book = True
+                engine.deterministic = True
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    searcher = handle_go(
+                        engine, pos, parse_go(pos, "go depth 1".split())
+                    )
+                    self.assertIsNotNone(
+                        searcher,
+                        "terminal positions must bypass OpeningBook and reach terminal search handling",
+                    )
+                    self.assertTrue(searcher.done_event.wait(timeout=3.0))
+
+                self.assertNotIn("info string book move", output.getvalue())
+                self.assertIn("bestmove 0000", output.getvalue())
+
     def test_move_overhead_setoption_enforces_advertised_bounds(self):
         engine = EngineState()
         handle_setoption(engine, "setoption name Move Overhead value 9000".split())
