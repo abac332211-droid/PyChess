@@ -90,7 +90,7 @@ def main():
 
             # Migrate the v1 game schema without deleting its recovery copy.
             migration_context = browser.new_context()
-            migration_context.add_init_script("""() => {
+            migration_context.add_init_script("""(() => {
               localStorage.setItem('pychess.game.v1', JSON.stringify({
                 fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5',
                 mode: 'play',
@@ -99,7 +99,7 @@ def main():
                 claim: {kind: 'threefold', intendedMove: null}
               }));
               localStorage.removeItem('pychess.game.v2');
-            }""")
+            })();""")
             migration_page = migration_context.new_page()
             migration_page.goto(base_url + "/?test=1", wait_until="networkidle")
             migrated = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
@@ -128,14 +128,14 @@ def main():
 
             # Old v1 saves without a move list must retain their FEN but cannot resume play.
             legacy_context = browser.new_context()
-            legacy_context.add_init_script("""() => {
+            legacy_context.add_init_script("""(() => {
               localStorage.setItem('pychess.game.v1', JSON.stringify({
                 fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5',
                 mode: 'play',
                 lastMove: {from: 'e7', to: 'e5'}
               }));
               localStorage.removeItem('pychess.game.v2');
-            }""")
+            })();""")
             legacy_page = legacy_context.new_page()
             legacy_page.goto(base_url + "/?test=1", wait_until="networkidle")
             legacy_snapshot = legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
