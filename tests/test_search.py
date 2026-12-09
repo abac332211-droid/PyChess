@@ -433,6 +433,30 @@ class TestSearch(unittest.TestCase):
         fallback = Searcher(ordinary, TranspositionTable(1), node_limit=0).search_with_pv(2, silent=True)
         self.assertEqual(fallback, (ordinary.legal_moves()[0], [ordinary.legal_moves()[0]]))
 
+    def test_tt_key_separates_ordered_histories_when_search_repetition_differs(self):
+        first = Position()
+        second = Position()
+        # Same current board, clock and multiset of prior hashes. Only the
+        # distance of the previous occurrence of the current board differs.
+        first.halfmove = second.halfmove = 4
+        first.history = [first.hash, 0x101, 0x202, 0x303, first.hash]
+        second.history = [second.hash, 0x101, 0x202, 0x303, second.hash]
+        # Move the earlier matching hash from distance 4 to distance 2 while
+        # retaining the multiset (the current hash occurs twice in each list).
+        second.history = [0x101, 0x202, second.hash, 0x303, second.hash]
+
+        self.assertEqual(first.to_fen(), second.to_fen())
+        self.assertEqual(first.hash, second.hash)
+        self.assertEqual(first.halfmove, second.halfmove)
+        self.assertEqual(sorted(first.history[:-1]), sorted(second.history[:-1]))
+        self.assertFalse(first.is_search_repetition(2))
+        self.assertTrue(second.is_search_repetition(2))
+        self.assertNotEqual(transposition_key(first, 2), transposition_key(second, 2))
+
+        table = TranspositionTable(1)
+        table.store(transposition_key(first, 2), 5, 2718, TT_EXACT, None, 2)
+        self.assertIsNone(table.probe(transposition_key(second, 2), 5, -5000, 5000, 2)[0])
+
     def test_null_move_repetition_floor_excludes_the_synthetic_null_position(self):
         class NullBoundarySearcher(Searcher):
             def negamax(self, depth, alpha, beta, ply, can_null=True):
