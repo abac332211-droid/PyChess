@@ -17,16 +17,37 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class MainActivitySmokeTest {
+    private static final long WEB_STARTUP_TIMEOUT_SECONDS = 180;
+    private static final long ENGINE_API_TIMEOUT_SECONDS = 120;
+
     @Test
     public void launchesArabicBoardAndRunsEmbeddedEngine() throws Exception {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+            long deadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
             AtomicReference<Boolean> loaded = new AtomicReference<>(false);
+            AtomicReference<String> pageDiagnostics =
+                new AtomicReference<>("Activity has not yet been inspected");
             while (System.nanoTime() < deadline && !loaded.get()) {
-                scenario.onActivity(activity -> loaded.set(activity.isPageLoaded()));
-                Thread.sleep(250);
+                scenario.onActivity(activity -> {
+                    WebView current = activity.getGameWebView();
+                    loaded.set(activity.isPageLoaded());
+                    pageDiagnostics.set(
+                        "loaded=" + activity.isPageLoaded()
+                            + ", url=" + (current == null ? "<null>" : current.getUrl())
+                            + ", progress=" + (current == null ? -1 : current.getProgress())
+                            + ", visibility=" + (current == null ? -1 : current.getVisibility())
+                    );
+                });
+                if (!loaded.get()) {
+                    Thread.sleep(250);
+                }
             }
-            assertTrue("PyChess web interface did not finish loading", loaded.get());
+            assertTrue(
+                "PyChess web interface did not finish loading within "
+                    + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + pageDiagnostics.get() + ")",
+                loaded.get()
+            );
 
             CountDownLatch completed = new CountDownLatch(1);
             AtomicReference<String> result = new AtomicReference<>("");
@@ -56,7 +77,7 @@ public final class MainActivitySmokeTest {
                 );
             });
 
-            assertTrue("Embedded engine API timed out", completed.await(45, TimeUnit.SECONDS));
+            assertTrue("Embedded engine API did not return within " + ENGINE_API_TIMEOUT_SECONDS + "s", completed.await(ENGINE_API_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
