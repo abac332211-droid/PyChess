@@ -108,6 +108,19 @@ class TestSearch(unittest.TestCase):
             pos = Position(f"6rk/5Npp/8/8/8/8/8/6K1 b - - {hm} 60")
             self.assertLess(Searcher(pos, TranspositionTable(1)).quiesce(-10**9, 10**9, 1), -MATE_THRESHOLD)
 
+    def test_root_search_prefers_winning_capture_over_claimable_50move_draw(self):
+        pos = Position("7k/8/8/8/8/8/p7/1R5K b - - 100 60")
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+        best, _pv = searcher.search_with_pv(2, silent=True)
+        self.assertIsNotNone(best)
+        self.assertEqual(move_to_uci(best), "a2b1")
+        self.assertGreater(searcher.prev_score, 0)
+
     def test_root_losing_position_chooses_50move_draw(self):
         pos_hm100 = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
         self.assertEqual(Searcher(pos_hm100, TranspositionTable(1)).negamax(2, -10**9, 10**9, 0), 0)
