@@ -212,7 +212,7 @@ public final class MainActivity extends Activity {
         }
         if (statusText != null) {
             statusText.setVisibility(View.VISIBLE);
-            statusText.setText("تعطّل عارض واجهة الشطرنج. أعد فتح التطبيق.\\n" + pageLoadError);
+            statusText.setText("تعطّل عارض واجهة الشطرنج. أعد فتح التطبيق.\n" + pageLoadError);
             statusText.setTextColor(Color.RED);
         }
         return true;
