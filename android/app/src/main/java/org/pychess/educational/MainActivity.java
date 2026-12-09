@@ -136,6 +136,7 @@ public final class MainActivity extends Activity {
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
                 if (pageLoaded && currentView == webView) {
+                    pageLoadError = null;
                     cancelRendererRecoveryTimeout();
                     if (progressBar != null) progressBar.setVisibility(View.GONE);
                     if (statusText != null) statusText.setVisibility(View.GONE);
@@ -300,7 +301,7 @@ public final class MainActivity extends Activity {
     private void showWebViewFailure(String message) {
         if (progressBar != null) progressBar.setVisibility(View.GONE);
         if (statusText != null) {
-            statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد فتح التطبيق.\\n" + message);
+            statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد فتح التطبيق.\n" + message);
             statusText.setTextColor(Color.RED);
             statusText.setVisibility(View.VISIBLE);
         }
