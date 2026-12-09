@@ -92,10 +92,10 @@ def main():
             migration_context = browser.new_context()
             migration_context.add_init_script("""() => {
               localStorage.setItem('pychess.game.v1', JSON.stringify({
-                fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2',
+                fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5',
                 mode: 'play',
                 startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
-                moves: ['e2e4', 'e7e5'],
+                moves: ['g1f3', 'g8f6', 'f3g1', 'f6g8', 'g1f3', 'g8f6', 'f3g1', 'f6g8'],
                 claim: {kind: 'threefold', intendedMove: null}
               }));
               localStorage.removeItem('pychess.game.v2');
@@ -103,18 +103,23 @@ def main():
             migration_page = migration_context.new_page()
             migration_page.goto(base_url + "/?test=1", wait_until="networkidle")
             migrated = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert migrated["fen"] == "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2", migrated
+            assert migrated["fen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5", migrated
             assert migrated["mode"] == "play", migrated
-            assert migrated["history"] == ["e2e4", "e7e5"], migrated
+            assert migrated["history"] == ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8"], migrated
             assert migrated["gameStatus"] == "threefold_repetition", migrated
             assert migrated["gameClaim"]["claim"] == "threefold_repetition", migrated
-            assert migration_page.locator("#game-moves li").count() == 1
+            assert migration_page.locator("#game-moves li").count() == 4
             legacy_backup = migration_page.evaluate("() => localStorage.getItem('pychess.game.v1')")
             migrated_v2 = migration_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
             assert legacy_backup, "Migration deleted the v1 recovery copy"
             assert migrated_v2["gameStatus"] == "threefold_repetition", migrated_v2
+            migration_page.reload(wait_until="networkidle")
+            migrated_again = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert migrated_again["gameStatus"] == "threefold_repetition", migrated_again
+            assert migrated_again["gameClaim"]["claim"] == "threefold_repetition", migrated_again
             evidence["v1_migration"] = {
                 "history": migrated["history"],
+                "reload_status": migrated_again["gameStatus"],
                 "game_status": migrated["gameStatus"],
                 "legacy_copy_retained": True,
                 "v2_claim_persisted": True
@@ -125,7 +130,7 @@ def main():
             legacy_context = browser.new_context()
             legacy_context.add_init_script("""() => {
               localStorage.setItem('pychess.game.v1', JSON.stringify({
-                fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2',
+                fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5',
                 mode: 'play',
                 lastMove: {from: 'e7', to: 'e5'}
               }));
@@ -134,7 +139,7 @@ def main():
             legacy_page = legacy_context.new_page()
             legacy_page.goto(base_url + "/?test=1", wait_until="networkidle")
             legacy_snapshot = legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert legacy_snapshot["fen"] == "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2", legacy_snapshot
+            assert legacy_snapshot["fen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5", legacy_snapshot
             assert legacy_snapshot["mode"] == "teach", legacy_snapshot
             assert legacy_snapshot["history"] is None, legacy_snapshot
             assert legacy_snapshot["playHistoryUnavailable"] is True, legacy_snapshot
