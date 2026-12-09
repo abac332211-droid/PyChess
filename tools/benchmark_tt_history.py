@@ -23,8 +23,8 @@ HISTORY = (
     "c3b1", "c6b8", "f3g1", "f6g8",
     "g1f3", "g8f6",
 )
-DEPTH = 5
-REPEATS = 5
+DEPTH = 6
+REPEATS = 7
 
 
 
