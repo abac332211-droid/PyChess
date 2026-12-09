@@ -140,7 +140,8 @@ python engine.py perft
 
 The browser/HTTP integration and evidence capture runs on Python 3.12. It
 exercises the local HTTP server, a real UCI search, the Arabic browser UI, draw
-claims, automatic draws and move-history persistence. This browser job is not
+claims, automatic draws, move-history persistence, and the absence of a fallback
+move when the UCI search starts from an automatically terminal root. This browser job is not
 a second Python 3.11 browser matrix entry.
 
 A successful run demonstrates only the cases exercised by the source tests.

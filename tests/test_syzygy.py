@@ -1,166 +1,278 @@
-# PyChess release acceptance gates
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-## Scope and status
+from pychess_engine.constants import MATE, MATE_THRESHOLD
+from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.syzygy import SYZYGY_AVAILABLE, SyzygyManager
 
-This change set is a source-level remediation gate for any future stable Android
-release. It does not promote an APK to stable, alter Android signing status, or
-constitute human approval. The human review state remains **blocked / awaiting
-a human reviewer**. CI is technical evidence only.
+try:
+    import chess
+except ImportError:
+    chess = None
 
-The validation branch is based on `main` and is intended to be reviewed in a
-separate pull request. It must not be merged until a human reviewer has examined
-the implementation, test results and the remaining limitations below.
 
-## Syzygy contract
+class _FakeReader:
+    def __init__(self, wdl_fn=None, dtz_fn=None):
+        self._wdl = wdl_fn or (lambda board: 0)
+        self._dtz = dtz_fn or (lambda board: -4)
 
-The public `python-chess` contract for `Tablebase.probe_wdl(board)` assumes the
-position was reached immediately after a pawn move or capture. The leaf wrapper
-therefore rejects non-zero halfmove clocks before it calls WDL.
+    def probe_wdl(self, board):
+        return self._wdl(board)
 
-Root candidates are not guaranteed to be zeroing moves. `probe_root` now probes
-root children through `probe_dtz(board)`, the public DTZ50'' entry point, rather
-than calling `probe_wdl` on arbitrary child positions. DTZ probing consumes the
-WDL and DTZ tables internally and returns the rule-50-aware DTZ result. The
-wrapper checks mate, stalemate, claimable draws, automatic draws and the
-halfmove-clock horizon before assigning a root score. Probe failures cause the
-root tablebase shortcut to decline the position rather than publish a
-misleading score.
+    def probe_dtz(self, board):
+        return self._dtz(board)
 
-The repository includes small real binary fixtures under
-`tests/data/syzygy/`:
+    def close(self):
+        pass
 
-- `KQvK.rtbw` and `KQvK.rtbz`
-- `KPvK.rtbw` and `KPvK.rtbz`
 
-They are copied from the upstream `niklasf/python-chess` test-data directory;
-the fixture README records the upstream blob SHA-1 identifiers. Tests open the
-actual files through `chess.syzygy.open_tablebase` and exercise WDL and DTZ
-reads. FakeReader tests remain useful for cancellation/failure injection, but
-are not counted as evidence that real table files work.
+@unittest.skipUnless(SYZYGY_AVAILABLE, "python-chess not installed")
+class TestSyzygy(unittest.TestCase):
+    def test_wdl_leaf_only_calls_wdl_when_halfmove_clock_is_zero(self):
+        mgr = SyzygyManager()
+        calls = []
+        mgr.reader = _FakeReader(lambda board: calls.append(board.halfmove_clock) or 0)
+        invalid = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 1 1")
+        self.assertIsNone(mgr.probe_wdl_leaf(invalid))
+        self.assertEqual(calls, [])
+        valid = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
+        self.assertEqual(mgr.probe_wdl_leaf(valid), 0)
+        self.assertEqual(calls, [0])
 
-These fixtures are tiny test tables, not a complete six- or seven-piece
-tablebase distribution. Users still need a compatible, complete tablebase
-directory to benefit from full coverage. The Android package does not bundle
-Syzygy tables. The feature must not be described as comprehensive endgame
-coverage on the strength of these fixtures alone.
+    def test_all_wdl_classes_leaf(self):
+        mgr = SyzygyManager()
+        pos = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
+        mgr.reader = _FakeReader(lambda board: 2, lambda board: 6)
+        self.assertEqual(mgr.probe_wdl_leaf(pos), MATE_THRESHOLD - 6)
+        mgr.reader = _FakeReader(lambda board: -2, lambda board: -6)
+        self.assertEqual(mgr.probe_wdl_leaf(pos), -(MATE_THRESHOLD - 6))
+        for wdl in (1, 0, -1):
+            mgr.reader = _FakeReader(lambda board, w=wdl: w, lambda board: 0)
+            self.assertEqual(mgr.probe_wdl_leaf(pos), 0)
 
-## Game history and draw rules
+    def test_root_uses_dtz_only_and_propagates_real_dtz_failure(self):
+        mgr = SyzygyManager()
+        calls = {"n": 0}
 
-The web game persists the UCI move list in addition to the FEN. The server
-reconstructs a game from the standard initial position and the supplied move
-list, validates every move, and checks that the resulting FEN matches. A
-mismatched FEN/history pair is rejected. The API caps the transmitted history
-at 512 plies.
+        def dtz_fails(board):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise KeyError("missing .rtbz")
+            return -4
 
-The HTTP API exposes:
+        mgr.reader = _FakeReader(lambda board: (_ for _ in ()).throw(
+            AssertionError("root must not call public probe_wdl")
+        ), dtz_fails)
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")
+        self.assertEqual(mgr.probe_root(pos), (None, None))
+        self.assertEqual(calls["n"], 2)
 
-- `POST /api/status`: automatic terminal status and available draw claims.
-- `POST /api/claim`: validates and accepts a threefold or fifty-move claim,
-  including a claim made by announcing a legal move.
-- `POST /api/play`: validates the player's move, checks automatic endings
-  before asking the engine, records the move and engine reply, and returns the
-  updated history and claim options.
+    def test_root_maps_dtz_sign_and_fifty_move_distance(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - {} 50"
+        mgr = SyzygyManager()
+        mgr.reader = _FakeReader(dtz_fn=lambda board: -4)
+        move, score = mgr.probe_root(Position(fen.format(90)))
+        self.assertIsNotNone(move)
+        self.assertEqual(score, MATE_THRESHOLD - 4)
 
-Automatic statuses include checkmate, stalemate, the engine's insufficient-
-material/dead-position result, fivefold repetition and the 75-move rule.
-Claimable statuses include threefold repetition and the 50-move rule. The
-browser UI displays claim options and blocks further moves once an automatic
-or claimed terminal result has been accepted.
+        # Child halfmove clock is 97; a four-ply zeroing distance crosses 100.
+        move, score = mgr.probe_root(Position(fen.format(96)))
+        self.assertIsNotNone(move)
+        self.assertEqual(score, 0)
 
-**Draw-claim responsibility:** UCI's `bestmove` response does not encode a
-player's claim action. The game controller / HTTP layer therefore owns
-claimability and accepts a player's claim through `/api/claim`. The engine
-still evaluates positions and carries reversible history for search, but the
-UI/controller decides whether the human player accepts a claim. For the
-engine's side, the current HTTP game controller accepts an available black
-claim rather than asking UCI to express a claim. This is an application policy,
-not a new UCI protocol command.
+        # At 98, after a candidate quiet move, the child clock is 99 and
+        # the child side can claim by announcing a further quiet move.
+        move, score = mgr.probe_root(Position(fen.format(98)))
+        self.assertIsNotNone(move)
+        self.assertEqual(score, 0)
 
-When an API caller supplies a custom FEN with `history: null`, historical
-repetitions before that FEN cannot be reconstructed. Such a position supports
-the halfmove-clock rules and current-position logic, but **cannot** establish
-a threefold/fivefold claim from earlier moves. A real game should always send
-the complete UCI history from its recorded starting position.
+        # At 99 the root player can already claim by announcing a quiet move.
+        self.assertEqual(mgr.probe_root(Position(fen.format(99))), (None, None))
 
-## Position-ending semantics and known dead-position limitation
+        mgr.reader = _FakeReader(dtz_fn=lambda board: 4)
+        move, score = mgr.probe_root(Position(fen.format(90)))
+        self.assertIsNotNone(move)
+        self.assertEqual(score, -(MATE_THRESHOLD - 4))
 
-Checkmate takes precedence over the 75-move automatic draw. Stalemate,
-insufficient material, fivefold repetition and the 75-move rule are returned as
-terminal outcomes. The current material detector covers common cases such as
-bare kings, king plus a single bishop or knight, and bishops confined to one
-square colour.
+    def test_root_skips_tablebase_when_automatic_draw_is_already_terminal(self):
+        mgr = SyzygyManager()
+        calls = []
+        mgr.reader = _FakeReader(dtz_fn=lambda board: calls.append(board.fen()) or -4)
 
-It is not a formally exhaustive solver for every possible FIDE dead position
-(e.g. all exotic blocked configurations in which no legal sequence can ever
-produce mate). Do not describe that detector as exhaustive dead-position
-proof. A later release gate should either implement a complete recognized
-dead-position test or keep this limitation visible.
+        fivefold = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 4:
+            fivefold.make_move(uci_to_move(fivefold, token))
+        seventyfive = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        dead = Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1")
 
-## EvalFile and UCI failure behavior
+        for pos in (fivefold, seventyfive, dead):
+            with self.subTest(status=pos.automatic_draw_status()):
+                self.assertEqual(mgr.probe_root(pos), (None, None))
+        self.assertEqual(calls, [])
 
-External piece values and piece-square-table entries now have explicit finite
-numeric bounds. The evaluator independently rejects non-finite or out-of-range
-components and static scores, so a mutated runtime table cannot silently
-produce an integer score. EvalFile loading remains staged/atomic. Sending
-`setoption name EvalFile value <empty>` restores all four default tables.
+    def test_root_skips_tablebase_when_threefold_claim_exists(self):
+        mgr = SyzygyManager()
+        calls = []
+        mgr.reader = _FakeReader(dtz_fn=lambda board: calls.append(board.fen()) or -4)
+        pos = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 2:
+            pos.make_move(uci_to_move(pos, token))
+        self.assertTrue(pos.is_threefold())
+        self.assertEqual(mgr.probe_root(pos), (None, None))
+        self.assertEqual(calls, [])
 
-An exception raised inside the asynchronous UCI search worker is caught at the
-worker boundary. The client receives an informational failure line and
-`bestmove 0000`, with no fabricated score or PV. The worker's completion
-events and active-search reference are still finalized. The actual text
-`ponderhit` command is covered by a test running the UCI input loop.
+    def test_root_checkmate_precedes_tablebase_draw_scores(self):
+        mgr = SyzygyManager(max_pieces=8)
+        mgr.reader = _FakeReader(dtz_fn=lambda board: 0)
+        pos = Position("6k1/5ppp/8/8/8/8/8/3Q2K1 w - - 98 60")
+        move, score = mgr.probe_root(pos)
+        self.assertIsNotNone(move)
+        self.assertEqual(move_to_uci(move), "d1d8")
+        self.assertEqual(score, MATE - 1)
 
-## Graph History Interaction and TT context
+    def test_failed_path_replacement_preserves_working_reader(self):
+        mgr = SyzygyManager()
+        existing = MagicMock()
+        mgr.reader = existing
+        mgr.path = "working-tablebase"
+        with patch("pychess_engine.syzygy.chess.syzygy.open_tablebase", side_effect=OSError("bad path")):
+            self.assertFalse(mgr.set_path("missing-tablebase"))
+        self.assertIs(mgr.reader, existing)
+        self.assertEqual(mgr.path, "working-tablebase")
+        existing.close.assert_not_called()
 
-The TT key now combines the board hash and rule-50 clock with a deterministic
-fingerprint of the reversible-position multiset, including occurrence counts
-and respecting the repetition floor. This prevents reuse of an exact TT score
-between two positions with identical FEN/board hash/halfmove clock but
-different reversible repetition histories.
+    def test_successful_path_replacement_opens_before_closing_old_reader(self):
+        mgr = SyzygyManager()
+        existing, replacement = MagicMock(), MagicMock()
+        mgr.reader = existing
+        mgr.path = "old-tablebase"
+        with patch("pychess_engine.syzygy.chess.syzygy.open_tablebase", return_value=replacement) as opener:
+            self.assertTrue(mgr.set_path("new-tablebase"))
+        opener.assert_called_once_with("new-tablebase")
+        self.assertIs(mgr.reader, replacement)
+        self.assertEqual(mgr.path, "new-tablebase")
+        existing.close.assert_called_once_with()
 
-This is a conservative history-sensitive key and can reduce TT hit rate.
-It is not a formal proof that every possible graph-history interaction is
-eliminated throughout all search heuristics, extensions, null moves and
-history-dependent pruning. The explicit regression test covers the
-same-position / same-clock / different-repetition-context cache collision
-reported in this gate. Continue treating deeper GHI analysis as a review item.
+    def test_clearing_path_detaches_and_closes_existing_reader(self):
+        mgr = SyzygyManager()
+        existing = MagicMock()
+        mgr.reader = existing
+        mgr.path = "working-tablebase"
+        self.assertTrue(mgr.set_path("<EMPTY>"))
+        self.assertIsNone(mgr.reader)
+        self.assertIsNone(mgr.path)
+        existing.close.assert_called_once_with()
 
-## Required validation
+    def test_leaf_probe_honors_stop_after_blocking_wdl_read(self):
+        entered, release, dtz_called = threading.Event(), threading.Event(), threading.Event()
 
-The CI workflow runs the current and new Python tests on both supported
-interpreter versions:
+        class BlockingReader:
+            def probe_wdl(self, board):
+                entered.set()
+                release.wait(timeout=3.0)
+                return 2
 
-```bash
-python -m compileall -q engine.py pychess_engine educational_arrows tests tools
-python -m unittest discover -v
-python engine.py selftest
-python engine.py verify
-python engine.py perft
-```
+            def probe_dtz(self, board):
+                dtz_called.set()
+                return 4
 
-The browser/HTTP integration and evidence capture runs on Python 3.12. It
-exercises the local HTTP server, a real UCI search, the Arabic browser UI, draw
-claims, automatic draws, move-history persistence, and the absence of a fallback
-move when the UCI search starts from an automatically terminal root. This browser job is not
-a second Python 3.11 browser matrix entry.
+            def close(self):
+                pass
 
-A successful run demonstrates only the cases exercised by the source tests.
-It does not prove correctness for all chess positions, complete Syzygy
-coverage, or hardware behavior on a physical Android device.
+        mgr = SyzygyManager()
+        mgr.reader = BlockingReader()
+        stop = threading.Event()
+        result = {}
+        worker = threading.Thread(target=lambda: result.setdefault(
+            "score",
+            mgr.probe_wdl_leaf(
+                Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1"),
+                stop_check=stop.is_set,
+            ),
+        ))
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+        stop.set()
+        release.set()
+        worker.join(timeout=2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertIsNone(result["score"])
+        self.assertFalse(dtz_called.is_set())
 
-## Android release policy
+    def test_root_probe_honors_stop_after_blocking_dtz_read(self):
+        entered, release = threading.Event(), threading.Event()
 
-An APK produced while this gate is under review is experimental. It must not
-be relabelled stable solely because Android Gradle tasks or the Python CI
-workflow succeed. Any stable release remains blocked until:
+        class BlockingReader:
+            def probe_wdl(self, board):
+                raise AssertionError("probe_root must not call probe_wdl")
 
-1. all CI jobs for the reviewed commit pass and their artifacts/hashes are
-   retained;
-2. a human reviewer examines the implementation and the known limitations;
-3. remaining dead-position and GHI limitations are either accepted explicitly
-   or closed with additional proof/tests; and
-4. a separately authorized release process signs and publishes the stable
-   package.
+            def probe_dtz(self, board):
+                entered.set()
+                release.wait(timeout=3.0)
+                return -4
 
-No human review approval is implied by branch creation, PR creation or CI
-success.
+            def close(self):
+                pass
+
+        mgr = SyzygyManager()
+        mgr.reader = BlockingReader()
+        stop = threading.Event()
+        result = {}
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")
+        worker = threading.Thread(target=lambda: result.setdefault(
+            "score", mgr.probe_root(pos, stop_check=stop.is_set)
+        ))
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+        stop.set()
+        release.set()
+        worker.join(timeout=2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result["score"], (None, None))
+
+
+@unittest.skipUnless(SYZYGY_AVAILABLE, "python-chess not installed")
+class TestRealSyzygyFixtures(unittest.TestCase):
+    TABLES = Path(__file__).parent / "data" / "syzygy"
+
+    def setUp(self):
+        self.manager = SyzygyManager(max_pieces=3)
+        self.assertTrue(self.manager.set_path(str(self.TABLES)), "real test tablebase failed to open")
+
+    def tearDown(self):
+        self.manager.set_path("<empty>")
+
+    def test_real_rtbw_and_rtbz_files_exist_for_pawnless_and_pawn_tables(self):
+        for name in ("KQvK.rtbw", "KQvK.rtbz", "KPvK.rtbw", "KPvK.rtbz"):
+            with self.subTest(name=name):
+                self.assertGreater((self.TABLES / name).stat().st_size, 100)
+
+    def test_real_rtbw_leaf_probe_after_zeroing_move(self):
+        pos = Position("8/8/8/8/8/4k3/8/4KQ2 w - - 0 1")
+        score = self.manager.probe_wdl_leaf(pos)
+        self.assertIsInstance(score, int)
+
+    def test_real_rtbz_root_probe_after_quiet_move_never_calls_public_wdl(self):
+        # The nonzero halfmove clock deliberately violates probe_wdl's public
+        # precondition. probe_root must still work through probe_dtz/RTBZ.
+        pos = Position("8/8/8/8/8/4k3/8/4KQ2 w - - 12 1")
+        with patch.object(
+            self.manager.reader,
+            "probe_wdl",
+            side_effect=AssertionError("probe_wdl not valid after a quiet move"),
+        ):
+            move, score = self.manager.probe_root(pos)
+        self.assertIsNotNone(move)
+        self.assertIsInstance(score, int)
+
+    def test_real_pawn_rtbw_rtbz_pair_is_loaded(self):
+        pos = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
+        self.assertIsInstance(self.manager.probe_wdl_leaf(pos), int)
+
+
+if __name__ == "__main__":
+    unittest.main()
