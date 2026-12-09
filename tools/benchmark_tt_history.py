@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare legacy multiset and ordered-history TT keys on one fixed search."""
+"""Compare full recomputation with incremental ordered-history TT keys on a fixed search."""
 from __future__ import annotations
 
 import json
