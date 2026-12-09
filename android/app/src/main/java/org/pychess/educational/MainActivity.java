@@ -9,6 +9,7 @@ import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -31,8 +32,10 @@ public final class MainActivity extends Activity {
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
 
+    private FrameLayout rootView;
     private WebView webView;
     private ProgressBar progressBar;
+    private int rendererRestartCount = 0;
     private TextView statusText;
     private volatile boolean pageLoaded = false;
     private volatile boolean hostStarted = false;
@@ -50,82 +53,11 @@ public final class MainActivity extends Activity {
     }
 
     private void buildLoadingView() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.WHITE);
+        rootView = new FrameLayout(this);
+        rootView.setBackgroundColor(Color.WHITE);
 
-        webView = new WebView(this);
-        webView.setId(R.id.game_web_view);
+        webView = createConfiguredWebView();
         webView.setVisibility(View.GONE);
-        WebSettings settings = webView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setDatabaseEnabled(false);
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        webView.setBackgroundColor(Color.WHITE);
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public void onProgressChanged(WebView view, int newProgress) {
-                pageProgress = newProgress;
-            }
-
-            @Override
-            public boolean onConsoleMessage(ConsoleMessage message) {
-                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                    pageConsoleError = message.message()
-                            + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
-                }
-                return true;
-            }
-        });
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-                currentPageUrl = url == null ? "" : url;
-                pageLoaded = false;
-                pageLoadError = null;
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                currentPageUrl = url == null ? "" : url;
-                pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
-            }
-
-            @Override
-            public void onReceivedError(
-                    WebView view,
-                    WebResourceRequest request,
-                    WebResourceError error
-            ) {
-                if (request.isForMainFrame()) {
-                    pageLoadError = "WebView main-frame error "
-                            + error.getErrorCode() + ": " + error.getDescription()
-                            + " [" + request.getUrl() + "]";
-                }
-            }
-
-            @Override
-            public void onReceivedHttpError(
-                    WebView view,
-                    WebResourceRequest request,
-                    android.webkit.WebResourceResponse response
-            ) {
-                if (request.isForMainFrame()) {
-                    pageLoadError = "WebView main-frame HTTP "
-                            + response.getStatusCode() + " " + response.getReasonPhrase()
-                            + " [" + request.getUrl() + "]";
-                }
-            }
-
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                String host = request.getUrl().getHost();
-                return host == null || !(host.equals("127.0.0.1") || host.equals("localhost"));
-            }
-        });
 
         progressBar = new ProgressBar(this);
         FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(
@@ -146,13 +78,144 @@ public final class MainActivity extends Activity {
         );
         statusParams.topMargin = 64;
 
-        root.addView(webView, new FrameLayout.LayoutParams(
+        rootView.addView(webView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
-        root.addView(progressBar, progressParams);
-        root.addView(statusText, statusParams);
-        setContentView(root);
+        rootView.addView(progressBar, progressParams);
+        rootView.addView(statusText, statusParams);
+        setContentView(rootView);
+    }
+
+    private WebView createConfiguredWebView() {
+        WebView view = new WebView(this);
+        view.setId(R.id.game_web_view);
+        WebSettings settings = view.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setDatabaseEnabled(false);
+        view.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        view.setBackgroundColor(Color.WHITE);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        view.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView currentView, int newProgress) {
+                pageProgress = newProgress;
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    pageConsoleError = message.message()
+                            + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
+                }
+                return true;
+            }
+        });
+        view.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView currentView, String url, android.graphics.Bitmap favicon) {
+                currentPageUrl = url == null ? "" : url;
+                pageLoaded = false;
+                pageLoadError = null;
+            }
+
+            @Override
+            public void onPageFinished(WebView currentView, String url) {
+                currentPageUrl = url == null ? "" : url;
+                pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
+            }
+
+            @Override
+            public void onReceivedError(
+                    WebView currentView,
+                    WebResourceRequest request,
+                    WebResourceError error
+            ) {
+                if (request.isForMainFrame()) {
+                    pageLoadError = "WebView main-frame error "
+                            + error.getErrorCode() + ": " + error.getDescription()
+                            + " [" + request.getUrl() + "]";
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(
+                    WebView currentView,
+                    WebResourceRequest request,
+                    android.webkit.WebResourceResponse response
+            ) {
+                if (request.isForMainFrame()) {
+                    pageLoadError = "WebView main-frame HTTP "
+                            + response.getStatusCode() + " " + response.getReasonPhrase()
+                            + " [" + request.getUrl() + "]";
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(
+                    WebView currentView,
+                    RenderProcessGoneDetail detail
+            ) {
+                return handleRendererProcessGone(currentView, detail);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView currentView, WebResourceRequest request) {
+                String host = request.getUrl().getHost();
+                return host == null || !(host.equals("127.0.0.1") || host.equals("localhost"));
+            }
+        });
+        return view;
+    }
+
+    private boolean handleRendererProcessGone(
+            WebView failedView,
+            RenderProcessGoneDetail detail
+    ) {
+        pageLoaded = false;
+        String failure = "WebView renderer exited (didCrash=" + detail.didCrash() + ")";
+        if (failedView != webView) {
+            failedView.destroy();
+            return true;
+        }
+
+        // Android requires the failed WebView to be removed and destroyed when
+        // onRenderProcessGone returns true. Never let Chromium's renderer crash
+        // cascade into a fatal crash of the host Activity.
+        if (rootView != null) {
+            rootView.removeView(failedView);
+        }
+        failedView.destroy();
+        webView = null;
+
+        // Retry once with a fresh renderer. A second failure is surfaced to the
+        // user and to instrumentation rather than looping or hiding the error.
+        if (rendererRestartCount == 0 && hostStarted && !isFinishing()) {
+            rendererRestartCount++;
+            WebView replacement = createConfiguredWebView();
+            webView = replacement;
+            rootView.addView(replacement, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+            ));
+            replacement.setVisibility(View.VISIBLE);
+            replacement.loadUrl(APP_URL);
+            return true;
+        }
+
+        pageLoadError = failure + " after renderer restart";
+        if (progressBar != null) {
+            progressBar.setVisibility(View.GONE);
+        }
+        if (statusText != null) {
+            statusText.setVisibility(View.VISIBLE);
+            statusText.setText("تعطّل عارض واجهة الشطرنج. أعد فتح التطبيق.\\n" + pageLoadError);
+            statusText.setTextColor(Color.RED);
+        }
+        return true;
     }
 
     private void startEmbeddedApplication() {
