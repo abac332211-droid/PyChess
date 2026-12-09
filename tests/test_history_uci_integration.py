@@ -1,11 +1,14 @@
+import http.client
 import json
-import os
 import tempfile
 import textwrap
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from educational_arrows import server as app
 from educational_arrows.server import EngineBridge
 from pychess_engine.position import Position, uci_to_move
 
@@ -32,36 +35,80 @@ for raw in sys.stdin:
         log_path.write_text(json.dumps({
             "fen": pos.to_fen(),
             "history_length": len(pos.history),
+            "history_hashes": pos.history,
         }), encoding="utf-8")
     elif command.startswith("go "):
-        print("info depth 1 score cp 0 nodes 1 pv b1c3", flush=True)
-        print("bestmove b1c3", flush=True)
+        print("info depth 1 score cp 0 nodes 1 pv a7a6", flush=True)
+        print("bestmove a7a6", flush=True)
     elif command == "quit":
         break
 """
 
 
-class TestHistoryUciSubprocessIntegration(unittest.TestCase):
-    def test_bridge_replays_game_history_in_real_child_process_via_uci_parser(self):
-        with tempfile.TemporaryDirectory(prefix="pychess-history-uci-") as directory:
+class TestHistoryUciHttpIntegration(unittest.TestCase):
+    def test_http_play_replays_validated_history_inside_real_uci_child_process(self):
+        with tempfile.TemporaryDirectory(prefix="pychess-http-history-") as directory:
             root = Path(directory)
             engine_path = root / "position_probe.py"
             log_path = root / "position.json"
             engine_path.write_text(textwrap.dedent(POSITION_PROBE_ENGINE), encoding="utf-8")
-            history = ["g1f3", "g8f6"]
-            position = Position()
-            for token in history:
-                position.make_move(uci_to_move(position, token))
-            with patch.dict(os.environ, {"PCHESS_HISTORY_LOG": str(log_path)}):
+
+            original_history = ["g1f3", "g8f6"]
+            game_position = Position(app.START_FEN)
+            for token in original_history:
+                game_position.make_move(uci_to_move(game_position, token))
+            fen = game_position.to_fen()
+
+            expected_engine_position = Position(app.START_FEN)
+            for token in original_history + ["b1c3"]:
+                move = uci_to_move(expected_engine_position, token)
+                self.assertIsNotNone(move, token)
+                expected_engine_position.make_move(move)
+
+            with patch.dict("os.environ", {"PCHESS_HISTORY_LOG": str(log_path)}):
                 bridge = EngineBridge(engine_path)
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+                httpd.daemon_threads = True
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
                 try:
-                    bestmove = bridge.best_move(position.to_fen(), depth=1, history=history)
+                    with patch.object(app, "ENGINE", bridge):
+                        connection = http.client.HTTPConnection(
+                            "127.0.0.1", httpd.server_address[1], timeout=10
+                        )
+                        payload = json.dumps({
+                            "fen": fen,
+                            "history": original_history,
+                            "move": "b1c3",
+                            "depth": 1,
+                        }).encode("utf-8")
+                        connection.request(
+                            "POST", "/api/play", body=payload,
+                            headers={
+                                "Content-Type": "application/json; charset=utf-8",
+                                "Content-Length": str(len(payload)),
+                                "Connection": "close",
+                            },
+                        )
+                        response = connection.getresponse()
+                        status = response.status
+                        body = response.read()
+                        connection.close()
+                    self.assertEqual(status, 200, body.decode("utf-8"))
+                    result = json.loads(body)
+                    self.assertEqual(
+                        result["history"],
+                        original_history + ["b1c3", "a7a6"],
+                    )
+                    child_evidence = json.loads(log_path.read_text(encoding="utf-8"))
+                    self.assertEqual(child_evidence["fen"], expected_engine_position.to_fen())
+                    self.assertEqual(child_evidence["history_length"], len(original_history) + 2)
+                    self.assertEqual(child_evidence["history_hashes"], expected_engine_position.history)
                 finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+                    thread.join(timeout=2)
                     bridge.close()
-            self.assertEqual(bestmove, "b1c3")
-            evidence = json.loads(log_path.read_text(encoding="utf-8"))
-            self.assertEqual(evidence["fen"], position.to_fen())
-            self.assertEqual(evidence["history_length"], len(history) + 1)
 
 
 if __name__ == "__main__":
