@@ -1,6 +1,15 @@
 # Android release gate
 
-## Current status: APK build/upload verified; emulator and physical-device acceptance pending
+## Current status: APK build/upload verified; renderer recovery and emulator/physical-device acceptance pending
+
+The previous API 35 TCG-runner smoke test recorded a WebView renderer
+`SIGTRAP`; Chromium then terminated the host Activity because the app did not
+handle `WebViewClient.onRenderProcessGone`. The Android host now removes and
+destroys a failed WebView, retries once with a fresh renderer, and exposes a
+clear failure state after a second renderer failure. The CI emulator now uses
+a larger Pixel 6 profile with 4 GiB RAM and four virtual CPUs. These changes
+must pass instrumentation on the exact candidate SHA before the emulator gate
+can be considered closed.
 
 The Android project embeds the existing Python UCI engine through Chaquopy and
 hosts the Arabic WebView interface on loopback. The current APK is an
