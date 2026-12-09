@@ -176,7 +176,7 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
                     game.headers["White"] = white
                     game.headers["Black"] = black
                     game.headers["Result"] = "1-0"
-                    print(game, file=handle, end="\\n\\n")
+                    print(game, file=handle, end="\n\n")
             with self.assertRaisesRegex(ValueError, "contains no moves"):
                 validate_match_pgn(
                     pgn_path,
