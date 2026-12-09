@@ -72,9 +72,15 @@ class TestPlayPayload(unittest.TestCase):
         self.assertEqual(final.turn, "w")
 
     def test_move_history_is_replayed_for_engine_and_returned_to_browser(self):
+        history = ["g1f3", "g8f6", "f3g1", "f6g8"]
+        replayed = Position(app.START_FEN, strict_fen=True)
+        for uci in history:
+            move = uci_to_move(replayed, uci)
+            self.assertIsNotNone(move)
+            replayed.make_move(move)
         payload = {
-            "fen": app.START_FEN, "move": "e2e4", "depth": 2,
-            "historyBaseFen": app.START_FEN, "history": ["g1f3", "g8f6", "f3g1", "f6g8"],
+            "fen": replayed.to_fen(), "move": "e2e4", "depth": 2,
+            "historyBaseFen": app.START_FEN, "history": history,
         }
         with patch.object(app.ENGINE, "best_move", return_value="e7e5") as engine:
             result = play_payload(payload)
@@ -120,8 +126,13 @@ class TestPlayPayload(unittest.TestCase):
 
     def test_threefold_claim_uses_full_game_history(self):
         history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 2
+        replayed = Position(app.START_FEN, strict_fen=True)
+        for uci in history:
+            move = uci_to_move(replayed, uci)
+            self.assertIsNotNone(move)
+            replayed.make_move(move)
         claim = claim_draw_payload({
-            "fen": app.START_FEN, "historyBaseFen": app.START_FEN, "history": history
+            "fen": replayed.to_fen(), "historyBaseFen": app.START_FEN, "history": history
         })
         self.assertEqual(claim["status"], "draw_claimed")
         self.assertEqual(claim["drawClaimReason"], "threefold_repetition")
