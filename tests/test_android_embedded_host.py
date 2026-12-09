@@ -1,5 +1,6 @@
 import http.client
 import json
+import threading
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,70 @@ from educational_arrows import server as app
 
 
 class TestAndroidEmbeddedHost(unittest.TestCase):
+    def test_stale_activity_stop_cannot_shutdown_a_newer_owner(self):
+        web_root = Path(__file__).resolve().parents[1] / "web"
+        old_url = android_host.start(str(web_root), 0, "activity-old")
+        new_url = android_host.start(str(web_root), 0, "activity-new")
+        self.assertEqual(old_url, new_url, "the newer Activity should adopt the running server")
+
+        self.assertFalse(android_host.stop("activity-old"))
+        port = int(new_url.rsplit(":", 1)[1].rstrip("/"))
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        payload = json.loads(response.read())
+        connection.close()
+        self.assertEqual(response.status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(android_host.stop("activity-new"))
+
+    def test_start_waits_until_previous_stop_releases_the_server_socket(self):
+        web_root = Path(__file__).resolve().parents[1] / "web"
+        old_url = android_host.start(str(web_root), 0, "activity-before")
+        port = int(old_url.rsplit(":", 1)[1].rstrip("/"))
+        httpd = android_host._HTTPD
+        original_shutdown = httpd.shutdown
+        shutdown_entered = threading.Event()
+        allow_shutdown = threading.Event()
+        start_finished = threading.Event()
+        new_urls = []
+        stop_results = []
+
+        def blocked_shutdown():
+            shutdown_entered.set()
+            if not allow_shutdown.wait(timeout=5):
+                raise TimeoutError("test did not release blocked shutdown")
+            original_shutdown()
+
+        httpd.shutdown = blocked_shutdown
+        stopper = threading.Thread(
+            target=lambda: stop_results.append(android_host.stop("activity-before")),
+            daemon=True,
+        )
+        stopper.start()
+        self.assertTrue(shutdown_entered.wait(timeout=2))
+
+        def start_new_owner():
+            new_urls.append(android_host.start(str(web_root), port, "activity-after"))
+            start_finished.set()
+
+        starter = threading.Thread(target=start_new_owner, daemon=True)
+        starter.start()
+        self.assertFalse(
+            start_finished.wait(timeout=0.05),
+            "start() must not race the old server's shutdown/server_close sequence",
+        )
+
+        allow_shutdown.set()
+        stopper.join(timeout=5)
+        starter.join(timeout=5)
+        self.assertFalse(stopper.is_alive())
+        self.assertFalse(starter.is_alive())
+        self.assertEqual(stop_results, [True])
+        self.assertEqual(len(new_urls), 1)
+        self.assertEqual(int(new_urls[0].rsplit(":", 1)[1].rstrip("/")), port)
+        self.assertTrue(android_host.stop("activity-after"))
+
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
         base_url = android_host.start(str(web_root), 0)
