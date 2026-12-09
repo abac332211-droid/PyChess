@@ -26,14 +26,14 @@ class TestEval(unittest.TestCase):
         import pychess_engine.eval as eval_mod
 
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n")
-            f.write("PIECE_VALUES_EG = {'P':888,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n")
-            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n")
+            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n")
+            f.write("PIECE_VALUES_EG = {'P':888,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\n")
             good_path = f.name
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n")
-            f.write("PIECE_VALUES_EG = {'P':1e308,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n")
-            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n")
+            f.write("PIECE_VALUES_MG = {'P':111,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n")
+            f.write("PIECE_VALUES_EG = {'P':1e308,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n")
+            f.write("PST_MG = {p: [0]*64 for p in 'PNBRQK'}\nPST_EG = {p: [0]*64 for p in 'PNBRQK'}\n")
             bad_path = f.name
         try:
             self.assertTrue(load_eval_file(good_path))
