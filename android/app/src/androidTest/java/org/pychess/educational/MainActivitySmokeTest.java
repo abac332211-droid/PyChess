@@ -1,12 +1,16 @@
 package org.pychess.educational;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.os.Build;
 import android.security.NetworkSecurityPolicy;
 import android.webkit.WebView;
+import android.webkit.WebViewRenderProcess;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -172,6 +176,37 @@ public final class MainActivitySmokeTest {
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
             assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
+
+            // Exercise the actual renderer-death callback, rather than assuming
+            // that the smoke-load path proves crash recovery.
+            org.junit.Assume.assumeTrue(
+                "WebViewRenderProcess.terminate requires Android API 29+",
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            );
+            assertEquals("No renderer restart should have occurred before injection",
+                0, activity.getRendererRestartCount());
+            WebView firstWebView = retainedWebView.get();
+            assertNotNull("Initial WebView reference was lost", firstWebView);
+
+            assertTrue("Could not terminate the first WebView renderer",
+                terminateActiveRenderer(scenario));
+            assertTrue("Replacement WebView did not load after renderer termination",
+                awaitRendererRecovery(scenario, firstWebView, 60, TimeUnit.SECONDS));
+
+            WebView replacementWebView = getActiveWebView(scenario);
+            assertNotNull("Renderer recovery did not install a replacement WebView",
+                replacementWebView);
+            assertNotSame("Renderer recovery reused the destroyed WebView",
+                firstWebView, replacementWebView);
+            assertNull("Failed WebView remained attached after renderer death",
+                firstWebView.getParent());
+
+            assertTrue("Could not terminate the replacement WebView renderer",
+                terminateActiveRenderer(scenario));
+            assertTrue("Second renderer death did not reach the bounded failure state",
+                awaitRendererFailure(scenario, 30, TimeUnit.SECONDS));
+            assertEquals("The app must not retry beyond its single recovery attempt",
+                1, getRendererRestartCount(scenario));
         } finally {
             scenario.close();
         }
@@ -181,6 +216,75 @@ public final class MainActivitySmokeTest {
             "WebView must be detached from its parent before Activity teardown completes",
             retainedWebView.get().getParent()
         );
+    }
+
+    private static boolean terminateActiveRenderer(
+            ActivityScenario<MainActivity> scenario
+    ) {
+        AtomicReference<Boolean> terminated = new AtomicReference<>(false);
+        scenario.onActivity(activity -> {
+            WebView view = activity.getGameWebView();
+            WebViewRenderProcess renderer = view == null
+                    ? null : view.getWebViewRenderProcess();
+            terminated.set(renderer != null && renderer.terminate());
+        });
+        return Boolean.TRUE.equals(terminated.get());
+    }
+
+    private static WebView getActiveWebView(ActivityScenario<MainActivity> scenario) {
+        AtomicReference<WebView> current = new AtomicReference<>();
+        scenario.onActivity(activity -> current.set(activity.getGameWebView()));
+        return current.get();
+    }
+
+    private static int getRendererRestartCount(ActivityScenario<MainActivity> scenario) {
+        AtomicReference<Integer> count = new AtomicReference<>(-1);
+        scenario.onActivity(activity -> count.set(activity.getRendererRestartCount()));
+        return count.get();
+    }
+
+    private static boolean awaitRendererRecovery(
+            ActivityScenario<MainActivity> scenario,
+            WebView previousView,
+            long timeout,
+            TimeUnit unit
+    ) throws InterruptedException {
+        long deadline = System.nanoTime() + unit.toNanos(timeout);
+        while (System.nanoTime() < deadline) {
+            AtomicReference<Boolean> recovered = new AtomicReference<>(false);
+            scenario.onActivity(activity -> {
+                WebView current = activity.getGameWebView();
+                recovered.set(
+                    activity.getRendererRestartCount() == 1
+                    && current != null
+                    && current != previousView
+                    && activity.isPageLoaded()
+                    && activity.getPageLoadError() == null
+                );
+            });
+            if (Boolean.TRUE.equals(recovered.get())) return true;
+            Thread.sleep(250);
+        }
+        return false;
+    }
+
+    private static boolean awaitRendererFailure(
+            ActivityScenario<MainActivity> scenario,
+            long timeout,
+            TimeUnit unit
+    ) throws InterruptedException {
+        long deadline = System.nanoTime() + unit.toNanos(timeout);
+        while (System.nanoTime() < deadline) {
+            AtomicReference<Boolean> failed = new AtomicReference<>(false);
+            scenario.onActivity(activity -> failed.set(
+                activity.getRendererRestartCount() == 1
+                && activity.getGameWebView() == null
+                && activity.getPageLoadError() != null
+            ));
+            if (Boolean.TRUE.equals(failed.get())) return true;
+            Thread.sleep(250);
+        }
+        return false;
     }
 
     private static String describeActivity(MainActivity activity) {
