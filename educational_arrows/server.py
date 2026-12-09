@@ -813,7 +813,8 @@ def analyze_payload(payload: dict) -> dict:
         raise ValueError("fen and from must be strings")
     depth = parse_request_depth(payload, DEFAULT_DEPTH)
     client_id, request_id = request_identity(payload)
-    pos, history = _game_position(fen, payload.get("history"))
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, payload.get("history"), start_fen)
     origin = square_index(square)
     piece = pos.board[origin]
     if piece == ".":
@@ -828,8 +829,9 @@ def analyze_payload(payload: dict) -> dict:
         }
     result = ENGINE.analyze_moves(
         fen, moves, depth, client_id=client_id, request_id=request_id,
-        history=history,
+        history=history, start_fen=start_fen,
     )
+    result["startFen"] = start_fen
     result["from"] = square
     return result
 
@@ -844,22 +846,39 @@ class DrawClaimError(Exception):
     pass
 
 
-def _game_position(fen: str, history):
-    """Rebuild a game from startpos plus its UCI move list, not from FEN alone."""
+def _request_start_fen(payload: dict) -> str:
+    start_fen = payload.get("startFen", START_FEN)
+    if not isinstance(start_fen, str) or len(start_fen) > 160:
+        raise ValueError("startFen must be a FEN string of at most 160 characters")
+    # Validate the declared origin even when a legacy caller has no move list.
+    Position(start_fen, strict_fen=True)
+    return start_fen
+
+
+def _game_position(fen: str, history, start_fen: str = START_FEN):
+    """Rebuild a game from its declared origin and full UCI history."""
+    if not isinstance(start_fen, str) or len(start_fen) > 160:
+        raise ValueError("startFen must be a FEN string of at most 160 characters")
+    origin = Position(start_fen, strict_fen=True)
     if history is None:
         return Position(fen, strict_fen=True), None
     if not isinstance(history, list) or len(history) > MAX_GAME_HISTORY_PLY:
-        raise ValueError("history must be a UCI move list of at most 512 plies")
-    pos = Position(START_FEN, strict_fen=True)
+        raise ValueError(
+            f"history must be a UCI move list of at most {MAX_GAME_HISTORY_PLY} plies"
+        )
+    pos = origin
     copied = []
     for index, token in enumerate(history):
         if not isinstance(token, str):
             raise ValueError(f"history[{index}] must be a UCI move string")
+        if pos.automatic_draw_status() is not None:
+            raise ValueError("Game history contains moves after the game already ended")
         move = uci_to_move(pos, token)
         if move is None:
             raise ValueError(f"Illegal move in history[{index}]: {token}")
+        normalized = move_to_uci(move)
         pos.make_move(move)
-        copied.append(token)
+        copied.append(normalized)
     if pos.to_fen() != fen:
         raise ValueError("FEN does not match the supplied game move history")
     return pos, copied
@@ -907,7 +926,8 @@ def best_move_payload(payload: dict) -> dict:
         raise ValueError("fen must be a string")
     depth = parse_request_depth(payload, DEFAULT_DEPTH)
     client_id, request_id = request_identity(payload)
-    pos, history = _game_position(fen, payload.get("history"))
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, payload.get("history"), start_fen)
 
     terminal = pos.automatic_draw_status()
     legal_moves = pos.legal_moves()
@@ -922,7 +942,7 @@ def best_move_payload(payload: dict) -> dict:
             "seventyfive_moves": "تعادل تلقائي: قاعدة الخمس والسبعين نقلة.",
         }.get(terminal, "الوضعية منتهية؛ لا يلزم إجراء بحث.")
         return {
-            "stale": False, "fen": pos.to_fen(), "terminal": terminal,
+            "stale": False, "fen": pos.to_fen(), "startFen": start_fen, "terminal": terminal,
             "terminalText": terminal_text, "requestedDepth": depth, "depth": 0,
             "bestMove": None, "uci": None, "from": None, "to": None,
             "promotion": None, "score": None, "scoreText": None, "pv": [],
@@ -931,7 +951,7 @@ def best_move_payload(payload: dict) -> dict:
 
     search = ENGINE.best_move_analysis(
         pos.to_fen(), depth=depth, client_id=client_id,
-        request_id=request_id, history=history,
+        request_id=request_id, history=history, start_fen=start_fen,
     )
     bestmove = search.get("bestmove")
     if not bestmove:
@@ -976,6 +996,7 @@ def best_move_payload(payload: dict) -> dict:
     return {
         "stale": False,
         "fen": pos.to_fen(),
+        "startFen": start_fen,
         "terminal": None,
         "requestedDepth": depth,
         "depth": actual_depth,
@@ -997,9 +1018,11 @@ def game_status_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
     if not isinstance(fen, str):
         raise ValueError("fen must be a string")
-    pos, history = _game_position(fen, payload.get("history"))
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, payload.get("history"), start_fen)
     return {
         "fen": pos.to_fen(),
+        "startFen": start_fen,
         "history": history,
         **_game_status(pos),
     }
@@ -1015,7 +1038,8 @@ def claim_draw_payload(payload: dict) -> dict:
         raise ValueError("Unsupported draw claim")
     if move is not None and not isinstance(move, str):
         raise ValueError("move must be a UCI string")
-    pos, history = _game_position(fen, payload.get("history"))
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, payload.get("history"), start_fen)
     if pos.turn != "w":
         raise DrawClaimError("Only the human player's turn can claim a draw")
     options = pos.draw_claim_options()
@@ -1023,6 +1047,7 @@ def claim_draw_payload(payload: dict) -> dict:
         raise DrawClaimError("The requested draw claim is not available in this position")
     return {
         "fen": pos.to_fen(),
+        "startFen": start_fen,
         "history": history,
         "status": claim,
         "claim": claim,
@@ -1043,7 +1068,8 @@ def play_payload(payload: dict) -> dict:
         raise ValueError("fen and move must be strings")
     depth = parse_request_depth(payload, 4)
     client_id, request_id = request_identity(payload)
-    pos, history = _game_position(fen, payload.get("history"))
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, payload.get("history"), start_fen)
     terminal = pos.automatic_draw_status()
     if terminal is not None:
         raise GameFinishedError(terminal)
@@ -1068,7 +1094,7 @@ def play_payload(payload: dict) -> dict:
             analysis = ENGINE.best_move_analysis(
                 pos.to_fen(), depth=depth,
                 client_id=client_id, request_id=request_id,
-                history=next_history,
+                history=next_history, start_fen=start_fen,
             )
             engine_move = analysis.get("bestmove")
             info = analysis.get("info")
@@ -1090,7 +1116,7 @@ def play_payload(payload: dict) -> dict:
             engine_move = ENGINE.best_move(
                 pos.to_fen(), depth=depth,
                 client_id=client_id, request_id=request_id,
-                history=next_history,
+                history=next_history, start_fen=start_fen,
             )
 
         if status is None:
@@ -1115,6 +1141,7 @@ def play_payload(payload: dict) -> dict:
     }
     return {
         "fen": pos.to_fen(),
+        "startFen": start_fen,
         "history": next_history,
         "humanMove": uci,
         "engineMove": engine_move,
