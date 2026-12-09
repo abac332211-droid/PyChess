@@ -31,6 +31,7 @@ const state = {
   bestMoveResult: null,
   lastMove: null,
   history: [],
+  gameStartFen: START_FEN,
   gameStatus: null,
   gameClaim: null,
   playHistoryUnavailable: false,
@@ -96,6 +97,7 @@ function persistGameState() {
       mode: state.mode,
       lastMove: state.lastMove,
       history: state.history,
+      startFen: state.gameStartFen,
       gameStatus: state.gameStatus,
       gameClaim: state.gameClaim,
       playHistoryUnavailable: state.playHistoryUnavailable,
@@ -121,6 +123,9 @@ function restoreGameState() {
       (Array.isArray(savedV2.history) &&
        savedV2.history.length <= MAX_GAME_HISTORY_PLY &&
        savedV2.history.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move)));
+    const savedStartFen = savedV2.startFen === undefined ? START_FEN : savedV2.startFen;
+    const startFenValid = typeof savedStartFen === "string" && savedStartFen.length <= 160;
+    state.gameStartFen = startFenValid ? savedStartFen : START_FEN;
     state.fen = savedV2.fen;
     state.mode = validMode ? savedV2.mode : "teach";
     // Keep malformed history as a recovery copy. The play lock below prevents
@@ -129,7 +134,8 @@ function restoreGameState() {
       ? savedV2.history
       : null;
     state.playHistoryUnavailable =
-      Boolean(savedV2.playHistoryUnavailable) || !historyValid || !Array.isArray(state.history);
+      Boolean(savedV2.playHistoryUnavailable) || !historyValid ||
+      !startFenValid || !Array.isArray(state.history);
     state.restoreNotice = typeof savedV2.restoreNotice === "string" ? savedV2.restoreNotice : null;
     if (state.playHistoryUnavailable) {
       state.mode = "teach";
@@ -165,13 +171,15 @@ function restoreGameState() {
   }
 
   const startFen = typeof legacy.startFen === "string" ? legacy.startFen : START_FEN;
+  const startFenValid = startFen.length <= 160;
   const moves = Array.isArray(legacy.moves) ? legacy.moves : null;
-  const replayable = startFen === START_FEN &&
+  const replayable = startFenValid &&
     moves !== null &&
     moves.length <= MAX_GAME_HISTORY_PLY &&
     moves.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move));
 
   state.fen = legacy.fen;
+  state.gameStartFen = startFen;
   state.mode = replayable && legacy.mode === "play" ? "play" : "teach";
   state.history = replayable ? moves.slice() : null;
   state.playHistoryUnavailable = !replayable;
@@ -709,7 +717,8 @@ async function analyzeBestMove() {
       depth: Number($("depth").value),
       clientId: CLIENT_ID,
       requestId: request,
-      history: historyAtStart
+      history: historyAtStart,
+      startFen: state.gameStartFen
     }, controller.signal);
     if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
     if (result.stale) return;
@@ -768,7 +777,8 @@ async function analyzeSelected() {
       depth: Number($("depth").value),
       clientId: CLIENT_ID,
       requestId: request,
-      history: state.history
+      history: state.history,
+      startFen: state.gameStartFen
     }, controller.signal);
     if (!isCurrentRequest(request, fenAtStart, modeAtStart, squareAtStart)) return;
     if (result.stale) return;
@@ -1009,10 +1019,12 @@ async function playMove(uci) {
       depth: Number($("depth").value),
       clientId: CLIENT_ID,
       requestId: request,
-      history: state.history
+      history: state.history,
+      startFen: state.gameStartFen
     }, controller.signal);
     if (!isCurrentRequest(request, oldFen, modeAtStart)) return;
     state.fen = result.fen;
+    state.gameStartFen = result.startFen || state.gameStartFen;
     state.history = result.history;
     state.gameStatus = result.status;
     state.gameClaim = result.drawClaimedByEngine
@@ -1097,7 +1109,9 @@ async function refreshGameStatus() {
   const fen = state.fen;
   const history = state.history;
   try {
-    const result = await postJson("/api/status", {fen, history});
+    const result = await postJson("/api/status", {
+      fen, history, startFen: state.gameStartFen
+    });
     if (request !== state.statusRequestId || state.mode !== "play" || state.fen !== fen) return;
     // Revalidate accepted claims and automatic terminal outcomes against the
     // server before trusting a localStorage terminal record.
@@ -1143,7 +1157,9 @@ async function refreshGameStatus() {
       const historyMismatch =
         message.includes("FEN does not match the supplied game move history") ||
         message.includes("Illegal move in history") ||
-        message.includes("history must be");
+        message.includes("history must be") ||
+        message.includes("startFen") ||
+        message.includes("Invalid FEN");
       if (historyMismatch) {
         lockUntrustedSavedPlay(
           "الوضعية والسجل المحفوظان لا يتطابقان؛ احتُفظ بالبيانات الخام للدراسة والاسترداد ومنعنا متابعة المباراة بسجل غير موثوق."
@@ -1164,11 +1180,13 @@ async function claimDraw() {
     const result = await postJson("/api/claim", {
       fen: state.fen,
       history: state.history,
+      startFen: state.gameStartFen,
       claim,
       move: move || null
     });
     if (request !== state.statusRequestId) return;
     state.gameStatus = result.status;
+    state.gameStartFen = result.startFen || state.gameStartFen;
     state.gameClaim = {claim: result.claim || claim, move: result.announcedMove || (move || null)};
     state.claimOptions = [];
     renderClaimOptions([]);
@@ -1216,6 +1234,7 @@ function resetBoard() {
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.fen = START_FEN;
+  state.gameStartFen = START_FEN;
   state.lastMove = null;
   state.history = [];
   state.gameStatus = null;
@@ -1275,9 +1294,10 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       renderBoard();
       if (mode === "play") refreshGameStatus();
     },
-    setGameHistory(fen, history, mode = "play") {
+    setGameHistory(fen, history, mode = "play", startFen = START_FEN) {
       setMode(mode);
       state.fen = fen;
+      state.gameStartFen = startFen;
       state.history = history.slice();
       state.gameStatus = null;
       state.gameClaim = null;
@@ -1316,6 +1336,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         busy: state.busy,
         lastMove: state.lastMove,
         history: state.history,
+        startFen: state.gameStartFen,
         gameStatus: state.gameStatus,
         gameClaim: state.gameClaim,
         playHistoryUnavailable: state.playHistoryUnavailable,
