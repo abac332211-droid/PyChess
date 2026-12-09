@@ -53,12 +53,12 @@ const UCI_MOVE_PATTERN = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
 
 function normalizeSavedClaim(claim) {
   if (!claim || typeof claim !== "object") return null;
-  const kind = claim.kind;
+  const kind = claim.kind || claim.claim;
   if (kind === "threefold") {
-    return {claim: "threefold_repetition", move: claim.intendedMove || null};
+    return {claim: "threefold_repetition", move: claim.intendedMove || claim.move || null};
   }
   if (kind === "fiftyMove") {
-    return {claim: "fifty_moves", move: claim.intendedMove || null};
+    return {claim: "fifty_moves", move: claim.intendedMove || claim.move || null};
   }
   if (kind === "threefold_repetition" || kind === "fifty_moves") {
     return {claim: kind, move: claim.move || claim.intendedMove || null};
@@ -1050,15 +1050,21 @@ function renderClaimOptions(options) {
 }
 
 async function refreshGameStatus() {
-  if (state.mode !== "play" || state.gameStatus !== null || state.playHistoryUnavailable) return;
+  if (
+    state.mode !== "play" ||
+    (state.gameStatus !== null && !state.gameClaim) ||
+    state.playHistoryUnavailable
+  ) return;
   const request = ++state.statusRequestId;
   const fen = state.fen;
   const history = state.history;
   try {
     const result = await postJson("/api/status", {fen, history});
     if (request !== state.statusRequestId || state.mode !== "play" || state.fen !== fen) return;
-    state.gameStatus = result.status;
-    state.claimOptions = result.claimOptions || [];
+    // A saved claim is terminal, but still replay and validate its history against the
+    // server before trusting the restored FEN/claim record.
+    state.gameStatus = state.gameClaim ? state.gameClaim.claim : result.status;
+    state.claimOptions = state.gameClaim ? [] : (result.claimOptions || []);
     renderClaimOptions(state.claimOptions);
     if (state.restoreNotice) {
       state.restoreNotice = null;
@@ -1277,7 +1283,11 @@ restoreGameState();
 renderBoard();
 updateArrowToggle();
 updateBestMoveButton();
-if (state.mode === "play" && state.gameStatus === null && !state.playHistoryUnavailable) refreshGameStatus();
+if (
+  state.mode === "play" &&
+  (state.gameStatus === null || state.gameClaim !== null) &&
+  !state.playHistoryUnavailable
+) refreshGameStatus();
 fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
 }).catch(() => {
