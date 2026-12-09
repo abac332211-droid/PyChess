@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
                 }
                 if (statusText != null) {
                     statusText.setVisibility(View.VISIBLE);
-                    statusText.setText(getString(R.string.startup_error) + "\\n" + pageLoadError);
+                    statusText.setText(getString(R.string.startup_error) + "\n" + pageLoadError);
                     statusText.setTextColor(Color.RED);
                 }
                 return true;
