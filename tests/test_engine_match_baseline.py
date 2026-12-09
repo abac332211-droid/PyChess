@@ -70,6 +70,8 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
         self.assertIn("-concurrency", command)
         self.assertIn("append=false", command)
         self.assertIn("notation=uci", command)
+        event_index = command.index("-event")
+        self.assertEqual(command[event_index + 1], "PyChess baseline pilot")
 
 
     def test_pgn_validation_requires_complete_two_colour_pair_and_scores_candidate(self):
