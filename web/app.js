@@ -917,6 +917,10 @@ function setMode(mode) {
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.mode = mode;
+  // Keep the persisted mode in sync with the visible mode selector. Without
+  // this write, switching from play back to teach can be undone on reload by
+  // a stale `mode: "play"` saved by the preceding game-state refresh.
+  persistGameState();
   state.selected = null;
   state.moves = [];
   state.legalMoves = [];
