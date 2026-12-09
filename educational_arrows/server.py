@@ -740,45 +740,199 @@ def analyze_payload(payload: dict) -> dict:
     return result
 
 
-def play_payload(payload: dict) -> dict:
+DRAW_MESSAGES = {
+    "checkmate": "انتهت المباراة بكش مات",
+    "stalemate": "تعادل بالجمود",
+    "insufficient_material": "تعادل: لا توجد مادة كافية لإمكان المات",
+    "fivefold_repetition": "تعادل تلقائي: تكررت الوضعية خمس مرات",
+    "seventyfive_moves": "تعادل تلقائي: اكتملت 75 نقلة لكل لاعب دون أسر أو نقلة بيدق",
+    "threefold_claim": "قُبلت مطالبة التعادل بسبب تكرار الوضعية ثلاث مرات",
+    "fifty_move_claim": "قُبلت مطالبة التعادل وفق قاعدة الخمسين نقلة",
+}
+
+
+def automatic_game_status(pos: Position) -> str | None:
+    """Return a mandatory game result, in checkmate-precedence order."""
+    legal = pos.legal_moves()
+    if not legal:
+        return "checkmate" if pos.in_check() else "stalemate"
+    if pos.is_insufficient_material():
+        return "insufficient_material"
+    if pos.repetition_count() >= 5:
+        return "fivefold_repetition"
+    if pos.halfmove >= 150:
+        return "seventyfive_moves"
+    return None
+
+
+def draw_claim_options(pos: Position) -> dict:
+    """Find claims available now or by declaring a specific next move."""
+    if automatic_game_status(pos) is not None:
+        return {
+            "claimable": {"threefold": False, "fiftyMove": False},
+            "claimMoves": {"threefold": [], "fiftyMove": []},
+        }
+
+    claimable = {
+        "threefold": pos.repetition_count() >= 3,
+        "fiftyMove": pos.halfmove >= 100,
+    }
+    claim_moves = {"threefold": [], "fiftyMove": []}
+    if claimable["threefold"] and claimable["fiftyMove"]:
+        return {"claimable": claimable, "claimMoves": claim_moves}
+
+    for move in pos.legal_moves():
+        uci = move_to_uci(move)
+        undo = pos.make_move(move)
+        try:
+            if automatic_game_status(pos) is None:
+                if not claimable["threefold"] and pos.repetition_count() >= 3:
+                    claim_moves["threefold"].append(uci)
+                if not claimable["fiftyMove"] and pos.halfmove >= 100:
+                    claim_moves["fiftyMove"].append(uci)
+        finally:
+            pos.unmake_move(move, undo)
+
+    return {"claimable": claimable, "claimMoves": claim_moves}
+
+
+def _message_for_status(status: str | None) -> str | None:
+    return DRAW_MESSAGES.get(status) if status else None
+
+
+def _game_state_response(pos: Position, moves: list[str], status: str | None = None) -> dict:
+    if status is None:
+        status = automatic_game_status(pos)
+    options = draw_claim_options(pos) if status is None else {
+        "claimable": {"threefold": False, "fiftyMove": False},
+        "claimMoves": {"threefold": [], "fiftyMove": []},
+    }
+    return {
+        "fen": pos.to_fen(),
+        "moves": list(moves),
+        "status": status,
+        "message": _message_for_status(status),
+        "halfmoveClock": pos.halfmove,
+        "repetitionCount": pos.repetition_count(),
+        "claimable": options["claimable"],
+        "claimMoves": options["claimMoves"],
+    }
+
+
+def replay_game_history(moves) -> tuple[Position, list[str]]:
+    """Rebuild a game from its complete UCI move list; reject truncated games."""
+    if not isinstance(moves, list):
+        raise ValueError("moves must be an array containing the complete game history")
+    if len(moves) > 2048:
+        raise ValueError("Game history is too long")
+    pos = Position(START_FEN, strict_fen=True)
+    normalized = []
+    for index, uci in enumerate(moves):
+        if not isinstance(uci, str) or not re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", uci):
+            raise ValueError(f"Invalid UCI move at history index {index}")
+        if automatic_game_status(pos) is not None:
+            raise ValueError("Game history contains moves after the game already ended")
+        move = uci_to_move(pos, uci)
+        if move is None:
+            raise ValueError(f"Illegal UCI move at history index {index}: {uci}")
+        normalized_uci = move_to_uci(move)
+        pos.make_move(move)
+        normalized.append(normalized_uci)
+    return pos, normalized
+
+
+def _validated_history_position(payload: dict) -> tuple[Position, list[str]]:
     fen = payload.get("fen", START_FEN)
-    uci = payload.get("move", "")
-    if not isinstance(fen, str) or not isinstance(uci, str):
-        raise ValueError("fen and move must be strings")
-    depth = parse_request_depth(payload, 4)
-    client_id, request_id = request_identity(payload)
-    pos = Position(fen, strict_fen=True)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    pos, moves = replay_game_history(payload.get("moves", []))
+    if pos.to_fen() != fen:
+        raise ValueError("FEN does not match the supplied complete move history")
+    return pos, moves
+
+
+def game_state_payload(payload: dict) -> dict:
+    pos, moves = _validated_history_position(payload)
+    return _game_state_response(pos, moves)
+
+
+def play_payload(payload: dict) -> dict:
+    pos, moves = _validated_history_position(payload)
+    if automatic_game_status(pos) is not None:
+        raise ValueError("Game has already ended")
     if pos.turn != "w":
         raise ValueError("وضع اللعب الحالي مخصص للاعب الأبيض ضد المحرك الأسود")
+
+    uci = payload.get("move", "")
+    if not isinstance(uci, str):
+        raise ValueError("move must be a string")
+    depth = parse_request_depth(payload, 4)
+    client_id, request_id = request_identity(payload)
     move = uci_to_move(pos, uci)
     if move is None:
         raise ValueError("Illegal move")
+
+    human_uci = move_to_uci(move)
     pos.make_move(move)
-    human_fen = pos.to_fen()
+    moves.append(human_uci)
+    status = automatic_game_status(pos)
     engine_move = None
-    status = None
-    legal = pos.legal_moves()
-    if not legal:
-        status = "checkmate" if pos.in_check() else "stalemate"
-    else:
-        engine_move = ENGINE.best_move(human_fen, depth=depth, client_id=client_id, request_id=request_id)
-        if not engine_move:
+
+    if status is None:
+        engine_move = ENGINE.best_move(
+            pos.to_fen(), depth=depth, client_id=client_id, request_id=request_id
+        )
+        if not engine_move or engine_move == "0000":
             raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
-        if engine_move:
-            reply = uci_to_move(pos, engine_move)
-            if reply is None:
-                raise RuntimeError("Engine returned a move that is not legal in the current position")
-            pos.make_move(reply)
-            after = pos.legal_moves()
-            if not after:
-                status = "checkmate" if pos.in_check() else "stalemate"
-    return {
-        "fen": pos.to_fen(),
-        "humanMove": uci,
-        "engineMove": engine_move,
-        "status": status,
-        "message": "انتهت المباراة بكش مات" if status == "checkmate" else "وصلت المباراة إلى جمود" if status == "stalemate" else None,
-    }
+        reply = uci_to_move(pos, engine_move)
+        if reply is None:
+            raise RuntimeError("Engine returned a move that is not legal in the current position")
+        engine_uci = move_to_uci(reply)
+        pos.make_move(reply)
+        moves.append(engine_uci)
+        status = automatic_game_status(pos)
+
+    response = _game_state_response(pos, moves, status)
+    response.update({"humanMove": human_uci, "engineMove": engine_move})
+    return response
+
+
+def claim_draw_payload(payload: dict) -> dict:
+    pos, moves = _validated_history_position(payload)
+    if automatic_game_status(pos) is not None:
+        raise ValueError("Game has already ended")
+    if pos.turn != "w":
+        raise ValueError("مطالبة التعادل متاحة للاعب الأبيض عند حلول دوره")
+
+    kind = payload.get("kind")
+    if kind not in ("threefold", "fiftyMove"):
+        raise ValueError("kind must be 'threefold' or 'fiftyMove'")
+    intended = payload.get("intendedMove")
+    available = pos.repetition_count() >= 3 if kind == "threefold" else pos.halfmove >= 100
+
+    if intended is not None:
+        if not isinstance(intended, str):
+            raise ValueError("intendedMove must be a UCI string")
+        move = uci_to_move(pos, intended)
+        if move is None:
+            raise ValueError("Illegal intended move")
+        undo = pos.make_move(move)
+        try:
+            available = (
+                pos.repetition_count() >= 3
+                if kind == "threefold"
+                else pos.halfmove >= 100
+            )
+        finally:
+            pos.unmake_move(move, undo)
+
+    if not available:
+        raise ValueError("لا تتوفر شروط المطالبة بهذا التعادل في الوضعية الحالية")
+
+    status = "threefold_claim" if kind == "threefold" else "fifty_move_claim"
+    response = _game_state_response(pos, moves, status)
+    response["claimedByIntendedMove"] = intended is not None
+    return response
 
 
 class Handler(BaseHTTPRequestHandler):
