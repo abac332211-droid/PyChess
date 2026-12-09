@@ -69,6 +69,7 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(history_pos.halfmove, fen_only_pos.halfmove)
         self.assertNotEqual(history_pos.rep_context, fen_only_pos.rep_context)
         self.assertNotEqual(transposition_key(history_pos), transposition_key(fen_only_pos))
+        self.assertNotEqual(transposition_key(history_pos, 0), transposition_key(history_pos, 1))
 
         tt = TranspositionTable(1)
         tt.store(transposition_key(fen_only_pos), 5, 777, TT_EXACT, None, 1)
