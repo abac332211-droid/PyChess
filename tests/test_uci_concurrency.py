@@ -46,8 +46,8 @@ class TestUCIConcurrency(unittest.TestCase):
             (1 << 63) - 1,
         )
         self.assertEqual(
-            parse_go(pos, "go movetime 2147483647".split())["time"],
-            15.0,
+            parse_go(pos, "go movetime 86400000".split())["time"],
+            86399.97,
         )
 
         invalid = (
@@ -55,11 +55,11 @@ class TestUCIConcurrency(unittest.TestCase):
             "go mate 129",
             "go nodes 9223372036854775808",
             "go movestogo 129",
-            "go movetime 2147483648",
-            "go wtime 2147483648",
-            "go btime 2147483648",
-            "go winc 2147483648",
-            "go binc 2147483648",
+            "go movetime 86400001",
+            "go wtime 86400001",
+            "go btime 86400001",
+            "go winc 86400001",
+            "go binc 86400001",
             "go movetime " + ("9" * 5000),
         )
         for command in invalid:
@@ -71,7 +71,7 @@ class TestUCIConcurrency(unittest.TestCase):
         engine = EngineState()
         stderr = io.StringIO()
         with redirect_stderr(stderr):
-            handle_setoption(engine, "setoption name Move Overhead value 999999999999999999")
+            handle_setoption(engine, "setoption name Move Overhead value 999999999999999999".split())
         self.assertEqual(engine.move_overhead_ms, 5000)
         self.assertIn("clamping", stderr.getvalue())
         self.assertAlmostEqual(
