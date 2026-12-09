@@ -250,5 +250,19 @@ class TestHttpHandler(unittest.TestCase):
 
 
 
+    def test_http_claim_rejects_a_draw_that_is_not_available(self):
+        status, _, body = self.request(
+            "POST",
+            "/api/claim",
+            {
+                "fen": app.START_FEN,
+                "history": [],
+                "claim": "threefold_repetition",
+                "move": None,
+            },
+        )
+        self.assertEqual(status, 409)
+        self.assertTrue(json.loads(body).get("error"))
+
 if __name__ == "__main__":
     unittest.main()

@@ -91,6 +91,31 @@ class TestGameLifecycleRegressions(unittest.TestCase):
         self.assertEqual(result["status"], "fivefold_repetition")
         self.assertEqual(result["history"][-2:], ["f3g1", "f6g8"])
 
+    def test_fifty_move_claim_remains_available_after_engine_reply(self):
+        fen = "4k3/8/8/8/8/3R4/8/4K3 w - - 99 50"
+        completed_analysis = {
+            "bestmove": "e8f8",
+            "info": {
+                "score": {"kind": "cp", "value": 25},
+                "depth": 2,
+                "multipv": 1,
+            },
+        }
+        with patch.object(server.ENGINE, "best_move_analysis", return_value=completed_analysis) as analyse:
+            result = server.play_payload({
+                "fen": fen,
+                "history": None,
+                "move": "d3d4",
+                "depth": 2,
+            })
+        analyse.assert_called_once()
+        self.assertIsNone(result["status"])
+        self.assertEqual(result["engineMove"], "e8f8")
+        self.assertIn(
+            {"claim": "fifty_moves", "move": None},
+            result["claimOptions"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
