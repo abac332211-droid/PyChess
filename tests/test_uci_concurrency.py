@@ -5,7 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from pychess_engine.position import Position
@@ -39,6 +39,50 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertLessEqual(parse_go(pos, "go wtime 40 btime 5000".split(), move_overhead_ms=30)["time"], 0.010)
         self.assertGreater(parse_go(pos, "go btime 5000".split(), move_overhead_ms=30)["time"], 0.5)
         self.assertEqual(parse_go(pos, "go depth 5".split(), move_overhead_ms=30)["time"], float("inf"))
+
+    def test_go_parser_enforces_explicit_numeric_upper_bounds(self):
+        pos = Position()
+        self.assertEqual(parse_go(pos, "go depth 128".split())["depth"], 128)
+        self.assertEqual(
+            parse_go(pos, "go nodes 9223372036854775807".split())["node_limit"],
+            (1 << 63) - 1,
+        )
+        self.assertAlmostEqual(
+            parse_go(pos, "go movetime 86400000".split())["time"],
+            86399.97,
+            places=2,
+        )
+
+        invalid = (
+            "go depth 129",
+            "go mate 129",
+            "go movestogo 129",
+            "go nodes 9223372036854775808",
+            "go movetime 86400001",
+            "go wtime 86400001",
+            "go btime 86400001",
+            "go winc 86400001",
+            "go binc 86400001",
+            "go movetime " + ("9" * 5000),
+        )
+        for command in invalid:
+            with self.subTest(command=command[:64]):
+                with self.assertRaises(ValueError):
+                    parse_go(pos, command.split())
+
+    def test_move_overhead_is_bounded_and_clamped_at_setoption_boundary(self):
+        engine = EngineState()
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            handle_setoption(
+                engine,
+                "setoption name Move Overhead value 999999999999999999".split(),
+                error_stream=errors,
+            )
+        self.assertEqual(engine.move_overhead_ms, 5000)
+        self.assertIn("clamping", errors.getvalue())
+        with self.assertRaisesRegex(ValueError, "Move Overhead"):
+            parse_go(Position(), "go movetime 1000".split(), move_overhead_ms=5001)
 
     def test_ponder_option_controls_bestmove_ponder_advertisement(self):
         pos = Position("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3")
