@@ -8,9 +8,19 @@ from unittest.mock import patch
 from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
 from pychess_engine import eval as eval_mod
 from pychess_engine.eval import load_eval_file, reset_eval_defaults
-from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.position import (
+    Position, move_to_uci, uci_to_move,
+    repetition_context_reset, repetition_context_step,
+)
 from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key
 from pychess_engine.tt import TT_EXACT, TranspositionTable
+
+
+def history_context_for_test(history):
+    context = repetition_context_reset(history[0])
+    for position_hash in history[1:]:
+        context = repetition_context_step(context, position_hash)
+    return context
 
 
 class TestSearch(unittest.TestCase):
@@ -408,6 +418,8 @@ class TestSearch(unittest.TestCase):
         second = Position()
         second.halfmove = 4
         second.history = [0x404, 0x303, 0x202, 0x101, second.hash]
+        first.rep_context = history_context_for_test(first.history)
+        second.rep_context = history_context_for_test(second.history)
         self.assertEqual(sorted(first.history[:-1]), sorted(second.history[:-1]))
         self.assertEqual(first.hash, second.hash)
         self.assertNotEqual(transposition_key(first), transposition_key(second))
@@ -444,6 +456,8 @@ class TestSearch(unittest.TestCase):
         # Move the earlier matching hash from distance 4 to distance 2 while
         # retaining the multiset (the current hash occurs twice in each list).
         second.history = [0x101, 0x202, second.hash, 0x303, second.hash]
+        first.rep_context = history_context_for_test(first.history)
+        second.rep_context = history_context_for_test(second.history)
 
         self.assertEqual(first.to_fen(), second.to_fen())
         self.assertEqual(first.hash, second.hash)

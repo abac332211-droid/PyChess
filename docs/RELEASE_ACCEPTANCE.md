@@ -112,24 +112,26 @@ events and active-search reference are still finalized. The actual text
 
 ## Graph History Interaction and TT context
 
-The TT key combines the board hash and rule-50 clock with an order-sensitive
-fingerprint of the reversible history. The signature retains each prior
-position hash at its exact distance, respects the repetition floor (including
-the synthetic-null boundary), and includes the search-root-relative repetition
-boundary. This is necessary because `is_search_repetition(ply)` distinguishes a
-prior occurrence inside the current search line from an earlier game-history
-occurrence; two histories with the same multiset can therefore have different
-search values when the matching position occurs at a different distance.
+The TT key combines the board hash and rule-50 clock with an
+order-sensitive rolling 64-bit fingerprint of the reversible history, plus
+the search-root-relative ply. The signature is updated in constant time during
+`make_move`, restored during `unmake_move`, copied when cloning a position,
+and reset after pawn moves, captures, castling-right loss, FEN replacement, and
+synthetic null moves. This preserves the move-order information that matters
+to `is_search_repetition(ply)` without re-hashing the whole reversible history
+at every search node.
 
-The regression suite now constructs same-board, same-clock histories with the
-same multiset but different order, verifies that their search-repetition
+The regression suite constructs same-board, same-clock histories with the same
+multiset but different order, verifies that their search-repetition
 classification differs at the tested ply, and confirms that their TT keys do
-not alias. A separate test checks the same-position / same-clock / different
-repetition-count context. The order-sensitive signature is conservative and
-can reduce TT hit rate. It is not a formal proof that every possible
-graph-history interaction is eliminated throughout all search heuristics,
-extensions, null moves and history-dependent pruning. Continue treating deeper
-GHI analysis as a review item.
+not alias. It also compares the rolling signature against a test-side full
+rebuild after randomized legal moves, irreversible boundaries and unmake.
+A benchmark now compares the incremental key with a full ordered-history
+recomputation using equivalent key semantics. The signature remains a
+64-bit fingerprint and is therefore theoretically collision-prone; the tests
+do not prove the elimination of every possible graph-history interaction in
+all search heuristics, extensions, null moves and history-dependent pruning.
+Continue treating deeper GHI analysis as a review item.
 
 ## Required validation
 

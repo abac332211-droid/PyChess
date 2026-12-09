@@ -5,38 +5,15 @@ import time
 
 from . import eval as eval_mod
 from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, Z_RULE50, has_legal_ep_capture
-from .position import move_to_uci
+from .position import move_to_uci, repetition_context_reset
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 
 
-def _mix_history_word(value):
-    mask = (1 << 64) - 1
-    value = (value + 0x9E3779B97F4A7C15) & mask
-    value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & mask
-    value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & mask
-    return (value ^ (value >> 31)) & mask
-
-
 def transposition_key(pos, ply=0):
-    """Hash ordered reversible history and its search-root repetition boundary.
-
-    Repetition is path-dependent: an ancestor inside the current search line
-    triggers a twofold draw, while earlier game history needs three occurrences.
-    Include each prior hash at its exact distance and the current root-relative
-    ply so TT scores from different repetition contexts cannot alias.
-    """
-    mask = (1 << 64) - 1
+    """Key TT scores by board, rule-50 clock, rolling history and search-root ply."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
-    max_back = min(max(0, len(pos.history) - 1 - pos.rep_floor), max(0, pos.halfmove))
-    search_boundary = min(max(int(ply), 0), max_back)
-    context = _mix_history_word(
-        (max_back ^ (search_boundary << 32) ^ 0xD6E8FEB86659FD93) & mask
-    )
-    for back in range(1, max_back + 1):
-        board_hash = int(pos.history[-1 - back]) & mask
-        distance_tag = _mix_history_word((back ^ 0xA5A3564E27F8862B) & mask)
-        context = _mix_history_word(context ^ _mix_history_word(board_hash ^ distance_tag))
-    return pos.hash ^ Z_RULE50[rule50] ^ context
+    ply_key = (max(0, int(ply)) * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+    return pos.hash ^ Z_RULE50[rule50] ^ pos.rep_context ^ ply_key
 
 
 @dataclass
@@ -273,6 +250,7 @@ class Searcher:
                 and self.pos.evaluate() >= beta):
             saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
             saved_hm, saved_floor = self.pos.halfmove, self.pos.rep_floor
+            saved_rep_context = self.pos.rep_context
             flipped = saved_h ^ Z_TURN ^ (
                 Z_EP[saved_ep % 8]
                 if saved_ep >= 0 and has_legal_ep_capture(self.pos.board, saved_t, saved_ep)
@@ -282,12 +260,14 @@ class Searcher:
             self.pos.ep = -1
             self.pos.halfmove = saved_hm + 1
             self.pos.hash = flipped
+            self.pos.rep_context = repetition_context_reset(flipped)
             self.pos.history.append(flipped)
             self.pos.rep_floor = len(self.pos.history)
             s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
             self.pos.history.pop()
             self.pos.rep_floor = saved_floor
             self.pos.turn, self.pos.ep, self.pos.halfmove, self.pos.hash = saved_t, saved_ep, saved_hm, saved_h
+            self.pos.rep_context = saved_rep_context
             if self.stop:
                 return 0
             if s >= beta:

@@ -6,6 +6,24 @@ from .constants import (
 from . import eval as eval_mod
 
 
+_REP_CONTEXT_SEED = 0x6A09E667F3BCC909
+_REP_CONTEXT_MASK = (1 << 64) - 1
+
+
+def repetition_context_step(context: int, position_hash: int) -> int:
+    """Extend a rolling 64-bit signature with the next position hash."""
+    value = (
+        (context ^ (position_hash & _REP_CONTEXT_MASK)) * 0x100000001B3
+    ) & _REP_CONTEXT_MASK
+    value ^= value >> 32
+    return value & _REP_CONTEXT_MASK
+
+
+def repetition_context_reset(position_hash: int) -> int:
+    """Start a new repetition signature at an irreversible boundary."""
+    return repetition_context_step(_REP_CONTEXT_SEED, position_hash)
+
+
 class Position:
     def __init__(self, fen=START_FEN, strict_fen=True):
         self.board = ["."] * 64
@@ -17,6 +35,7 @@ class Position:
         self.hash = 0
         self.history = []
         self.rep_floor = 0
+        self.rep_context = 0
         self.load_fen(fen, strict=strict_fen)
 
     def load_fen(self, fen, strict=True):
@@ -107,23 +126,33 @@ class Position:
         if strict and ep != -1 and halfmove != 0:
             raise ValueError("En passant square requires halfmove == 0")
 
-        prev = (self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor)
+        prev = (
+            self.board, self.turn, self.castling, self.ep, self.halfmove,
+            self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+        )
         self.board, self.turn, self.castling, self.ep = board, turn, castling, ep
         self.halfmove, self.fullmove = halfmove, fullmove
 
         if strict:
             wk_sq, bk_sq = board.index("K"), board.index("k")
             if abs(wk_sq % 8 - bk_sq % 8) <= 1 and abs(wk_sq // 8 - bk_sq // 8) <= 1:
-                self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor = prev
+                (
+                    self.board, self.turn, self.castling, self.ep, self.halfmove,
+                    self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+                ) = prev
                 raise ValueError("Kings are adjacent in FEN")
             opp_king = bk_sq if turn == "w" else wk_sq
             if self.attacked(opp_king, turn == "w"):
-                self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor = prev
+                (
+                    self.board, self.turn, self.castling, self.ep, self.halfmove,
+                    self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+                ) = prev
                 raise ValueError("Side not to move is in check")
 
         self.hash = compute_zobrist(self.board, self.turn, self.castling, self.ep)
         self.history = [self.hash]
         self.rep_floor = 0
+        self.rep_context = repetition_context_reset(self.hash)
 
     def to_fen(self):
         rows = []
@@ -468,7 +497,10 @@ class Position:
             b[rf] = "."
             h ^= Z_PIECE[PIECE_IDX[rook]][rf] ^ Z_PIECE[PIECE_IDX[rook]][rt]
 
-        undo = (frm, to, p, captured, cap_sq, self.castling, self.ep, self.halfmove, self.fullmove, self.turn, old_hash)
+        undo = (
+            frm, to, p, captured, cap_sq, self.castling, self.ep,
+            self.halfmove, self.fullmove, self.turn, old_hash, self.rep_context,
+        )
 
         cr = self.castling
         if p == "K":
@@ -504,10 +536,17 @@ class Position:
             h ^= Z_EP[self.ep % 8]
         self.hash = h ^ Z_TURN
         self.history.append(self.hash)
+        if self.halfmove == 0 or cr != undo[5]:
+            self.rep_context = repetition_context_reset(self.hash)
+        else:
+            self.rep_context = repetition_context_step(undo[11], self.hash)
         return undo
 
     def unmake_move(self, m, undo):
-        (frm, to, p, captured, cap_sq, old_cr, old_ep, old_hm, old_fm, old_turn, old_h) = undo
+        (
+            frm, to, p, captured, cap_sq, old_cr, old_ep,
+            old_hm, old_fm, old_turn, old_h, old_rep_context,
+        ) = undo
         b = self.board
         b[frm] = p
         b[to] = "."
@@ -520,6 +559,7 @@ class Position:
             b[rf] = b[rt]
             b[rt] = "."
         self.castling, self.ep, self.halfmove, self.fullmove, self.turn, self.hash = old_cr, old_ep, old_hm, old_fm, old_turn, old_h
+        self.rep_context = old_rep_context
         self.history.pop()
 
     def evaluate(self):
@@ -532,6 +572,7 @@ def clone_position(pos):
     p.turn, p.castling, p.ep = pos.turn, pos.castling, pos.ep
     p.halfmove, p.fullmove = pos.halfmove, pos.fullmove
     p.hash, p.history, p.rep_floor = pos.hash, pos.history[:], pos.rep_floor
+    p.rep_context = pos.rep_context
     return p
 
 

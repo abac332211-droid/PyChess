@@ -2,7 +2,6 @@
 """Compare legacy multiset and ordered-history TT keys on one fixed search."""
 from __future__ import annotations
 
-from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from pychess_engine import search as search_module
-from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.position import (
+    Position, move_to_uci, uci_to_move,
+    repetition_context_reset, repetition_context_step,
+)
 from pychess_engine.search import Searcher
 from pychess_engine.tt import TranspositionTable
 
@@ -43,31 +45,27 @@ def position_with_reversible_history():
     return pos
 
 
-def legacy_transposition_key(pos, ply=0):
-    """Exact pre-change multiset key, retained only for controlled benchmarking."""
-    mask = (1 << 64) - 1
+def ordered_recompute_key(pos, ply=0):
+    """Recompute the rolling signature for this all-reversible benchmark game."""
     rule50 = min(max(pos.halfmove, 0), len(search_module.Z_RULE50) - 1)
     max_back = min(
         max(0, len(pos.history) - 1 - pos.rep_floor),
         max(0, pos.halfmove),
     )
-    start = max(0, len(pos.history) - 1 - max_back)
-    prior = pos.history[start:-1]
-    context = 0
-    if prior:
-        for board_hash, count in sorted(Counter(prior).items()):
-            context ^= search_module._mix_history_word(
-                (int(board_hash) ^ ((int(count) & 0xFFFF) << 48)) & mask
-            )
-        context = search_module._mix_history_word(context)
-    return pos.hash ^ search_module.Z_RULE50[rule50] ^ context
+    start = len(pos.history) - 1 - max_back
+    segment = pos.history[start:]
+    context = repetition_context_reset(segment[0])
+    for board_hash in segment[1:]:
+        context = repetition_context_step(context, board_hash)
+    ply_key = (max(0, int(ply)) * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+    return pos.hash ^ search_module.Z_RULE50[rule50] ^ context ^ ply_key
 
 
 def main() -> None:
     ordered_key = search_module.transposition_key
     methods = {
-        "legacy_multiset": legacy_transposition_key,
-        "ordered_ply_aware": ordered_key,
+        "ordered_full_recompute": ordered_recompute_key,
+        "ordered_incremental": ordered_key,
     }
     samples = {name: [] for name in methods}
     try:
@@ -78,6 +76,8 @@ def main() -> None:
             for name, key_function in order:
                 search_module.transposition_key = key_function
                 position = position_with_reversible_history()
+                if ordered_recompute_key(position) != ordered_key(position):
+                    raise AssertionError("Incremental TT key differs from full-history recomputation")
                 searcher = Searcher(
                     position, TranspositionTable(16), movetime=60.0
                 )
