@@ -1,7 +1,7 @@
 "use strict";
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-const GAME_STORAGE_KEY = "pychess-local-game-v1";
+const GAME_STORAGE_KEY = "pychess.game.v1";
 const PIECES = {
   K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
   k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟"
@@ -34,7 +34,8 @@ const state = {
   gameStatus: null,
   claimable: null,
   claimMoves: null,
-  gameClaim: null
+  gameClaim: null,
+  gameHistoryNotice: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,25 +48,45 @@ function restoreSavedGame() {
     const raw = localStorage.getItem(GAME_STORAGE_KEY);
     if (!raw) return;
     const saved = JSON.parse(raw);
+    if (!saved || typeof saved.fen !== "string" || saved.fen.length > 160) {
+      throw new Error("Saved game is invalid");
+    }
     if (
-      !saved || typeof saved.fen !== "string" || saved.fen.length > 160 ||
-      (saved.startFen !== undefined && (typeof saved.startFen !== "string" || saved.startFen.length > 160)) ||
-      !Array.isArray(saved.moves) || saved.moves.length > 2048 ||
+      saved.startFen !== undefined &&
+      (typeof saved.startFen !== "string" || saved.startFen.length > 160)
+    ) throw new Error("Saved game start FEN is invalid");
+
+    // Older Android/web builds stored only {fen, mode, lastMove}. Preserve
+    // that position, but make the saved position the new replay origin because
+    // the old schema never recorded the earlier moves needed for repetition.
+    const hasFullHistory = Array.isArray(saved.moves);
+    if (!hasFullHistory && saved.moves !== undefined) throw new Error("Saved move history is invalid");
+    if (hasFullHistory && (
+      saved.moves.length > 2048 ||
       !saved.moves.every(move => typeof move === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move))
-    ) throw new Error("Saved game is invalid");
+    )) throw new Error("Saved move history is invalid");
+
     state.fen = saved.fen;
-    state.gameStartFen = saved.startFen || START_FEN;
-    state.gameMoves = saved.moves.slice();
+    state.gameStartFen = hasFullHistory ? (saved.startFen || START_FEN) : saved.fen;
+    state.gameMoves = hasFullHistory ? saved.moves.slice() : [];
+    state.gameHistoryNotice = hasFullHistory
+      ? null
+      : "استُعيدت وضعية محفوظة من إصدار أقدم؛ سجل النقلات السابق غير متوفر، وسيبدأ احتساب التكرار من هذه الوضعية";
     state.gameClaim = saved.claim && ["threefold", "fiftyMove"].includes(saved.claim.kind)
       ? {kind: saved.claim.kind, intendedMove: saved.claim.intendedMove || null}
       : null;
-    const last = state.gameMoves[state.gameMoves.length - 1];
+    const last = hasFullHistory
+      ? state.gameMoves[state.gameMoves.length - 1]
+      : (saved.lastMove && /^[a-h][1-8]$/.test(saved.lastMove.from) && /^[a-h][1-8]$/.test(saved.lastMove.to)
+        ? saved.lastMove.from + saved.lastMove.to
+        : null);
     state.lastMove = last ? {from: last.slice(0, 2), to: last.slice(2, 4)} : null;
   } catch (_error) {
     state.fen = START_FEN;
     state.gameStartFen = START_FEN;
     state.gameMoves = [];
     state.gameClaim = null;
+    state.gameHistoryNotice = null;
     state.lastMove = null;
     try { localStorage.removeItem(GAME_STORAGE_KEY); } catch (_storageError) { /* ignore unavailable storage */ }
   }
@@ -175,7 +196,9 @@ async function refreshGameState() {
     }, controller.signal);
     if (request !== state.requestId || state.mode !== "play" || state.fen !== fenAtStart) return;
     applyGameState(result);
-    $("status").textContent = result.message || "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
+    $("status").textContent = result.message || state.gameHistoryNotice ||
+      "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
+    state.gameHistoryNotice = null;
     renderBoard();
   } catch (error) {
     if (request === state.requestId && error.name !== "AbortError") {
@@ -184,6 +207,7 @@ async function refreshGameState() {
       state.gameMoves = [];
       state.gameStatus = null;
       state.gameClaim = null;
+      state.gameHistoryNotice = null;
       state.claimable = null;
       state.claimMoves = null;
       state.lastMove = null;
@@ -914,6 +938,7 @@ function resetBoard() {
   state.gameMoves = [];
   state.gameStatus = null;
   state.gameClaim = null;
+  state.gameHistoryNotice = null;
   state.claimable = null;
   state.claimMoves = null;
   state.lastMove = null;
@@ -959,6 +984,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.gameMoves = [];
       state.gameStatus = null;
       state.gameClaim = null;
+      state.gameHistoryNotice = null;
       state.claimable = null;
       state.claimMoves = null;
       persistGameState();
