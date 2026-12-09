@@ -5,7 +5,13 @@ from __future__ import annotations
 import json
 import os
 import statistics
+import sys
 import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from pychess_engine import eval as eval_mod
 from pychess_engine.position import Position, move_to_uci, uci_to_move
