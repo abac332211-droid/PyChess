@@ -11,11 +11,11 @@ class RecordingEngine:
         self.play_history = None
 
     def analyze_moves(self, fen, moves, depth, client_id=None, request_id=None, history=None):
-        self.analyze_history = history
+        self.analyze_history = None if history is None else list(history)
         return {"stale": False, "fen": fen, "depth": depth, "moves": []}
 
     def best_move(self, fen, depth=4, client_id=None, request_id=None, history=None):
-        self.play_history = history
+        self.play_history = None if history is None else list(history)
         return "a7a6"
 
 
