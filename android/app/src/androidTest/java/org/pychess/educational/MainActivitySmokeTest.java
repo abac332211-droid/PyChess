@@ -58,7 +58,9 @@ public final class MainActivitySmokeTest {
 
     @Test
     public void launchesArabicBoardAndRunsEmbeddedEngine() throws Exception {
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+        ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class);
+        AtomicReference<WebView> retainedWebView = new AtomicReference<>();
+        try {
             long deadline = System.nanoTime()
                 + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
             AtomicReference<Boolean> hostStarted = new AtomicReference<>(false);
@@ -69,7 +71,10 @@ public final class MainActivitySmokeTest {
                 new AtomicReference<>("Activity has not yet been inspected");
 
             AtomicReference<MainActivity> activityRef = new AtomicReference<>();
-            scenario.onActivity(activityRef::set);
+            scenario.onActivity(activity -> {
+                activityRef.set(activity);
+                retainedWebView.set(activity.getGameWebView());
+            });
             MainActivity activity = activityRef.get();
             assertNotNull("Activity was not created", activity);
 
@@ -151,22 +156,14 @@ public final class MainActivitySmokeTest {
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
             assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
+        } finally {
+            scenario.close();
         }
-    }
 
-    @Test
-    public void destroyingActivityDetachesWebViewBeforeDestroy() {
-        ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class);
-        AtomicReference<WebView> webViewRef = new AtomicReference<>();
-        scenario.onActivity(activity -> webViewRef.set(activity.getGameWebView()));
-
-        WebView webView = webViewRef.get();
-        assertNotNull("Activity did not create its initial WebView", webView);
-        scenario.close();
-
+        assertNotNull("Activity did not create its initial WebView", retainedWebView.get());
         assertNull(
             "WebView must be detached from its parent before Activity teardown completes",
-            webView.getParent()
+            retainedWebView.get().getParent()
         );
     }
 
