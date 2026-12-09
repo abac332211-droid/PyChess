@@ -725,10 +725,15 @@ class EngineBridge:
         if search_token != token or not self.token_is_current(token):
             raise StaleRequestError("Search was superseded")
 
+        allowed = set(legal_uci)
+        # Expert mode returns the UCI engine's final bestmove, which may reflect
+        # a deeper final iteration than the last complete MultiPV info snapshot.
+        if level == 5 and bestmove in allowed:
+            return bestmove
         selected = select_opponent_move(infos, legal_uci, level, fen, history)
-        if selected in set(legal_uci):
+        if selected in allowed:
             return selected
-        return bestmove if bestmove in set(legal_uci) else None
+        return bestmove if bestmove in allowed else None
 
     def close(self):
         # Invalidate first; if a search owns the protocol, it alone consumes

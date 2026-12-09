@@ -131,7 +131,7 @@ class EducationalArrowsTests(unittest.TestCase):
         def fake_search(fen, depth, searchmoves, multipv, token, history=None):
             self.assertEqual(fen, START)
             self.assertEqual(len(searchmoves), 20)
-            return token, info, "e2e4"
+            return token, info, "d2d4"
         with patch.object(bridge, "_run_search", side_effect=fake_search) as search:
             selected = bridge.best_move_for_level(START, level=1)
         self.assertIn(selected, {"e2e4", "d2d4", "g1f3", "c2c4", "f2f4"})
@@ -140,7 +140,7 @@ class EducationalArrowsTests(unittest.TestCase):
 
         with patch.object(bridge, "_run_search", side_effect=fake_search) as search:
             selected = bridge.best_move_for_level(START, level=5)
-        self.assertEqual(selected, "e2e4")
+        self.assertEqual(selected, "d2d4")
         self.assertEqual(search.call_args.args[1], 6)
         self.assertEqual(search.call_args.args[3], 1)
 
