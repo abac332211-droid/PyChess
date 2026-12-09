@@ -107,7 +107,7 @@ _EVAL_ASSIGNMENTS = {"PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"}
 
 
 def _safe_evalfile_value(node):
-    """Evaluate literals and the one bounded PST mapping idiom we support."""
+    """Evaluate bounded literal containers and sequence repetition only."""
     if isinstance(node, ast.DictComp):
         # Permit only: {p: [literal_number] * 64 for p in "PNBRQK"}.
         # No nested comprehensions or general expressions are evaluated.
@@ -125,32 +125,54 @@ def _safe_evalfile_value(node):
         ):
             raise ValueError("EvalFile dictionary comprehension is not the permitted PST pattern")
 
-        repetition = node.value
-        if not isinstance(repetition, ast.BinOp) or not isinstance(repetition.op, ast.Mult):
-            raise ValueError("EvalFile PST comprehension must repeat a literal list")
-        if isinstance(repetition.left, (ast.List, ast.Tuple)):
-            sequence_node, count_node = repetition.left, repetition.right
-        elif isinstance(repetition.right, (ast.List, ast.Tuple)):
-            sequence_node, count_node = repetition.right, repetition.left
-        else:
-            raise ValueError("EvalFile PST comprehension must repeat a literal list")
-        if (
-            not isinstance(count_node, ast.Constant)
-            or type(count_node.value) is not int
-            or not 0 <= count_node.value <= 64
-        ):
-            raise ValueError("EvalFile PST repetition count must be an integer in [0, 64]")
-        sequence = ast.literal_eval(sequence_node)
-        if not isinstance(sequence, (list, tuple)) or not sequence:
-            raise ValueError("EvalFile PST repetition source must be a non-empty literal list")
-        return {
-            piece: list(sequence * count_node.value)
-            for piece in "PNBRQK"
-        }
+        sequence, count = _safe_sequence_repetition(node.value)
+        return {piece: list(sequence * count) for piece in "PNBRQK"}
 
-    # literal_eval rejects calls, names, comprehensions, operators such as **
-    # and every other construct capable of running arbitrary Python.
+    if isinstance(node, ast.Dict):
+        result = {}
+        for key_node, value_node in zip(node.keys, node.values):
+            if key_node is None:
+                raise ValueError("EvalFile dictionary unpacking is not permitted")
+            key = _safe_evalfile_value(key_node)
+            if key in result:
+                raise ValueError("EvalFile literal dictionary has duplicate keys")
+            result[key] = _safe_evalfile_value(value_node)
+        return result
+    if isinstance(node, ast.List):
+        return [_safe_evalfile_value(item) for item in node.elts]
+    if isinstance(node, ast.Tuple):
+        return tuple(_safe_evalfile_value(item) for item in node.elts)
+    if isinstance(node, ast.BinOp):
+        sequence, count = _safe_sequence_repetition(node)
+        return list(sequence * count)
+
+    # literal_eval rejects calls, names, attributes, imports, and all other
+    # executable expressions. In particular, it does not evaluate ** or calls.
     return ast.literal_eval(node)
+
+
+def _safe_sequence_repetition(node):
+    """Accept a literal list/tuple repeated only enough to form one PST (<=64)."""
+    if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.Mult):
+        raise ValueError("EvalFile repetition must use a literal list/tuple and multiplication")
+    if isinstance(node.left, (ast.List, ast.Tuple)):
+        sequence_node, count_node = node.left, node.right
+    elif isinstance(node.right, (ast.List, ast.Tuple)):
+        sequence_node, count_node = node.right, node.left
+    else:
+        raise ValueError("EvalFile repetition must use a literal list/tuple")
+    if (
+        not isinstance(count_node, ast.Constant)
+        or type(count_node.value) is not int
+        or not 0 <= count_node.value <= 64
+    ):
+        raise ValueError("EvalFile repetition count must be an integer in [0, 64]")
+    sequence = _safe_evalfile_value(sequence_node)
+    if not isinstance(sequence, (list, tuple)) or not sequence:
+        raise ValueError("EvalFile repetition source must be a non-empty literal list")
+    if len(sequence) * count_node.value > 64:
+        raise ValueError("EvalFile repetition cannot expand beyond 64 table entries")
+    return sequence, count_node.value
 
 def _read_evalfile_data(path):
     with open(path, "rb") as handle:
