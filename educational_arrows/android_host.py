@@ -23,6 +23,8 @@ _OUTPUT_END = object()
 _SERVER_LOCK = threading.Lock()
 _HTTPD = None
 _HTTP_THREAD = None
+_HOST_SESSION_ID = None
+_HOST_SESSION_COUNTER = 0
 _ORIGINAL_ENSURE_STARTED = app.EngineBridge._ensure_started
 
 
@@ -188,11 +190,18 @@ def _ensure_started_in_process(self):
         raise
 
 
-def start(web_root: str, port: int = 18765) -> str:
-    """Start the loopback-only HTTP app and return its local URL."""
-    global _HTTPD, _HTTP_THREAD
+def start(web_root: str, port: int = 18765, session_id: str | None = None) -> str:
+    """Start the loopback server and assign ownership to the calling activity."""
+    global _HTTPD, _HTTP_THREAD, _HOST_SESSION_ID, _HOST_SESSION_COUNTER
     with _SERVER_LOCK:
+        if session_id is None:
+            _HOST_SESSION_COUNTER += 1
+            session_id = f"python-session-{_HOST_SESSION_COUNTER}"
+
         if _HTTPD is not None:
+            # A newly-created Activity may adopt the still-running in-process
+            # server. Any delayed stop from its predecessor then becomes stale.
+            _HOST_SESSION_ID = session_id
             return f"http://127.0.0.1:{_HTTPD.server_address[1]}/"
 
         root = Path(web_root).resolve()
@@ -201,29 +210,42 @@ def start(web_root: str, port: int = 18765) -> str:
 
         app.WEB_ROOT = root
         app.EngineBridge._ensure_started = _ensure_started_in_process
-        httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
+        except Exception:
+            app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+            raise
         httpd.daemon_threads = True
         thread = threading.Thread(
             target=httpd.serve_forever,
             name="pychess-android-http",
             daemon=True,
         )
-        _HTTPD, _HTTP_THREAD = httpd, thread
+        _HTTPD, _HTTP_THREAD, _HOST_SESSION_ID = httpd, thread, session_id
         thread.start()
         return f"http://127.0.0.1:{httpd.server_address[1]}/"
 
 
-def stop():
-    """Stop the embedded HTTP server and UCI worker cleanly."""
-    global _HTTPD, _HTTP_THREAD
+def stop(session_id: str | None = None) -> bool:
+    """Stop only the owned session, keeping close/rebind atomic with start()."""
+    global _HTTPD, _HTTP_THREAD, _HOST_SESSION_ID
     with _SERVER_LOCK:
+        if session_id is not None and session_id != _HOST_SESSION_ID:
+            return False
         httpd, thread = _HTTPD, _HTTP_THREAD
-        _HTTPD = None
-        _HTTP_THREAD = None
-    if httpd is not None:
+        if httpd is None:
+            return False
+
+        # Keep the lifecycle lock until the socket is closed, the UCI worker
+        # has shut down, and the serve_forever thread has exited. A new start()
+        # cannot bind the same port during this interval.
         httpd.shutdown()
         httpd.server_close()
-    app.ENGINE.close()
-    app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-    if thread is not None and thread is not threading.current_thread():
-        thread.join(timeout=2.0)
+        app.ENGINE.close()
+        app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        _HTTPD = None
+        _HTTP_THREAD = None
+        _HOST_SESSION_ID = None
+        return True
