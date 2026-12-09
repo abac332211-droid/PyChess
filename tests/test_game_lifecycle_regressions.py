@@ -45,14 +45,22 @@ class TestGameLifecycleRegressions(unittest.TestCase):
 
     def test_seventyfive_move_draw_after_engine_reply(self):
         fen = START_FEN.rsplit(" ", 2)[0] + " 148 75"
-        with patch.object(server.ENGINE, "best_move", return_value="g8f6") as best:
+        completed_analysis = {
+            "bestmove": "g8f6",
+            "info": {
+                "score": {"kind": "cp", "value": 25},
+                "depth": 2,
+                "multipv": 1,
+            },
+        }
+        with patch.object(server.ENGINE, "best_move_analysis", return_value=completed_analysis) as analyse:
             result = server.play_payload({
                 "fen": fen,
                 "history": None,
                 "move": "g1f3",
                 "depth": 2,
             })
-        best.assert_called_once()
+        analyse.assert_called_once()
         self.assertEqual(result["engineMove"], "g8f6")
         self.assertEqual(result["status"], "seventyfive_moves")
 
