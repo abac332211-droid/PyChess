@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from educational_arrows.server import (
     automatic_game_status,
+    build_uci_position_command,
     claim_draw_payload,
     draw_claim_options,
     game_state_payload,
@@ -174,6 +175,39 @@ class GameHistoryTests(unittest.TestCase):
         })
         self.assertEqual(restored["status"], "threefold_claim")
         self.assertEqual(restored["claim"], claimed["claim"])
+
+    def test_uci_position_builder_preserves_complete_history_and_checks_fen(self):
+        moves = KNIGHT_LOOP * 2
+        pos, normalized = replay_game_history(moves)
+        command = build_uci_position_command(
+            START_FEN,
+            normalized,
+            expected_fen=pos.to_fen(),
+        )
+        self.assertTrue(command.startswith("position fen " + START_FEN + " moves "))
+        self.assertTrue(command.endswith(" ".join(moves)))
+        with self.assertRaisesRegex(ValueError, "FEN does not match"):
+            build_uci_position_command(START_FEN, moves, expected_fen=START_FEN)
+
+    def test_uci_position_builder_rejects_illegal_history(self):
+        with self.assertRaisesRegex(ValueError, "Illegal UCI move"):
+            build_uci_position_command(START_FEN, ["e2e5"])
+
+    def test_play_payload_passes_full_move_history_to_engine(self):
+        history = KNIGHT_LOOP * 2
+        pos, _ = replay_game_history(history)
+        with patch("educational_arrows.server.ENGINE.best_move", return_value="e7e5") as best_move:
+            result = play_payload({
+                "fen": pos.to_fen(),
+                "startFen": START_FEN,
+                "moves": history,
+                "move": "e2e4",
+                "depth": 1,
+            })
+        kwargs = best_move.call_args.kwargs
+        self.assertEqual(kwargs["start_fen"], START_FEN)
+        self.assertEqual(kwargs["moves"], history + ["e2e4"])
+        self.assertEqual(result["moves"], history + ["e2e4", "e7e5"])
 
     def test_play_round_trip_returns_both_moves_and_complete_history(self):
         with patch("educational_arrows.server.ENGINE.best_move", return_value="e7e5"):
