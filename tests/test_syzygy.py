@@ -35,7 +35,7 @@ class TestSyzygy(unittest.TestCase):
             mgr.reader = _FakeReader(lambda b, w=wdl: w, lambda b: 0)
             self.assertEqual(mgr.probe_wdl_leaf(pos), 0)
 
-    def test_root_aborts_on_dtz_failure_or_sign_mismatch(self):
+    def test_root_aborts_on_missing_or_invalid_dtz(self):
         mgr = SyzygyManager()
         calls = {"n": 0}
 
@@ -47,8 +47,25 @@ class TestSyzygy(unittest.TestCase):
 
         mgr.reader = _FakeReader(lambda b: -2, dtz_fails)
         self.assertEqual(mgr.probe_root(Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")), (None, None))
-        mgr.reader = _FakeReader(lambda b: -2, lambda b: 4)
+        mgr.reader = _FakeReader(lambda b: -2, lambda b: None)
         self.assertEqual(mgr.probe_root(Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")), (None, None))
+
+    def test_root_uses_dtz_for_quiet_moves_without_wdl_probe(self):
+        class DtzOnlyReader:
+            def probe_wdl(self, board):
+                raise AssertionError("root probing must not call probe_wdl after a quiet move")
+
+            def probe_dtz(self, board):
+                return -4
+
+            def close(self):
+                pass
+
+        mgr = SyzygyManager()
+        mgr.reader = DtzOnlyReader()
+        mv, score = mgr.probe_root(Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1"))
+        self.assertIsNotNone(mv)
+        self.assertEqual(score, MATE_THRESHOLD - 4)
 
     def test_root_halfmove_boundaries_near_100(self):
         mgr = SyzygyManager()
@@ -156,17 +173,17 @@ class TestSyzygy(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertFalse(dtz_called.is_set())
 
-    def test_root_probe_honors_stop_after_blocking_wdl_read(self):
+    def test_root_probe_honors_stop_after_blocking_dtz_read(self):
         entered, release = threading.Event(), threading.Event()
 
         class BlockingReader:
             def probe_wdl(self, board):
+                raise AssertionError("root probe must use DTZ directly")
+
+            def probe_dtz(self, board):
                 entered.set()
                 release.wait(timeout=3.0)
                 return 0
-
-            def probe_dtz(self, board):
-                raise AssertionError("DTZ must not be probed for a draw")
 
             def close(self):
                 pass
