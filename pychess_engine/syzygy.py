@@ -1,5 +1,7 @@
 import sys
-from .constants import INF, MATE, MATE_THRESHOLD
+from .constants import (
+    INF, MATE, MATE_THRESHOLD, TABLEBASE_WIN_SCORE, MAX_STATIC_EVAL_CP,
+)
 from .position import uci_to_move
 
 try:
@@ -82,14 +84,16 @@ class SyzygyManager:
                     return None
                 if dtz is None or dtz <= 0:
                     return None
-                return MATE_THRESHOLD - abs(dtz)
+                score = TABLEBASE_WIN_SCORE - abs(int(dtz))
+                return score if score > MAX_STATIC_EVAL_CP else None
             if wdl == -2:
                 dtz = self.reader.probe_dtz(b)
                 if stop_check is not None and stop_check():
                     return None
                 if dtz is None or dtz >= 0:
                     return None
-                return -(MATE_THRESHOLD - abs(dtz))
+                score = TABLEBASE_WIN_SCORE - abs(int(dtz))
+                return -score if score > MAX_STATIC_EVAL_CP else None
             return 0
         except Exception:
             return None
@@ -158,9 +162,10 @@ class SyzygyManager:
                             score = 0
                         elif dtz < 0:
                             # Child side to move loses, therefore root wins.
-                            score = MATE_THRESHOLD - distance
+                            # This is a tablebase WDL score, not a mate distance.
+                            score = TABLEBASE_WIN_SCORE - distance
                         else:
-                            score = -(MATE_THRESHOLD - distance)
+                            score = -(TABLEBASE_WIN_SCORE - distance)
             except Exception:
                 return None, None
             finally:
