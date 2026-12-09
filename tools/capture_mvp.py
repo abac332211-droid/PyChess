@@ -508,7 +508,12 @@ def main():
             page.locator("#toggle-arrows").click()
             assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
             assert page.locator("#arrow-layer").is_visible()
+            # Start from a reset, replayable game before entering play mode.
+            # Custom analysis FENs intentionally carry no complete move history,
+            # so the UI correctly refuses to switch those positions into play.
+            page.locator("#reset-board").click()
             page.locator("#mode-play").click()
+            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "play"
             assert page.locator("#toggle-arrows").is_hidden()
             arrow_debug = page.evaluate("""() => {
               const layer = document.querySelector("#arrow-layer");
