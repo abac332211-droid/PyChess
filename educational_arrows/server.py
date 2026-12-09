@@ -34,8 +34,8 @@ def build_uci_position_command(
     expected_fen: str | None = None,
 ) -> str:
     """Build a UCI position command from a declared origin and validated history."""
-    if not isinstance(start_fen, str) or len(start_fen) > 160:
-        raise ValueError("startFen must be a FEN string of at most 160 characters")
+    if not isinstance(start_fen, str) or not start_fen or len(start_fen) > 160:
+        raise ValueError("startFen must be a non-empty FEN string of at most 160 characters")
     if not isinstance(moves, list) or len(moves) > MAX_GAME_HISTORY_PLY:
         raise ValueError(
             f"moves must be a complete UCI history of at most {MAX_GAME_HISTORY_PLY} plies"
@@ -848,8 +848,8 @@ class DrawClaimError(Exception):
 
 def _request_start_fen(payload: dict) -> str:
     start_fen = payload.get("startFen", START_FEN)
-    if not isinstance(start_fen, str) or len(start_fen) > 160:
-        raise ValueError("startFen must be a FEN string of at most 160 characters")
+    if not isinstance(start_fen, str) or not start_fen or len(start_fen) > 160:
+        raise ValueError("startFen must be a non-empty FEN string of at most 160 characters")
     # A start FEN is authoritative only when a complete move list is supplied.
     # FEN-only study requests remain compatible and use their current FEN directly.
     return start_fen
@@ -857,8 +857,8 @@ def _request_start_fen(payload: dict) -> str:
 
 def _game_position(fen: str, history, start_fen: str = START_FEN):
     """Rebuild a game from its declared origin and full UCI history."""
-    if not isinstance(start_fen, str) or len(start_fen) > 160:
-        raise ValueError("startFen must be a FEN string of at most 160 characters")
+    if not isinstance(start_fen, str) or not start_fen or len(start_fen) > 160:
+        raise ValueError("startFen must be a non-empty FEN string of at most 160 characters")
     if history is None:
         return Position(fen, strict_fen=True), None
     origin = Position(start_fen, strict_fen=True)
