@@ -141,7 +141,10 @@ class Position:
                 raise ValueError("Kings are adjacent in FEN")
             opp_king = bk_sq if turn == "w" else wk_sq
             if self.attacked(opp_king, turn == "w"):
-                self.board, self.turn, self.castling, self.ep, self.halfmove, self.fullmove, self.hash, self.history, self.rep_floor = prev
+                (
+                    self.board, self.turn, self.castling, self.ep, self.halfmove,
+                    self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+                ) = prev
                 raise ValueError("Side not to move is in check")
 
         self.hash = compute_zobrist(self.board, self.turn, self.castling, self.ep)
