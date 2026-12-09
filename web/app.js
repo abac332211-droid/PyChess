@@ -32,7 +32,8 @@ const state = {
   gameMoves: [],
   gameStatus: null,
   claimable: null,
-  claimMoves: null
+  claimMoves: null,
+  gameClaim: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -52,11 +53,15 @@ function restoreSavedGame() {
     ) throw new Error("Saved game is invalid");
     state.fen = saved.fen;
     state.gameMoves = saved.moves.slice();
+    state.gameClaim = saved.claim && ["threefold", "fiftyMove"].includes(saved.claim.kind)
+      ? {kind: saved.claim.kind, intendedMove: saved.claim.intendedMove || null}
+      : null;
     const last = state.gameMoves[state.gameMoves.length - 1];
     state.lastMove = last ? {from: last.slice(0, 2), to: last.slice(2, 4)} : null;
   } catch (_error) {
     state.fen = START_FEN;
     state.gameMoves = [];
+    state.gameClaim = null;
     state.lastMove = null;
     try { localStorage.removeItem(GAME_STORAGE_KEY); } catch (_storageError) { /* ignore unavailable storage */ }
   }
@@ -66,7 +71,8 @@ function persistGameState() {
   try {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
       fen: state.fen,
-      moves: state.gameMoves
+      moves: state.gameMoves,
+      claim: state.gameClaim
     }));
   } catch (_error) {
     // The live game remains usable when browser storage is unavailable.
@@ -131,6 +137,7 @@ function applyGameState(result) {
   state.fen = result.fen;
   state.gameMoves = Array.isArray(result.moves) ? result.moves.slice() : [];
   state.gameStatus = result.status || null;
+  state.gameClaim = result.claim || null;
   state.claimable = result.claimable || null;
   state.claimMoves = result.claimMoves || null;
   const last = state.gameMoves[state.gameMoves.length - 1];
@@ -156,7 +163,8 @@ async function refreshGameState() {
   try {
     const result = await postJson("/api/game-state", {
       fen: fenAtStart,
-      moves: movesAtStart
+      moves: movesAtStart,
+      claim: state.gameClaim
     }, controller.signal);
     if (request !== state.requestId || state.mode !== "play" || state.fen !== fenAtStart) return;
     applyGameState(result);
@@ -167,6 +175,7 @@ async function refreshGameState() {
       state.fen = START_FEN;
       state.gameMoves = [];
       state.gameStatus = null;
+      state.gameClaim = null;
       state.claimable = null;
       state.claimMoves = null;
       state.lastMove = null;
@@ -891,6 +900,7 @@ function resetBoard() {
   state.fen = START_FEN;
   state.gameMoves = [];
   state.gameStatus = null;
+  state.gameClaim = null;
   state.claimable = null;
   state.claimMoves = null;
   state.lastMove = null;
@@ -965,6 +975,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         lastMove: state.lastMove,
         gameMoves: state.gameMoves.slice(),
         gameStatus: state.gameStatus,
+        gameClaim: state.gameClaim,
         claimable: state.claimable,
         claimMoves: state.claimMoves
       };
