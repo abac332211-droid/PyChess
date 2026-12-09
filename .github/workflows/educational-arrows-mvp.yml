@@ -116,6 +116,11 @@ jobs:
         run: python tools/benchmark_tt_history.py
       - name: Run unittest suite
         run: python -m unittest discover -v
+      - name: SEE capture-ordering benchmark (Python 3.12 only)
+        if: matrix.python-version == '3.12'
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: python tools/benchmark_see_ordering.py
       - name: Run engine selftest
         run: python engine.py selftest
       - name: Run full evaluation and Zobrist verification
