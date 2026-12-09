@@ -118,8 +118,9 @@ public final class MainActivity extends Activity {
 
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
-                if (currentView == webView
-                        && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                // WebChromeClient does not expose its WebView argument here.
+                // Keep this diagnostic-only callback free of active-view mutation.
+                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                     pageConsoleError = message.message()
                             + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
                 }
