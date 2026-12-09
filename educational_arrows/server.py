@@ -850,7 +850,8 @@ class GameFinishedError(Exception):
         self.status = status
 
 
-class DrawClaimError(Exception):
+class DrawClaimError(ValueError):
+    """A legal-request validation error that maps to HTTP 409 for claim APIs."""
     pass
 
 
