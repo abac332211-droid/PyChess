@@ -14,13 +14,33 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from pychess_engine import search as search_module
-from pychess_engine.position import Position, move_to_uci
+from pychess_engine.position import Position, move_to_uci, uci_to_move
 from pychess_engine.search import Searcher
 from pychess_engine.tt import TranspositionTable
 
-FEN = "r1bq1rk1/ppp1bppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 8"
+HISTORY = (
+    "g1f3", "g8f6", "b1c3", "b8c6",
+    "c3b1", "c6b8", "f3g1", "f6g8",
+    "g1f3", "g8f6",
+)
 DEPTH = 5
 REPEATS = 5
+
+
+
+def position_with_reversible_history():
+    """Build the same legal, reversible 10-ply game history for every sample."""
+    pos = Position()
+    for token in HISTORY:
+        move = uci_to_move(pos, token)
+        if move is None:
+            raise RuntimeError(f"Benchmark history contains illegal move: {token}")
+        pos.make_move(move)
+    if pos.halfmove != len(HISTORY):
+        raise RuntimeError(
+            f"Benchmark position lost reversible plies: {pos.halfmove} != {len(HISTORY)}"
+        )
+    return pos
 
 
 def legacy_transposition_key(pos, ply=0):
@@ -57,8 +77,9 @@ def main() -> None:
                 order.reverse()
             for name, key_function in order:
                 search_module.transposition_key = key_function
+                position = position_with_reversible_history()
                 searcher = Searcher(
-                    Position(FEN), TranspositionTable(16), movetime=60.0
+                    position, TranspositionTable(16), movetime=60.0
                 )
                 started = time.perf_counter()
                 best, _pv = searcher.search_with_pv(DEPTH, silent=True)
@@ -86,7 +107,10 @@ def main() -> None:
         "pr_merge_sha": os.environ.get("PYCHESS_PR_MERGE_SHA"),
         "pr_number": os.environ.get("PYCHESS_PR_NUMBER"),
         "pr_metadata_source": os.environ.get("PYCHESS_PR_METADATA_SOURCE"),
-        "fen": FEN,
+        "fen": position_with_reversible_history().to_fen(),
+        "history_uci": list(HISTORY),
+        "history_length": len(HISTORY) + 1,
+        "halfmove_clock": len(HISTORY),
         "depth": DEPTH,
         "repeats": REPEATS,
         "results": summary,
