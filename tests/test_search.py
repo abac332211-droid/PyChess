@@ -2,6 +2,7 @@ import io
 import os
 import tempfile
 import threading
+import time
 from contextlib import redirect_stdout
 import unittest
 from unittest.mock import patch
