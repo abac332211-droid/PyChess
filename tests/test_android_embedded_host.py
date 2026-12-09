@@ -39,7 +39,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         self.assertTrue(android_host.stop("activity-new"))
 
     def test_start_waits_until_previous_stop_releases_the_server_socket(self):
-        web_root = Path(__file__).resolve().parents[1] / "web"
+        web_root = Path(__file__).resolve().parents[1] / "android/app/src/main/assets/www"
         old_url = android_host.start(str(web_root), 0, "activity-before")
         port = int(old_url.rsplit(":", 1)[1].rstrip("/"))
         httpd = android_host._HTTPD
@@ -86,7 +86,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         self.assertTrue(android_host.stop("activity-after"))
 
     def test_embedded_server_and_uci_engine(self):
-        web_root = Path(__file__).resolve().parents[1] / "web"
+        web_root = Path(__file__).resolve().parents[1] / "android/app/src/main/assets/www"
         base_url = android_host.start(str(web_root), 0)
         port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
         try:
