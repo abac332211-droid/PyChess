@@ -172,9 +172,17 @@ class TestUCIConcurrency(unittest.TestCase):
         set_path.assert_called_once_with("/missing/tables")
         self.assertEqual(engine.tt.probe(cached_key, 1, -10000, 10000, 0)[0], 9876)
 
-        with patch.object(engine.syzygy, "set_path", return_value=True) as set_path:
+        replacement_reader = object()
+
+        def successful_set_path(path):
+            engine.syzygy.reader = replacement_reader
+            engine.syzygy.path = path
+            return True
+
+        with patch.object(engine.syzygy, "set_path", side_effect=successful_set_path) as set_path:
             handle_setoption(engine, "setoption name SyzygyPath value /replacement/tables".split())
         set_path.assert_called_once_with("/replacement/tables")
+        self.assertIs(engine.syzygy.reader, replacement_reader)
         self.assertIsNone(engine.tt.probe(cached_key, 1, -10000, 10000, 0)[0])
 
         class ReaderWithCloseFailure:
