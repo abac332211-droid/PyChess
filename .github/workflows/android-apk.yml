@@ -46,6 +46,24 @@ jobs:
         working-directory: android
         run: gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
 
+      - name: Calculate APK checksum
+        if: success()
+        working-directory: android
+        run: sha256sum app/build/outputs/apk/debug/app-debug.apk | tee app/build/outputs/apk/debug/SHA256SUMS.txt
+
+      # Publish the installable debug package immediately after a successful
+      # build so a tester can install it even while emulator coverage runs.
+      - name: Upload installable APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-android-debug-${{ github.sha }}
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Run instrumentation test on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -57,19 +75,12 @@ jobs:
           working-directory: android
           script: gradle --no-daemon --stacktrace :app:connectedDebugAndroidTest
 
-      - name: Calculate APK checksum
-        if: success()
-        working-directory: android
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk | tee app/build/outputs/apk/debug/SHA256SUMS.txt
-
-      - name: Upload installable APK and test reports
+      - name: Upload Android instrumentation reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-android-debug-${{ github.sha }}
+          name: pychess-android-test-reports-${{ github.sha }}
           path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/debug/SHA256SUMS.txt
             android/app/build/reports/androidTests/
             android/app/build/outputs/androidTest-results/
           if-no-files-found: warn
