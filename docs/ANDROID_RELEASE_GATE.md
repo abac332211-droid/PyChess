@@ -1,42 +1,35 @@
 # Android release gate
 
-## Current status: APK build/upload verified; emulator acceptance pending
+## Current status: APK build/upload verified; emulator and physical-device acceptance pending
 
 The Android project embeds the existing Python UCI engine through Chaquopy and
-hosts the Arabic WebView interface on loopback. The APK is built for direct
-installation as an experimental debug package; it is not a release-signed
-stable build.
+hosts the Arabic WebView interface on loopback. The current APK is an
+experimental debug package, not a release-signed stable build.
 
-The latest verified APK was built from commit
-`62f4770c149c643840f578c0a332476b32c94215` by Android workflow run #17.
-The build, checksum calculation and upload steps all succeeded. The matching
-pull-request workflow run #18 also reached the instrumentation step.
+The latest APK available for direct installation was built from commit
+`168fb7e072b41d72aa17f37f291c3f8e85cea895` by Android workflow run #39.
+Build, checksum calculation and upload succeeded. The emulator instrumentation
+step was cancelled when a newer pull-request head superseded that run; it did
+not report a passing or failing application assertion. A fresh build on the
+documentation-only successor commit `d1f89da51025caf1e620527e368f0ca9d53f734e`
+is running as workflow #40.
 
-The earlier runs #15 and #16 failed before test execution because the hosted
-Linux runner could not boot the emulator: its ADB device never appeared and
-the action timed out waiting for `sys.boot_completed`. The workflow now
-explicitly allows TCG software CPU emulation and extends the boot allowance.
-At the time of this update, the new instrumentation runs have not yet
-reported a completed result. This is not evidence that the Android assertions
-passed or failed.
-
-## Verified debug artifact
+## Latest verified debug artifact
 
 - Workflow: [Android APK and emulator validation](../.github/workflows/android-apk.yml)
-- Push build/test run: [Actions run #17](https://github.com/abac332211-droid/PyChess/actions/runs/48260697952)
-- Pull-request build/test run: [Actions run #18](https://github.com/abac332211-droid/PyChess/actions/runs/48260709674)
-- Artifact: `pychess-android-debug-62f4770c149c643840f578c0a332476b32c94215`
-- Artifact ZIP SHA-256: `d29c1ca2d6968ae2717002ab6777dbaa0b735d4221bc4e24ce0ce23faf6f1366`
-- APK SHA-256: `d0cff8f61bbc634e26a72bd41afc56a0cb126f52b6d758ed3ccfaa44fd792528`
-- APK size: 47,206,803 bytes.
-- Package ID for this debug build: `org.pychess.educational.debug`
+- Build/test run: [Actions run #39](https://github.com/abac332211-droid/PyChess/actions/runs/48267856999)
+- Artifact: `pychess-android-debug-75f66001f08ad646978c6af15f2a65f92bd23698`
+- Artifact ID: `16265734298`
+- Artifact ZIP SHA-256: `2c22c9920057c7664409dc969661e846e9724d03f78ad5b4989a6a1a3c724691`
+- APK SHA-256: `35ae73c06c077217394ce9ec5eeca10f6f1bbfa16211543c8e78497e0da8b3f6`
+- APK size: 47,206,791 bytes.
+- Package ID: `org.pychess.educational.debug`
 - Version: `0.1.0-alpha.1-debug`; min SDK 24; target SDK 35.
 - ABIs: `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
 
-The APK SHA-256 above was independently recomputed from the APK extracted
-from the downloaded GitHub artifact and matched the artifact's
-`SHA256SUMS.txt`. The artifact ZIP digest was also checked against GitHub's
-artifact metadata.
+The APK was extracted from the GitHub Actions artifact. Its SHA-256 was
+recomputed independently and matched both the archived `SHA256SUMS.txt` and
+the build manifest; `unzip -t` reported no archive errors.
 
 The successful Gradle build proves packaging completed. It does not prove
 successful installation, app startup, embedded-engine operation, emulator
@@ -44,19 +37,17 @@ instrumentation, or physical-device compatibility.
 
 ## Required before Android acceptance
 
-1. Complete the Android emulator instrumentation on the exact reviewed PR
-   head and retain its test reports.
-2. Confirm that the test launches the WebView, loads `/api/health`, and
-   receives the expected legal-move count and completed depth-1 analysis
-   from the embedded engine.
-3. Retain exact source, PR head, merge/checkout SHAs, APK checksum, and test
-   reports as release evidence.
-4. Install and exercise the debug APK on at least one physical Android device;
+1. Complete emulator instrumentation on the exact reviewed PR head and retain
+   the reports, confirming WebView startup, `/api/health`, and a completed
+   depth-1 analysis from the embedded UCI engine.
+2. Install and exercise the debug APK on at least one physical Android device;
    emulator success alone does not establish device compatibility.
-5. Before stable release, produce a release variant with documented signing
+3. Before stable release, produce a release variant with documented signing
    provenance, versioning, ABI coverage, and artifact SHA-256.
+4. Keep human review of the source and remaining chess-rule/search limitations
+   separate from CI success.
 
-A successful Python-only workflow is not Android instrumentation evidence.
-A successful APK build is not release approval. Keep Android acceptance
-pending until emulator instrumentation, physical-device coverage, and the
+A Python-only workflow is not Android instrumentation evidence. APK assembly is
+not proof of successful application startup. Android release acceptance stays
+blocked until emulator instrumentation, physical-device coverage, and the
 separately reviewed release process are complete.
