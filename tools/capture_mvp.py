@@ -88,6 +88,78 @@ def main():
             assert page.locator("#board [role=gridcell]").count() == 64
             evidence["board_square_colors"] = colors
 
+            # Full-position recommendation must work with no selected piece,
+            # return a matching legal PV, and draw its own distinct arrow.
+            page.locator("#depth").select_option("2")
+            page.locator("#best-move-button").click()
+            page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
+            wait_analysis(page)
+            best_position = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().bestMoveResult")
+            assert best_position and best_position["uci"], best_position
+            assert best_position["from"] == best_position["uci"][:2], best_position
+            assert best_position["to"] == best_position["uci"][2:4], best_position
+            assert best_position["requestedDepth"] == 2, best_position
+            assert best_position["depth"] >= 1, best_position
+            assert best_position["pv"] and best_position["pv"][0] == best_position["uci"], best_position
+            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#arrows .arrow-path").count() == 0
+
+            # A user can cancel the full-position request; a delayed request
+            # must not publish a stale move, PV, score, or arrow after cancellation.
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__bestMoveCancelTest = {
+                original, hold: true, intercepted: false, released: null, cancelPosted: false
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/best-move' && window.__bestMoveCancelTest.hold) {
+                  window.__bestMoveCancelTest.hold = false;
+                  window.__bestMoveCancelTest.intercepted = true;
+                  await new Promise(resolve => {
+                    window.__bestMoveCancelTest.released = resolve;
+                  });
+                }
+                const response = await original(...args);
+                if (url === '/api/cancel') window.__bestMoveCancelTest.cancelPosted = true;
+                return response;
+              };
+            }""")
+            page.locator("#best-move-button").click()
+            page.wait_for_function(
+                "() => window.__bestMoveCancelTest.intercepted === true", timeout=10000
+            )
+            assert page.locator("#best-move-button").inner_text() == "إلغاء تحليل أفضل نقلة"
+            page.locator("#best-move-button").click()
+            page.wait_for_function(
+                "() => window.__bestMoveCancelTest.cancelPosted === true", timeout=10000
+            )
+            page.evaluate("""() => {
+              const test = window.__bestMoveCancelTest;
+              if (test.released) test.released();
+              window.fetch = test.original;
+            }""")
+            page.wait_for_timeout(200)
+            cancelled_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert cancelled_snapshot["bestMoveResult"] is None, cancelled_snapshot
+            assert page.locator("#best-move-layer .best-move-path").count() == 0
+            assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
+            evidence["best_move_cancelled_without_stale_render"] = True
+
+            page.locator("#sq-e2").click()
+            page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
+            wait_analysis(page)
+            page.locator("#best-move-button").click()
+            page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
+            wait_analysis(page)
+            page.locator("#toggle-arrows").click()
+            assert page.locator("#arrow-layer").is_visible()
+            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#arrows").is_hidden()
+            page.locator("#toggle-arrows").click()
+            evidence["best_move_full_position"] = best_position
+            evidence["best_move_arrow_independent"] = True
+
             # Real PyChess UCI search for e2 pawn moves.
             page.locator("#sq-e2").click()
             page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
@@ -224,6 +296,14 @@ def main():
             assert hit_metrics["strokeWidth"] == "36px", hit_metrics
             assert hit_metrics["vectorEffect"] == "non-scaling-stroke", hit_metrics
             evidence["mobile_touch_target"] = hit_metrics
+            best_button_metrics = page.locator("#best-move-button").evaluate("""el => {
+              const rect = el.getBoundingClientRect();
+              return {width: rect.width, height: rect.height,
+                minHeight: getComputedStyle(el).minHeight};
+            }""")
+            assert best_button_metrics["height"] >= 44, best_button_metrics
+            assert best_button_metrics["width"] >= 250, best_button_metrics
+            evidence["mobile_best_move_button"] = best_button_metrics
 
             # Toggle label, visibility, mode switch, and reset always agree.
             page.locator("#toggle-arrows").click()

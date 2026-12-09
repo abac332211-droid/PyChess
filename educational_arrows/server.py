@@ -675,6 +675,30 @@ class EngineBridge:
             raise StaleRequestError("Search was superseded")
         return None if bestmove in ("0000", "(none)") else bestmove
 
+    def best_move_analysis(
+        self, fen: str, depth: int = 4, client_id=None, request_id=None, history=None
+    ) -> dict:
+        """Return one unrestricted root move and its matching single-PV UCI info."""
+        token, request_key, cancelled = self._begin_client_request(client_id, request_id)
+        if cancelled:
+            raise StaleRequestError("Request was cancelled before it started")
+        try:
+            search_token, infos, bestmove = self._run_search(
+                fen, depth, None, 1, token, history=history
+            )
+        finally:
+            if request_key is not None:
+                with self.state_lock:
+                    if self.request_search_ids.get(request_key) == token:
+                        self.request_search_ids.pop(request_key, None)
+        if search_token != token or not self.token_is_current(token):
+            raise StaleRequestError("Search was superseded")
+        return {
+            "bestmove": None if bestmove in ("0000", "(none)") else bestmove,
+            "info": infos.get(1),
+            "generation": token,
+        }
+
     def close(self):
         # Invalidate first; if a search owns the protocol, it alone consumes
         # bestmove/readyok. Waiting for search_lock prevents a second reader.
@@ -804,6 +828,126 @@ def _game_status(pos):
     return {
         "status": automatic,
         "claimOptions": pos.draw_claim_options() if automatic is None else [],
+    }
+
+
+def best_move_score_text(score: dict) -> str:
+    """Describe UCI scores relative to the side to move, including black-to-move roots."""
+    if score.get("kind") == "mate":
+        value = int(score["value"])
+        if value > 0:
+            return f"مات لصالح صاحب الدور خلال {value} نقلة"
+        if value == 0:
+            return "مات ضد صاحب الدور الآن"
+        return f"مات ضد صاحب الدور خلال {abs(value)} نقلة"
+    return f"{int(score['value']) / 100:+.2f}"
+
+
+def _validated_pv(position: Position, pv: list[str]) -> list[str]:
+    """Return only a sequentially legal PV from this exact root position."""
+    cursor = Position(position.to_fen(), strict_fen=True)
+    validated = []
+    for token in pv:
+        if not isinstance(token, str):
+            break
+        move = uci_to_move(cursor, token)
+        if move is None:
+            break
+        cursor.make_move(move)
+        validated.append(token)
+    return validated
+
+
+def best_move_payload(payload: dict) -> dict:
+    """Analyse every legal root move and return only a legal, internally matched result."""
+    fen = payload.get("fen", START_FEN)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    depth = parse_request_depth(payload, DEFAULT_DEPTH)
+    client_id, request_id = request_identity(payload)
+    pos, history = _game_position(fen, payload.get("history"))
+
+    terminal = pos.automatic_draw_status()
+    legal_moves = pos.legal_moves()
+    if terminal is None and not legal_moves:
+        terminal = "checkmate" if pos.in_check() else "stalemate"
+    if terminal is not None:
+        terminal_text = {
+            "checkmate": "كش مات: لا توجد نقلة قانونية.",
+            "stalemate": "جمود: لا توجد نقلة قانونية.",
+            "dead_position": "تعادل تلقائي: وضعية ميتة.",
+            "fivefold_repetition": "تعادل تلقائي: التكرار الخماسي.",
+            "seventyfive_moves": "تعادل تلقائي: قاعدة الخمس والسبعين نقلة.",
+        }.get(terminal, "الوضعية منتهية؛ لا يلزم إجراء بحث.")
+        return {
+            "stale": False, "fen": pos.to_fen(), "terminal": terminal,
+            "terminalText": terminal_text, "requestedDepth": depth, "depth": 0,
+            "bestMove": None, "uci": None, "from": None, "to": None,
+            "promotion": None, "score": None, "scoreText": None, "pv": [],
+            "reason": None, "source": "PyChess UCI", "warning": None,
+        }
+
+    search = ENGINE.best_move_analysis(
+        pos.to_fen(), depth=depth, client_id=client_id,
+        request_id=request_id, history=history,
+    )
+    bestmove = search.get("bestmove")
+    if not bestmove:
+        raise RuntimeError("Engine did not return a best move for a non-terminal position")
+    move = uci_to_move(pos, bestmove)
+    if move is None:
+        raise RuntimeError("Engine returned a move that is not legal in the supplied position")
+
+    info = search.get("info") or {}
+    raw_pv = info.get("pv") if isinstance(info, dict) else None
+    score = info.get("score") if isinstance(info, dict) else None
+    validated_pv = _validated_pv(pos, raw_pv) if isinstance(raw_pv, list) else []
+    score_valid = (
+        isinstance(score, dict)
+        and score.get("kind") in ("cp", "mate")
+        and isinstance(score.get("value"), int)
+        and not isinstance(score.get("value"), bool)
+    )
+    line_matches = (
+        bool(raw_pv)
+        and raw_pv[0] == bestmove
+        and len(validated_pv) == len(raw_pv)
+        and score_valid
+        and isinstance(info.get("depth"), int)
+        and 0 < info["depth"] <= depth
+        and info.get("multipv", 1) == 1
+    )
+    if not line_matches:
+        score = None
+        validated_pv = []
+        actual_depth = 0
+        score_label = None
+        warning = (
+            "أعاد المحرك نقلة قانونية، لكن بيانات التقييم والخط الرئيسي لم تتطابق "
+            "معها أو لم تجتز التحقق؛ أُخفيت هذه البيانات منعًا لعرض نتيجة مضللة."
+        )
+    else:
+        actual_depth = info["depth"]
+        score_label = best_move_score_text(score)
+        warning = None
+
+    return {
+        "stale": False,
+        "fen": pos.to_fen(),
+        "terminal": None,
+        "requestedDepth": depth,
+        "depth": actual_depth,
+        "bestMove": bestmove,
+        "uci": bestmove,
+        "from": bestmove[:2],
+        "to": bestmove[2:4],
+        "promotion": bestmove[4:] if len(bestmove) == 5 else None,
+        "score": score,
+        "scoreText": score_label,
+        "pv": validated_pv,
+        "reason": move_facts(pos, move),
+        "source": "PyChess UCI",
+        "warning": warning,
     }
 
 
@@ -997,7 +1141,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/cancel", "/api/status", "/api/claim"):
+        if path not in ("/api/legal", "/api/analyze", "/api/best-move", "/api/play", "/api/cancel", "/api/status", "/api/claim"):
             self._json(404, {"error": "Not found"})
             return
         if not self._local_headers_allowed():
@@ -1033,6 +1177,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, legal_payload(payload.get("fen", START_FEN), payload.get("from", "")))
             elif path == "/api/analyze":
                 result = analyze_payload(payload)
+                self._json(409 if result.get("stale") else 200, result)
+            elif path == "/api/best-move":
+                result = best_move_payload(payload)
                 self._json(409 if result.get("stale") else 200, result)
             elif path == "/api/status":
                 self._json(200, game_status_payload(payload))

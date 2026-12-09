@@ -27,6 +27,8 @@ const state = {
   activeRequestId: null,
   requestController: null,
   busy: false,
+  bestMoveBusy: false,
+  bestMoveResult: null,
   lastMove: null,
   history: [],
   gameStatus: null,
@@ -38,6 +40,7 @@ const $ = (id) => document.getElementById(id);
 const boardEl = $("board");
 const arrowsEl = $("arrows");
 const arrowLayer = $("arrow-layer");
+const bestMoveLayer = $("best-move-layer");
 const promotionDialog = $("promotion-picker");
 
 const GAME_STORAGE_KEY = "pychess.game.v2";
@@ -153,6 +156,10 @@ function cancelActiveRequest() {
   state.requestId += 1;
   state.busy = false;
   $("busy").hidden = true;
+  const cancelledBestMove = state.bestMoveBusy;
+  state.bestMoveBusy = false;
+  if (cancelledBestMove) clearBestMove("تم إلغاء تحليل أفضل نقلة.");
+  updateBestMoveButton();
   if (activeId !== null) {
     postJson("/api/cancel", {clientId: CLIENT_ID, requestId: activeId}).catch(() => {});
   }
@@ -300,8 +307,10 @@ function groupedArrowMoves(moves) {
 function drawArrows() {
   arrowsEl.innerHTML = "";
   const visible = state.arrowsVisible && state.mode === "teach";
-  arrowLayer.style.display = visible ? "block" : "none";
-  arrowLayer.setAttribute("aria-hidden", String(!visible));
+  const bestMoveVisible = Boolean(state.bestMoveResult && state.mode === "teach");
+  arrowLayer.style.display = visible || bestMoveVisible ? "block" : "none";
+  arrowsEl.style.display = visible ? "inline" : "none";
+  arrowLayer.setAttribute("aria-hidden", String(!visible && !bestMoveVisible));
   $("arrow-alternative-hint").hidden = true;
   if (!visible || !state.moves.length || !state.selected) return;
 
@@ -408,11 +417,93 @@ function updateArrowToggle() {
   button.hidden = state.mode === "play";
   button.disabled = state.mode !== "teach" || state.moves.length === 0;
   drawArrows();
+  drawBestMoveArrow();
+}
+function updateBestMoveButton() {
+  const button = $("best-move-button");
+  if (!button) return;
+  button.textContent = state.bestMoveBusy ? "إلغاء تحليل أفضل نقلة" : "تحليل أفضل نقلة للموقف";
+  button.setAttribute("aria-pressed", String(state.bestMoveBusy));
+  button.disabled = state.mode !== "teach" || (state.busy && !state.bestMoveBusy);
+}
+function drawBestMoveArrow() {
+  if (!bestMoveLayer) return;
+  bestMoveLayer.innerHTML = "";
+  const result = state.bestMoveResult;
+  if (state.mode !== "teach" || !result || !result.from || !result.to) return;
+  const a = coord(result.from);
+  const b = coord(result.to);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.hypot(dx, dy);
+  if (!length) return;
+  const px = -dy / length;
+  const py = dx / length;
+  const start = {x: a.x + dx * 0.20 + px * 16, y: a.y + dy * 0.20 + py * 16};
+  const end = {x: b.x - dx * 0.23 + px * 16, y: b.y - dy * 0.23 + py * 16};
+  const ns = "http://www.w3.org/2000/svg";
+
+  const origin = document.createElementNS(ns, "circle");
+  origin.setAttribute("cx", a.x);
+  origin.setAttribute("cy", a.y);
+  origin.setAttribute("r", "42");
+  origin.setAttribute("class", "best-move-square best-move-origin");
+  bestMoveLayer.appendChild(origin);
+
+  const target = document.createElementNS(ns, "circle");
+  target.setAttribute("cx", b.x);
+  target.setAttribute("cy", b.y);
+  target.setAttribute("r", "44");
+  target.setAttribute("class", "best-move-square best-move-target");
+  bestMoveLayer.appendChild(target);
+
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M " + start.x + " " + start.y + " L " + end.x + " " + end.y);
+  path.setAttribute("class", "best-move-path");
+  path.setAttribute("marker-end", "url(#head-best-move)");
+  path.dataset.uci = result.uci;
+  path.setAttribute("aria-label", "أفضل نقلة للموقف " + result.uci);
+  bestMoveLayer.appendChild(path);
+}
+function clearBestMove(message) {
+  state.bestMoveResult = null;
+  const result = $("best-move-result");
+  result.className = "best-move-result empty";
+  result.textContent = message || "اضغط على الزر لعرض أفضل نقلة وتقييم المحرك والخط الرئيسي.";
+  updateArrowToggle();
+}
+function renderBestMoveResult(result) {
+  const element = $("best-move-result");
+  if (result.terminal) {
+    element.className = "best-move-result empty";
+    element.textContent = result.terminalText || "الوضعية منتهية؛ لا توجد نقلة للبحث.";
+    drawBestMoveArrow();
+    return;
+  }
+  const score = result.scoreText || "لم يتوفر تقييم متطابق مع النقلة";
+  const pv = Array.isArray(result.pv) && result.pv.length
+    ? result.pv.join("  →  ") : "لم يتوفر خط رئيسي متطابق";
+  const promotionText = result.promotion ? " · ترقية " + result.promotion.toUpperCase() : "";
+  element.className = "best-move-result";
+  element.innerHTML =
+    '<div class="best-move-result-heading"><span>النقلة المختارة</span><strong class="best-move-uci" dir="ltr">' +
+    escapeHtml(result.uci || result.bestMove) + '</strong></div>' +
+    '<div class="best-move-metrics">' +
+      '<div><span>تقييم المحرك · من منظور صاحب الدور</span><strong dir="ltr">' + escapeHtml(score) + '</strong></div>' +
+      '<div><span>عمق البحث الفعلي</span><strong dir="ltr">' + escapeHtml(result.depth || 0) + '</strong></div>' +
+    '</div>' +
+    '<p class="best-move-pv"><strong>الخط الرئيسي:</strong> <span dir="ltr">' + escapeHtml(pv) + '</span></p>' +
+    '<p class="best-move-fact"><strong>وقائع النقلة:</strong> ' + escapeHtml(result.reason || "لا توجد وقائع مباشرة إضافية.") +
+      escapeHtml(promotionText) + '</p>' +
+    '<p class="best-move-source">المصدر: ' + escapeHtml(result.source || "PyChess UCI") +
+      ' · عمق مطلوب ' + escapeHtml(result.requestedDepth || "—") + '</p>' +
+    (result.warning ? '<p class="best-move-warning">' + escapeHtml(result.warning) + '</p>' : "");
 }
 function setBusy(value) {
   state.busy = value;
   $("busy").hidden = !value;
   updateArrowToggle();
+  updateBestMoveButton();
 }
 function clearAnalysis(message) {
   state.moves = [];
@@ -428,6 +519,69 @@ function clearAnalysis(message) {
     '<div class="panel-title"><h2>تفاصيل النقلة</h2></div>' +
     '<p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>';
   updateArrowToggle();
+}
+
+async function analyzeBestMove() {
+  if (state.mode !== "teach") return;
+  if (state.bestMoveBusy) {
+    cancelActiveRequest();
+    clearBestMove("تم إلغاء تحليل أفضل نقلة.");
+    $("status").textContent = "أُلغي تحليل الوضعية كاملة.";
+    setBusy(false);
+    return;
+  }
+
+  cancelActiveRequest();
+  const request = ++state.requestId;
+  const fenAtStart = state.fen;
+  const modeAtStart = state.mode;
+  const historyAtStart = Array.isArray(state.history) ? state.history.slice() : null;
+  const controller = new AbortController();
+  state.requestController = controller;
+  state.activeRequestId = request;
+  state.bestMoveBusy = true;
+  clearBestMove("يجري البحث في جميع النقلات القانونية للموقف...");
+  $("status").textContent = "يبحث PyChess عن أفضل نقلة من كامل الوضعية...";
+  setBusy(true);
+
+  try {
+    const result = await postJson("/api/best-move", {
+      fen: fenAtStart,
+      depth: Number($("depth").value),
+      clientId: CLIENT_ID,
+      requestId: request,
+      history: historyAtStart
+    }, controller.signal);
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
+    if (result.stale) return;
+    if (result.terminal) {
+      state.bestMoveResult = null;
+      renderBestMoveResult(result);
+      updateArrowToggle();
+      $("status").textContent = result.terminalText || "الوضعية منتهية.";
+      return;
+    }
+    if (!result.uci || result.from !== result.uci.slice(0, 2) || result.to !== result.uci.slice(2, 4)) {
+      throw new Error("لم يُرجع المحرك نقلة مكتملة ومتسقة.");
+    }
+    state.bestMoveResult = result;
+    renderBestMoveResult(result);
+    updateArrowToggle();
+    $("status").textContent = "أفضل نقلة للموقف كله: " + result.uci +
+      (result.scoreText ? " · " + result.scoreText : "");
+  } catch (error) {
+    if (error.name === "AbortError" || error.stale) return;
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
+    clearBestMove(error.message);
+    $("status").textContent = error.message;
+  } finally {
+    if (request === state.requestId) {
+      if (state.activeRequestId === request) state.activeRequestId = null;
+      if (state.requestController === controller) state.requestController = null;
+      state.bestMoveBusy = false;
+      setBusy(false);
+    }
+  }
 }
 
 async function analyzeSelected() {
@@ -667,6 +821,7 @@ async function onSquareClick(square) {
 
 async function playMove(uci) {
   cancelActiveRequest();
+  clearBestMove();
   const request = ++state.requestId;
   const oldFen = state.fen;
   const modeAtStart = state.mode;
@@ -814,6 +969,8 @@ function setMode(mode) {
   state.selectedMove = null;
   state.arrowsVisible = true;
   clearAnalysis(mode === "teach" ? "اختر قطعة من الرقعة لبدء التحليل" : "اختر قطعة بيضاء ثم مربعًا قانونيًا");
+  clearBestMove();
+  $("best-move-panel").hidden = mode !== "teach";
   $("mode-teach").classList.toggle("active", mode === "teach");
   $("mode-play").classList.toggle("active", mode === "play");
   $("mode-teach").setAttribute("aria-pressed", String(mode === "teach"));
@@ -827,6 +984,7 @@ function setMode(mode) {
     : "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
   renderClaimOptions([]);
   updateArrowToggle();
+  updateBestMoveButton();
   renderBoard();
   if (mode === "play") refreshGameStatus();
 }
@@ -844,6 +1002,7 @@ function resetBoard() {
   state.selectedMove = null;
   state.arrowsVisible = true;
   clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  clearBestMove();
   $("status").textContent = state.mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
     : "مباراة جديدة؛ أنت تلعب بالأبيض";
@@ -861,7 +1020,10 @@ $("toggle-arrows").addEventListener("click", () => {
 });
 $("reset-board").addEventListener("click", resetBoard);
 $("claim-draw").addEventListener("click", claimDraw);
+$("best-move-button").addEventListener("click", analyzeBestMove);
 $("depth").addEventListener("change", () => {
+  if (state.bestMoveBusy) cancelActiveRequest();
+  if (state.bestMoveResult) clearBestMove("تغيّر عمق البحث؛ أعد تحليل الوضعية.");
   if (state.mode === "teach" && state.selected) analyzeSelected();
 });
 
@@ -870,6 +1032,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
   window.__PYCHESS_TEST__ = Object.freeze({
     setPosition(fen, mode = "teach") {
       setMode(mode);
+      clearBestMove();
       state.fen = fen;
       state.history = null;
       state.gameStatus = null;
@@ -893,6 +1056,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     },
     renderMoves(fen, from, moves) {
       setMode("teach");
+      clearBestMove();
       state.fen = fen;
       state.selected = from;
       state.moves = moves;
@@ -920,7 +1084,17 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         lastMove: state.lastMove,
         history: state.history,
         gameStatus: state.gameStatus,
-        claimOptions: state.claimOptions.map(option => ({claim: option.claim, move: option.move}))
+        claimOptions: state.claimOptions.map(option => ({claim: option.claim, move: option.move})),
+        bestMoveResult: state.bestMoveResult ? {
+          uci: state.bestMoveResult.uci,
+          from: state.bestMoveResult.from,
+          to: state.bestMoveResult.to,
+          scoreText: state.bestMoveResult.scoreText,
+          requestedDepth: state.bestMoveResult.requestedDepth,
+          depth: state.bestMoveResult.depth,
+          pv: state.bestMoveResult.pv,
+          promotion: state.bestMoveResult.promotion
+        } : null
       };
     }
   });
@@ -929,6 +1103,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
 restoreGameState();
 renderBoard();
 updateArrowToggle();
+updateBestMoveButton();
 if (state.mode === "play") refreshGameStatus();
 fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
