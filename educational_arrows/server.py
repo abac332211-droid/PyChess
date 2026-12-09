@@ -785,8 +785,9 @@ def draw_claim_options(pos: Position) -> dict:
         uci = move_to_uci(move)
         undo = pos.make_move(move)
         try:
-            child_status = automatic_game_status(pos)
-            if child_status not in ("fivefold_repetition", "seventyfive_moves", "stalemate", "insufficient_material"):
+            # A declared move cannot claim a draw if it actually ends the
+            # game (checkmate, stalemate, or an automatic draw) instead.
+            if automatic_game_status(pos) is None:
                 if not claimable["threefold"] and pos.repetition_count() >= 3:
                     claim_moves["threefold"].append(uci)
                 if not claimable["fiftyMove"] and pos.halfmove >= 100:
@@ -879,6 +880,10 @@ def game_state_payload(payload: dict) -> dict:
 
 def play_payload(payload: dict) -> dict:
     pos, moves, start_fen = _validated_history_position(payload)
+    if payload.get("claim") is not None:
+        restored_state = game_state_payload(payload)
+        if restored_state.get("status") in ("threefold_claim", "fifty_move_claim"):
+            raise ValueError("Game has already ended by a claimed draw")
     if automatic_game_status(pos) is not None:
         raise ValueError("Game has already ended")
     if pos.turn != "w":
@@ -939,11 +944,14 @@ def claim_draw_payload(payload: dict) -> dict:
             raise ValueError("Illegal intended move")
         undo = pos.make_move(move)
         try:
-            available = (
-                pos.repetition_count() >= 3
-                if kind == "threefold"
-                else pos.halfmove >= 100
-            )
+            if automatic_game_status(pos) is None:
+                available = (
+                    pos.repetition_count() >= 3
+                    if kind == "threefold"
+                    else pos.halfmove >= 100
+                )
+            else:
+                available = False
         finally:
             pos.unmake_move(move, undo)
 
