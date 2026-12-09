@@ -177,6 +177,19 @@ class TestUCIConcurrency(unittest.TestCase):
         set_path.assert_called_once_with("/replacement/tables")
         self.assertIsNone(engine.tt.probe(cached_key, 1, -10000, 10000, 0)[0])
 
+        class ReaderWithCloseFailure:
+            def close(self):
+                raise OSError("close failed after detach")
+
+        engine.syzygy.reader = ReaderWithCloseFailure()
+        engine.syzygy.path = "/old/tables"
+        engine.tt.store(cached_key, 1, 2468, TT_EXACT, None, 0)
+        with patch("pychess_engine.uci.sys.stderr", io.StringIO()):
+            handle_setoption(engine, "setoption name SyzygyPath value <empty>".split())
+        self.assertIsNone(engine.syzygy.reader)
+        self.assertIsNone(engine.syzygy.path)
+        self.assertIsNone(engine.tt.probe(cached_key, 1, -10000, 10000, 0)[0])
+
     def test_resource_mutations_and_syzygy_abort(self):
         engine = EngineState()
         engine.own_book = False
