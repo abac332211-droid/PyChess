@@ -113,6 +113,22 @@ class Searcher:
         if (self.nodes & 1023) == 0 and time.monotonic() - self.start > self.limit:
             self.stop = True
 
+    def _draw_claim_state(self, ply):
+        """Return whether this search node has a claim option and a path repetition.
+
+        A claimable draw is an option, not a forced result. A path-local
+        repetition without an official threefold claim remains a cycle-breaking
+        draw heuristic.
+        """
+        if ply <= 0:
+            return False, False
+        search_repetition = self.pos.is_search_repetition(ply)
+        claim_available = (
+            self.pos.halfmove >= 100
+            or (search_repetition and self.pos.is_threefold())
+        )
+        return claim_available, search_repetition
+
     def _score_move(self, m, ply, tt_move):
         if m == tt_move:
             return 1000000
@@ -141,7 +157,7 @@ class Searcher:
                 return 699000
         return self.history[frm][to] if self.config.use_killers_history else 0
 
-    def _eval_best_evasion_leaf(self, evasions, ply):
+    def _eval_best_evasion_leaf(self, evasions, ply, claim_available=False):
         best = -INF
         for m in evasions:
             undo = self.pos.make_move(m)
@@ -157,7 +173,7 @@ class Searcher:
             self.pos.unmake_move(m, undo)
             if val > best:
                 best = val
-        return best
+        return max(0, best) if claim_available else best
 
     def quiesce(self, alpha, beta, ply):
         self._tick()
@@ -170,20 +186,30 @@ class Searcher:
                 return -MATE + ply
             if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
-            if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
-                return 0
-            if ply >= MAX_PLY - 2:
-                return self._eval_best_evasion_leaf(moves, ply)
         else:
             if not self.pos.has_legal_move():
                 return 0
             if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
-            if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
-                return 0
+
+        claim_available, search_repetition = self._draw_claim_state(ply)
+        if search_repetition and not claim_available:
+            return 0
+        if claim_available:
+            alpha = max(alpha, 0)
+            if alpha >= beta:
+                return alpha
+
+        if in_check:
             if ply >= MAX_PLY - 2:
-                return self.pos.evaluate()
+                return self._eval_best_evasion_leaf(moves, ply, claim_available)
+        else:
+            if ply >= MAX_PLY - 2:
+                value = self.pos.evaluate()
+                return max(0, value) if claim_available else value
             stand = self.pos.evaluate()
+            if claim_available:
+                stand = max(0, stand)
             if stand >= beta:
                 return beta
             if stand > alpha:
@@ -230,9 +256,11 @@ class Searcher:
                 return -MATE + ply if in_check else 0
             if self.pos.is_insufficient_material() or self.pos.halfmove >= 150 or self.pos.is_fivefold_repetition():
                 return 0
-            if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
+            claim_available, search_repetition = self._draw_claim_state(ply)
+            if search_repetition and not claim_available:
                 return 0
-            return self.pos.evaluate()
+            value = self.pos.evaluate()
+            return max(0, value) if claim_available else value
         if in_check and self.config.use_quiesce:
             depth += 1
 
@@ -243,7 +271,8 @@ class Searcher:
             if ply == 0:
                 self._set_root_fallback_best(moves)
             return 0
-        if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
+        claim_available, search_repetition = self._draw_claim_state(ply)
+        if search_repetition and not claim_available:
             return 0
 
         if ply > 0 and self.syzygy is not None and self.pos.halfmove == 0:
@@ -258,7 +287,7 @@ class Searcher:
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
             tt_score, tt_move = self.tt.probe(transposition_key(self.pos, ply), depth, alpha, beta, ply)
             # عند الاقتراب من قاعدة الـ 50 نقلة نستخدم tt_move للترتيب فقط دون قطع بنتيجة مخزنة قديمة
-            if ply > 0 and tt_score is not None and self.pos.halfmove < 90:
+            if ply > 0 and tt_score is not None and self.pos.halfmove < 90 and not claim_available:
                 return tt_score
 
         if (self.config.use_null_move and can_null and not in_check and depth >= 3 and ply > 0
@@ -298,7 +327,12 @@ class Searcher:
                 return 0
 
         moves.sort(key=lambda m: self._score_move(m, ply, tt_move), reverse=True)
-        best_score, best_move, orig_alpha = -INF, None, alpha
+        orig_alpha = alpha
+        if claim_available:
+            alpha = max(alpha, 0)
+            if alpha >= beta:
+                return alpha
+        best_score, best_move = (0 if claim_available else -INF), None
         # Root exclusions and searchmoves are filtered before indexing so LMR
         # reductions use the actual position in the remaining move list.
         for i, m in enumerate(moves):
