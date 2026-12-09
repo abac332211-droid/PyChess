@@ -78,12 +78,12 @@ class TestPlayPayload(unittest.TestCase):
             "depth": 2,
         }
         analysis = {
-            "bestmove": "a2b1",
+            "bestmove": "a2b1q",
             "info": {
                 "depth": 2,
                 "multipv": 1,
                 "score": {"kind": "cp", "value": 450},
-                "pv": ["a2b1"],
+                "pv": ["a2b1q"],
             },
         }
         with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis) as search:
@@ -91,7 +91,7 @@ class TestPlayPayload(unittest.TestCase):
                 result = play_payload(payload)
         search.assert_called_once()
         ordinary_search.assert_not_called()
-        self.assertEqual(result["engineMove"], "a2b1")
+        self.assertEqual(result["engineMove"], "a2b1q")
         self.assertIsNone(result["status"])
         final = Position(result["fen"], strict_fen=True)
         self.assertEqual(final.halfmove, 0)
@@ -104,17 +104,17 @@ class TestPlayPayload(unittest.TestCase):
             "depth": 2,
         }
         analysis = {
-            "bestmove": "a2b1",
+            "bestmove": "a2b1q",
             "info": {
                 "depth": 1,
                 "multipv": 1,
                 "score": {"kind": "cp", "value": -25},
-                "pv": ["a2b1"],
+                "pv": ["a2b1q"],
             },
         }
         with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
             result = play_payload(payload)
-        self.assertEqual(result["engineMove"], "a2b1")
+        self.assertEqual(result["engineMove"], "a2b1q")
         self.assertIsNone(result["status"])
 
     def test_engine_claims_available_draw_when_best_completed_score_is_not_positive(self):
@@ -124,12 +124,12 @@ class TestPlayPayload(unittest.TestCase):
             "depth": 2,
         }
         analysis = {
-            "bestmove": "a2b1",
+            "bestmove": "a2b1q",
             "info": {
                 "depth": 2,
                 "multipv": 1,
                 "score": {"kind": "cp", "value": -25},
-                "pv": ["a2b1"],
+                "pv": ["a2b1q"],
             },
         }
         with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
