@@ -565,9 +565,10 @@ def main():
 
             # Return to the ordinary start position and verify an actual engine reply.
             page.evaluate(
-                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
                 {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
             )
+            page.locator("#mode-play").click()
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
