@@ -97,7 +97,7 @@ def parse_go(pos, parts, move_overhead_ms=30):
     depth = args["depth"] if "depth" in args else MAX_PLY
     raw_mate = args.get("mate")
     mate_limit = raw_mate if raw_mate is not None else None
-    overhead = max(0, int(move_overhead_ms))
+    overhead = max(0, min(int(move_overhead_ms), MAX_MOVE_OVERHEAD_MS))
 
     result = {
         "depth": depth, "time": 2.0, "node_limit": args.get("nodes"),
