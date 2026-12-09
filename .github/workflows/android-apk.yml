@@ -19,7 +19,7 @@ jobs:
   android:
     name: Build PyChess APK and test on Android emulator
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -44,6 +44,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
+
+      - name: Verify embedded Android web assets match the PWA
+        run: |
+          cmp web/index.html android/app/src/main/assets/www/index.html
+          cmp web/app.js android/app/src/main/assets/www/app.js
+          cmp web/style.css android/app/src/main/assets/www/style.css
 
       - name: Build debug APK and Android test APK
         working-directory: android
@@ -77,11 +83,18 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
-          profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          profile: pixel_6
+          # TCG emulation is CPU-bound on hosted runners; provide a larger
+          # virtual device so WebView and Chaquopy do not contend for RAM/cores.
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -memory 4096 -cores 4
           emulator-boot-timeout: 1200
           working-directory: android
-          script: gradle --no-daemon --stacktrace :app:connectedDebugAndroidTest
+          script: |
+            echo "=== Android WebView provider ==="
+            adb shell dumpsys webviewupdate || true
+            adb shell dumpsys package com.google.android.webview | grep -m 1 -E 'versionName|versionCode' || true
+            echo "=== Running Android instrumentation ==="
+            gradle --no-daemon --stacktrace :app:connectedDebugAndroidTest
 
       - name: Upload Android instrumentation reports
         if: always()

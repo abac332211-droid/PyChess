@@ -3,15 +3,16 @@ package org.pychess.educational;
 import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.util.Log;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
-import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -28,19 +29,24 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
-    private static final String TAG = "PyChess";
-    private static final int MAX_RENDERER_RECOVERIES = 1;
-
+    private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean hostStopRequested = new AtomicBoolean(false);
 
-    private FrameLayout rootLayout;
+    private FrameLayout rootView;
     private WebView webView;
     private ProgressBar progressBar;
+    private volatile int rendererRestartCount = 0;
     private TextView statusText;
+    private volatile boolean activityDestroyed = false;
+    private volatile boolean activityChangingConfiguration = false;
+    private Runnable rendererRecoveryTimeout;
     private volatile boolean pageLoaded = false;
     private volatile boolean hostStarted = false;
     private volatile String startupError = null;
@@ -48,11 +54,6 @@ public final class MainActivity extends Activity {
     private volatile String pageConsoleError = null;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
-    private volatile int pageLoadCount = 0;
-    private volatile int rendererCrashCount = 0;
-    private volatile int rendererRecoveryAttempts = 0;
-    private volatile boolean rendererRecoveryInProgress = false;
-    private volatile String rendererCrashError = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,8 +63,8 @@ public final class MainActivity extends Activity {
     }
 
     private void buildLoadingView() {
-        rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(Color.WHITE);
+        rootView = new FrameLayout(this);
+        rootView.setBackgroundColor(Color.WHITE);
 
         webView = createConfiguredWebView();
         webView.setVisibility(View.GONE);
@@ -87,19 +88,18 @@ public final class MainActivity extends Activity {
         );
         statusParams.topMargin = 64;
 
-        rootLayout.addView(webView, new FrameLayout.LayoutParams(
+        rootView.addView(webView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
-        rootLayout.addView(progressBar, progressParams);
-        rootLayout.addView(statusText, statusParams);
-        setContentView(rootLayout);
+        rootView.addView(progressBar, progressParams);
+        rootView.addView(statusText, statusParams);
+        setContentView(rootView);
     }
 
     private WebView createConfiguredWebView() {
         WebView view = new WebView(this);
         view.setId(R.id.game_web_view);
-
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -109,206 +109,235 @@ public final class MainActivity extends Activity {
         view.setOverScrollMode(View.OVER_SCROLL_NEVER);
         view.setBackgroundColor(Color.WHITE);
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
-
         view.setWebChromeClient(new WebChromeClient() {
             @Override
-            public void onProgressChanged(WebView changedView, int newProgress) {
-                if (changedView == webView) {
+            public void onProgressChanged(WebView currentView, int newProgress) {
+                if (currentView == webView) {
                     pageProgress = newProgress;
                 }
             }
 
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
-                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                // Capture the WebView instance: WebChromeClient doesn't pass it to this callback.
+                if (view == webView
+                        && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                     pageConsoleError = message.message()
                             + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
                 }
                 return true;
             }
         });
-
         view.setWebViewClient(new WebViewClient() {
             @Override
-            public void onPageStarted(WebView changedView, String url, android.graphics.Bitmap favicon) {
-                if (changedView != webView) {
+            public void onPageStarted(WebView currentView, String url, android.graphics.Bitmap favicon) {
+                if (currentView != webView) {
                     return;
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
-                pageLoadCount++;
                 pageLoadError = null;
-                pageProgress = 0;
-                rendererRecoveryInProgress = false;
-                if (progressBar != null) {
-                    progressBar.setVisibility(View.VISIBLE);
-                }
-                if (statusText != null) {
-                    statusText.setText(getString(R.string.starting_engine));
-                    statusText.setTextColor(Color.DKGRAY);
-                    statusText.setVisibility(View.VISIBLE);
-                }
             }
 
             @Override
-            public void onPageFinished(WebView changedView, String url) {
-                if (changedView != webView) {
+            public void onPageFinished(WebView currentView, String url) {
+                if (currentView != webView) {
                     return;
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
-                if (pageLoaded) {
-                    if (progressBar != null) {
-                        progressBar.setVisibility(View.GONE);
-                    }
-                    if (statusText != null) {
-                        statusText.setVisibility(View.GONE);
-                    }
+                if (pageLoaded && currentView == webView) {
+                    pageLoadError = null;
+                    cancelRendererRecoveryTimeout();
+                    if (progressBar != null) progressBar.setVisibility(View.GONE);
+                    if (statusText != null) statusText.setVisibility(View.GONE);
                 }
             }
 
             @Override
             public void onReceivedError(
-                    WebView changedView,
+                    WebView currentView,
                     WebResourceRequest request,
                     WebResourceError error
             ) {
-                if (changedView == webView && request.isForMainFrame()) {
+                if (currentView == webView && request.isForMainFrame()) {
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
-                    showPageLoadFailure();
+                    cancelRendererRecoveryTimeout();
+                    showWebViewFailure(pageLoadError);
                 }
             }
 
             @Override
             public void onReceivedHttpError(
-                    WebView changedView,
+                    WebView currentView,
                     WebResourceRequest request,
                     android.webkit.WebResourceResponse response
             ) {
-                if (changedView == webView && request.isForMainFrame()) {
+                if (currentView == webView && request.isForMainFrame()) {
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
-                    showPageLoadFailure();
+                    cancelRendererRecoveryTimeout();
+                    showWebViewFailure(pageLoadError);
                 }
             }
 
             @Override
             public boolean onRenderProcessGone(
-                    WebView changedView,
+                    WebView currentView,
                     RenderProcessGoneDetail detail
             ) {
-                return handleRendererProcessGone(changedView, detail);
+                return handleRendererProcessGone(currentView, detail);
             }
 
             @Override
-            public boolean shouldOverrideUrlLoading(WebView changedView, WebResourceRequest request) {
-                String host = request.getUrl().getHost();
-                return host == null || !(host.equals("127.0.0.1") || host.equals("localhost"));
+            public boolean shouldOverrideUrlLoading(WebView currentView, WebResourceRequest request) {
+                android.net.Uri target = request.getUrl();
+                String host = target.getHost();
+                boolean localHost = "127.0.0.1".equals(host) || "localhost".equals(host);
+                boolean allowed = "http".equals(target.getScheme())
+                        && localHost
+                        && target.getPort() == SERVER_PORT;
+                return !allowed;
             }
         });
-
         return view;
     }
 
-    /**
-     * A WebView renderer is an isolated process and can exit independently of the app.
-     * The callback must be handled for every affected WebView; otherwise Chromium may
-     * terminate the host application. Discard the dead instance and make one bounded
-     * recovery attempt instead of leaving a dead WebView in the view hierarchy.
-     */
     private boolean handleRendererProcessGone(
-            WebView crashedView,
+            WebView failedView,
             RenderProcessGoneDetail detail
     ) {
-        rendererCrashCount++;
-        boolean didCrash = detail != null && detail.didCrash();
-        int priority = detail == null ? -1 : detail.rendererPriorityAtExit();
-        rendererCrashError = "WebView renderer exited (didCrash=" + didCrash
-                + ", priorityAtExit=" + priority + ")";
-        pageLoaded = false;
-        pageProgress = 0;
-        pageLoadError = rendererCrashError;
-        currentPageUrl = "";
+        String failure = "WebView renderer exited (didCrash=" + detail.didCrash() + ")";
 
-        Log.e(TAG, rendererCrashError);
-
-        if (crashedView.getParent() instanceof ViewGroup) {
-            ((ViewGroup) crashedView.getParent()).removeView(crashedView);
-        }
-        if (webView == crashedView) {
-            webView = null;
-        }
-        crashedView.destroy();
-
-        boolean canRecover = !isFinishing()
-                && !isDestroyed()
-                && rootLayout != null
-                && rendererRecoveryAttempts < MAX_RENDERER_RECOVERIES;
-
-        if (!canRecover) {
-            showRendererFailure();
+        // An obsolete WebView was already detached and destroyed by its first
+        // renderer-gone callback. Never destroy it twice or mutate active state.
+        if (failedView != webView) {
             return true;
         }
 
-        rendererRecoveryAttempts++;
-        rendererRecoveryInProgress = true;
-        try {
-            WebView replacement = createConfiguredWebView();
-            webView = replacement;
-            rootLayout.addView(replacement, 0, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-            ));
-            replacement.setVisibility(hostStarted ? View.VISIBLE : View.GONE);
+        pageLoaded = false;
+        cancelRendererRecoveryTimeout();
+        webView = null;
+        detachAndDestroyWebView(failedView);
 
-            if (progressBar != null) {
-                progressBar.setVisibility(View.VISIBLE);
-            }
-            if (statusText != null) {
-                statusText.setText(getString(R.string.starting_engine));
-                statusText.setTextColor(Color.DKGRAY);
-                statusText.setVisibility(View.VISIBLE);
-            }
-
-            if (hostStarted) {
-                replacement.loadUrl(APP_URL);
-            }
-        } catch (RuntimeException recoveryError) {
-            rendererRecoveryInProgress = false;
-            pageLoadError = rendererCrashError + "; recovery failed: "
-                    + recoveryError.getClass().getSimpleName() + ": "
-                    + String.valueOf(recoveryError.getMessage());
-            showRendererFailure();
+        if (activityDestroyed || isFinishing() || isDestroyed() || rootView == null) {
+            return true;
         }
+
+        // Retry once only. A timed recovery guard converts a hung replacement
+        // into a visible diagnostic instead of leaving a blank screen forever.
+        if (rendererRestartCount == 0 && hostStarted) {
+            rendererRestartCount++;
+            pageProgress = 0;
+            currentPageUrl = "";
+            pageLoadError = null;
+            showRendererRestarting();
+
+            boolean posted = rootView.post(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed() || rootView == null) {
+                    return;
+                }
+                try {
+                    WebView replacement = createConfiguredWebView();
+                    webView = replacement;
+                    rootView.addView(replacement, new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                    ));
+                    replacement.setVisibility(View.VISIBLE);
+
+                    Runnable timeout = () -> {
+                        if (!activityDestroyed && webView == replacement && !pageLoaded) {
+                            pageLoadError = "WebView renderer recovery timed out after "
+                                    + (RENDERER_RECOVERY_TIMEOUT_MS / 1000) + "s";
+                            showWebViewFailure(pageLoadError);
+                        }
+                    };
+                    rendererRecoveryTimeout = timeout;
+                    mainHandler.postDelayed(timeout, RENDERER_RECOVERY_TIMEOUT_MS);
+
+                    // Navigate only after the replacement is attached and has a live UI queue.
+                    replacement.post(() -> {
+                        if (!activityDestroyed && webView == replacement) {
+                            try {
+                                replacement.loadUrl(APP_URL);
+                            } catch (Throwable error) {
+                                pageLoadError = failure + "; renderer reload failed: "
+                                        + error.getClass().getSimpleName() + ": "
+                                        + String.valueOf(error.getMessage());
+                                cancelRendererRecoveryTimeout();
+                                showWebViewFailure(pageLoadError);
+                            }
+                        }
+                    });
+                } catch (Throwable error) {
+                    pageLoadError = failure + "; renderer restart failed: "
+                            + error.getClass().getSimpleName() + ": "
+                            + String.valueOf(error.getMessage());
+                    showWebViewFailure(pageLoadError);
+                }
+            });
+            if (!posted) {
+                pageLoadError = failure + "; renderer restart could not be scheduled";
+                showWebViewFailure(pageLoadError);
+            }
+            return true;
+        }
+
+        pageLoadError = failure + " after renderer restart";
+        showWebViewFailure(pageLoadError);
         return true;
     }
 
-    private void showRendererFailure() {
-        rendererRecoveryInProgress = false;
-        pageLoaded = false;
-        if (progressBar != null) {
-            progressBar.setVisibility(View.GONE);
+    private void detachAndDestroyWebView(WebView view) {
+        if (view == null) return;
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
         }
+        view.stopLoading();
+        view.destroy();
+    }
+
+    private void cancelRendererRecoveryTimeout() {
+        if (rendererRecoveryTimeout != null) {
+            mainHandler.removeCallbacks(rendererRecoveryTimeout);
+            rendererRecoveryTimeout = null;
+        }
+    }
+
+    private void showRendererRestarting() {
+        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
         if (statusText != null) {
-            statusText.setText("تعذّر استرداد واجهة الشطرنج. أعد فتح التطبيق.");
+            statusText.setText("تعطّل عارض الواجهة؛ جارٍ إعادة تشغيله...");
+            statusText.setTextColor(Color.DKGRAY);
+            statusText.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void showWebViewFailure(String message) {
+        if (progressBar != null) progressBar.setVisibility(View.GONE);
+        if (statusText != null) {
+            statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد فتح التطبيق.\n" + message);
             statusText.setTextColor(Color.RED);
             statusText.setVisibility(View.VISIBLE);
         }
     }
 
-    private void showPageLoadFailure() {
-        pageLoaded = false;
-        if (progressBar != null) {
-            progressBar.setVisibility(View.GONE);
-        }
-        if (statusText != null) {
-            statusText.setText("تعذر تحميل واجهة الشطرنج: " + pageLoadError);
-            statusText.setTextColor(Color.RED);
-            statusText.setVisibility(View.VISIBLE);
-        }
+    private void stopEmbeddedHostAsync() {
+        if (!hostStarted || !Python.isStarted()
+                || !hostStopRequested.compareAndSet(false, true)) return;
+        Thread shutdownThread = new Thread(() -> {
+            try {
+                Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
+            } catch (Throwable ignored) {
+                // The host may already be stopped while the Activity is shutting down.
+            }
+        }, "pychess-android-shutdown");
+        shutdownThread.setDaemon(true);
+        shutdownThread.start();
     }
 
     private void startEmbeddedApplication() {
@@ -327,15 +356,23 @@ public final class MainActivity extends Activity {
                     throw new IllegalStateException("Unexpected local server address: " + localUrl);
                 }
                 hostStarted = true;
+                if (activityDestroyed) {
+                    if (!activityChangingConfiguration) {
+                        stopEmbeddedHostAsync();
+                    }
+                    return;
+                }
 
                 runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed() || webView == null) {
+                    if (activityDestroyed || isFinishing() || isDestroyed()
+                            || rootView == null || webView == null) {
+                        if (!activityChangingConfiguration) {
+                            stopEmbeddedHostAsync();
+                        }
                         return;
                     }
-                    statusText.setText(getString(R.string.starting_engine));
-                    statusText.setTextColor(Color.DKGRAY);
-                    progressBar.setVisibility(View.VISIBLE);
-                    statusText.setVisibility(View.VISIBLE);
+                    progressBar.setVisibility(View.GONE);
+                    statusText.setVisibility(View.GONE);
                     webView.setVisibility(View.VISIBLE);
                     webView.loadUrl(APP_URL);
                 });
@@ -343,7 +380,8 @@ public final class MainActivity extends Activity {
                 startupError = error.getClass().getSimpleName() + ": "
                         + String.valueOf(error.getMessage());
                 runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) {
+                    if (activityDestroyed || isFinishing() || isDestroyed()
+                            || statusText == null || progressBar == null) {
                         return;
                     }
                     progressBar.setVisibility(View.GONE);
@@ -408,32 +446,12 @@ public final class MainActivity extends Activity {
         return pageProgress;
     }
 
-    public int getPageLoadCount() {
-        return pageLoadCount;
-    }
-
-    public int getRendererCrashCount() {
-        return rendererCrashCount;
-    }
-
-    public int getRendererRecoveryAttempts() {
-        return rendererRecoveryAttempts;
-    }
-
-    public String getRendererCrashError() {
-        return rendererCrashError;
-    }
-
-    public boolean isRendererRecoveryInProgress() {
-        return rendererRecoveryInProgress;
-    }
-
-    public boolean isRendererRecoveryExhausted() {
-        return rendererCrashCount > rendererRecoveryAttempts;
-    }
-
     public WebView getGameWebView() {
         return webView;
+    }
+
+    public int getRendererRestartCount() {
+        return rendererRestartCount;
     }
 
     @Override
@@ -447,20 +465,21 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (isFinishing() && hostStarted && Python.isStarted()) {
-            new Thread(() -> {
-                try {
-                    Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
-                } catch (Throwable ignored) {
-                    // The process is shutting down; there is no user-facing recovery action.
-                }
-            }, "pychess-android-shutdown").start();
-        }
-        if (webView != null) {
-            webView.destroy();
-            webView = null;
-        }
-        startupExecutor.shutdown();
+        activityChangingConfiguration = isChangingConfigurations();
+        activityDestroyed = true;
+        cancelRendererRecoveryTimeout();
+        startupExecutor.shutdownNow();
+
+        WebView oldWebView = webView;
+        webView = null;
+        detachAndDestroyWebView(oldWebView);
+        if (rootView != null) rootView.removeAllViews();
+        rootView = null;
+        progressBar = null;
+        statusText = null;
+
+        // Keep the embedded server alive only while Android recreates this Activity.
+        if (!isChangingConfigurations()) stopEmbeddedHostAsync();
         super.onDestroy();
     }
 }

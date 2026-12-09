@@ -68,19 +68,36 @@ browser UI displays claim options and blocks further moves once an automatic
 or claimed terminal result has been accepted.
 
 **Draw-claim responsibility:** UCI's `bestmove` response does not encode a
-player's claim action. The game controller / HTTP layer therefore owns
-claimability and accepts a player's claim through `/api/claim`. The engine
-still evaluates positions and carries reversible history for search, but the
-UI/controller decides whether the human player accepts a claim. For the
-engine's side, the current HTTP game controller accepts an available black
-claim rather than asking UCI to express a claim. This is an application policy,
-not a new UCI protocol command.
+player's claim action. The game controller / HTTP layer owns the external claim
+action through `/api/claim`. For the engine side, however, claim availability
+is also represented inside the search tree as an optional zero-score choice;
+the controller accepts a black claim only when a completed search at the
+requested depth does not prefer continuing over the draw. Incomplete search
+scores must not trigger a claim. This is an application policy and search
+semantics, not a new UCI protocol command.
 
 When an API caller supplies a custom FEN with `history: null`, historical
 repetitions before that FEN cannot be reconstructed. Such a position supports
 the halfmove-clock rules and current-position logic, but **cannot** establish
 a threefold/fivefold claim from earlier moves. A real game should always send
 the complete UCI history from its recorded starting position.
+
+## Saved-game migration and accepted claims
+
+The current browser schema is `pychess.game.v2`; the prior schema
+`pychess.game.v1` stores `fen`, `mode`, `startFen`, `moves`, and an
+optional accepted draw claim. Migration must preserve the current FEN and the
+claim result. A complete move list is replayable only when its recorded origin
+is the standard start position and the list fits the server's 512-ply request
+limit. In that case it is copied into the v2 `history` field. The v1 record is
+kept as a recovery copy and is not deleted by migration.
+
+When the legacy record lacks a complete replayable history, the current board
+is restored for study, the application clearly marks the history as incomplete,
+and play continuation is blocked until a new game is started. The application
+must not fabricate moves, silently reset the saved FEN, or claim that
+repetition history is complete. Accepted human or engine draw claims are
+persisted as terminal game state so reloading cannot reopen a finished game.
 
 ## Position-ending semantics and known dead-position limitation
 
@@ -101,8 +118,23 @@ dead-position test or keep this limitation visible.
 External piece values and piece-square-table entries now have explicit finite
 numeric bounds. The evaluator independently rejects non-finite or out-of-range
 components and static scores, so a mutated runtime table cannot silently
-produce an integer score. EvalFile loading remains staged/atomic. Sending
+produce an integer score.
+
+EvalFile is treated as data, not executable Python. The loader parses the
+source with Python's AST and accepts only four named assignments containing
+literal values. It also accepts the bounded static-PST idiom
+`{piece: [0] * 64 for piece in "PNBRQK"}`; it rejects imports, function calls,
+arbitrary statements, duplicate assignments, unknown names, oversized files,
+and oversized syntax trees. Numeric and table validation is staged, and the
+live evaluation tables change only after the entire file passes. This keeps
+the existing data-only tuning-file format while preventing a supplied
+`.py` EvalFile from executing arbitrary code. Sending
 `setoption name EvalFile value <empty>` restores all four default tables.
+
+UCI search inputs are also bounded before search starts: depth/mate/movestogo
+are capped at MAX_PLY, time and clock fields at 24 hours, nodes at the signed
+64-bit limit, and Move Overhead at 5,000 ms. The Move Overhead option clamps
+out-of-range values and reports the clamp.
 
 An exception raised inside the asynchronous UCI search worker is caught at the
 worker boundary. The client receives an informational failure line and

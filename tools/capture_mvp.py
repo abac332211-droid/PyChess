@@ -88,6 +88,67 @@ def main():
             assert page.locator("#board [role=gridcell]").count() == 64
             evidence["board_square_colors"] = colors
 
+            # Migrate the v1 game schema without deleting its recovery copy.
+            migration_context = browser.new_context()
+            migration_context.add_init_script("""() => {
+              localStorage.setItem('pychess.game.v1', JSON.stringify({
+                fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2',
+                mode: 'play',
+                startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                moves: ['e2e4', 'e7e5'],
+                claim: {kind: 'threefold', intendedMove: null}
+              }));
+              localStorage.removeItem('pychess.game.v2');
+            }""")
+            migration_page = migration_context.new_page()
+            migration_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            migrated = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert migrated["fen"] == "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2", migrated
+            assert migrated["mode"] == "play", migrated
+            assert migrated["history"] == ["e2e4", "e7e5"], migrated
+            assert migrated["gameStatus"] == "threefold_repetition", migrated
+            assert migrated["gameClaim"]["claim"] == "threefold_repetition", migrated
+            assert migration_page.locator("#game-moves li").count() == 1
+            legacy_backup = migration_page.evaluate("() => localStorage.getItem('pychess.game.v1')")
+            migrated_v2 = migration_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
+            assert legacy_backup, "Migration deleted the v1 recovery copy"
+            assert migrated_v2["gameStatus"] == "threefold_repetition", migrated_v2
+            evidence["v1_migration"] = {
+                "history": migrated["history"],
+                "game_status": migrated["gameStatus"],
+                "legacy_copy_retained": True,
+                "v2_claim_persisted": True
+            }
+            migration_context.close()
+
+            # Old v1 saves without a move list must retain their FEN but cannot resume play.
+            legacy_context = browser.new_context()
+            legacy_context.add_init_script("""() => {
+              localStorage.setItem('pychess.game.v1', JSON.stringify({
+                fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2',
+                mode: 'play',
+                lastMove: {from: 'e7', to: 'e5'}
+              }));
+              localStorage.removeItem('pychess.game.v2');
+            }""")
+            legacy_page = legacy_context.new_page()
+            legacy_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            legacy_snapshot = legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert legacy_snapshot["fen"] == "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2", legacy_snapshot
+            assert legacy_snapshot["mode"] == "teach", legacy_snapshot
+            assert legacy_snapshot["history"] is None, legacy_snapshot
+            assert legacy_snapshot["playHistoryUnavailable"] is True, legacy_snapshot
+            assert legacy_page.evaluate("() => Boolean(localStorage.getItem('pychess.game.v1'))")
+            legacy_page.locator("#mode-play").click()
+            assert legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            evidence["v1_position_only_recovery"] = {
+                "fen_preserved": True,
+                "mode": "teach",
+                "play_blocked": True,
+                "legacy_copy_retained": True
+            }
+            legacy_context.close()
+
             # Full-position recommendation must work with no selected piece,
             # return a matching legal PV, and draw its own distinct arrow.
             page.locator("#depth").select_option("2")

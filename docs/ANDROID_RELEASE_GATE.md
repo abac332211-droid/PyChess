@@ -1,20 +1,33 @@
 # Android release gate
 
-## Current status: APK build/upload verified; emulator and physical-device acceptance pending
+## Current status: Android acceptance blocked; CI did not complete instrumentation
 
-The Android project embeds the existing Python UCI engine through Chaquopy and
-hosts the Arabic WebView interface on loopback. The current APK is an
-experimental debug package, not a release-signed stable build.
+The latest #14 candidate head at the time of this record was
+`76cc9c53c61cd88466f90f4185fd4c82e59b4bc8`. APK and Android-test APK
+assembly, checksum calculation, and artifact upload passed. The emulator job
+then failed before instrumentation could validate the application: Android
+framework services were unavailable during emulator startup, including
+`Can't find service: activity`. This is an emulator/runner failure, not
+evidence that the application passed or failed at runtime.
 
-The latest APK available for direct installation was built from commit
-`168fb7e072b41d72aa17f37f291c3f8e85cea895` by Android workflow run #39.
-Build, checksum calculation and upload succeeded. The emulator instrumentation
-step was cancelled when a newer pull-request head superseded that run; it did
-not report a passing or failing application assertion. A fresh build on the
-documentation-only successor commit `d1f89da51025caf1e620527e368f0ca9d53f734e`
-is running as workflow #40.
+The current source includes an instrumentation test that first verifies the
+embedded app and engine, then deliberately terminates the WebView renderer,
+checks replacement-WebView recovery, terminates the replacement renderer, and
+asserts that recovery is bounded to one attempt. That test exists in the
+source but has not yet completed successfully in CI.
 
-## Latest verified debug artifact
+A previous #9 emulator attempt reached the instrumentation test and recorded
+two renderer exits during initial page startup, before the test's deliberate
+renderer-termination checks. That is a separate, application-path failure
+signal which remains unresolved. The successful APK build does not close it.
+
+The Android project embeds the Python UCI engine through Chaquopy and hosts
+the Arabic WebView interface on loopback. The Android web assets must remain
+byte-identical to the PWA assets; the Android workflow now checks this parity.
+The APK remains an experimental debug package, not a release-signed stable
+build.
+
+## Prior debug artifact (historical; not evidence for this integration candidate)
 
 - Workflow: [Android APK and emulator validation](../.github/workflows/android-apk.yml)
 - Build/test run: [Actions run #39](https://github.com/abac332211-droid/PyChess/actions/runs/48267856999)
@@ -26,6 +39,10 @@ is running as workflow #40.
 - Package ID: `org.pychess.educational.debug`
 - Version: `0.1.0-alpha.1-debug`; min SDK 24; target SDK 35.
 - ABIs: `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
+
+The artifact metadata below belongs to an earlier #14 workflow run, not to
+the unified integration candidate. Its checksum is historical packaging
+evidence only; it does not close the current emulator or physical-device gate.
 
 The APK was extracted from the GitHub Actions artifact. Its SHA-256 was
 recomputed independently and matched both the archived `SHA256SUMS.txt` and

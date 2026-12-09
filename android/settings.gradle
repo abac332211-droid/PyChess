@@ -1,17 +1,18 @@
 pluginManagement {
-    resolutionStrategy {
-        eachPlugin {
-            if (requested.id.id == "com.chaquo.python") {
-                // Resolve the published implementation directly from Maven Central.
-                // This avoids depending on the separate Gradle plugin marker artifact.
-                useModule("com.chaquo.python:gradle:${requested.version}")
-            }
-        }
-    }
     repositories {
         google()
         mavenCentral()
         gradlePluginPortal()
+    }
+    // Resolve Chaquopy directly to its documented Maven Central module.
+    // This avoids depending on the Gradle plugin marker artifact being cached
+    // or mirrored by every configured plugin repository.
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "com.chaquo.python") {
+                useModule("com.chaquo.python:gradle:${requested.version}")
+            }
+        }
     }
 }
 

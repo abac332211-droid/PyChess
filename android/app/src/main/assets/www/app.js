@@ -27,9 +27,14 @@ const state = {
   activeRequestId: null,
   requestController: null,
   busy: false,
+  bestMoveBusy: false,
+  bestMoveResult: null,
   lastMove: null,
   history: [],
   gameStatus: null,
+  gameClaim: null,
+  playHistoryUnavailable: false,
+  restoreNotice: null,
   claimOptions: [],
   statusRequestId: 0
 };
@@ -38,9 +43,37 @@ const $ = (id) => document.getElementById(id);
 const boardEl = $("board");
 const arrowsEl = $("arrows");
 const arrowLayer = $("arrow-layer");
+const bestMoveLayer = $("best-move-layer");
 const promotionDialog = $("promotion-picker");
 
 const GAME_STORAGE_KEY = "pychess.game.v2";
+const LEGACY_GAME_STORAGE_KEY = "pychess.game.v1";
+const MAX_GAME_HISTORY_PLY = 512;
+const UCI_MOVE_PATTERN = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+
+function normalizeSavedClaim(claim) {
+  if (!claim || typeof claim !== "object") return null;
+  const kind = claim.kind;
+  if (kind === "threefold") {
+    return {claim: "threefold_repetition", move: claim.intendedMove || null};
+  }
+  if (kind === "fiftyMove") {
+    return {claim: "fifty_moves", move: claim.intendedMove || null};
+  }
+  if (kind === "threefold_repetition" || kind === "fifty_moves") {
+    return {claim: kind, move: claim.move || claim.intendedMove || null};
+  }
+  return null;
+}
+
+function applySavedGameUi() {
+  $("mode-teach").classList.toggle("active", state.mode === "teach");
+  $("mode-play").classList.toggle("active", state.mode === "play");
+  $("mode-teach").setAttribute("aria-pressed", String(state.mode === "teach"));
+  $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
+  $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
+  $("play-help").hidden = state.mode !== "play";
+}
 
 function persistGameState() {
   try {
@@ -48,38 +81,122 @@ function persistGameState() {
       fen: state.fen,
       mode: state.mode,
       lastMove: state.lastMove,
-      history: state.history
+      history: state.history,
+      gameStatus: state.gameStatus,
+      gameClaim: state.gameClaim,
+      playHistoryUnavailable: state.playHistoryUnavailable,
+      restoreNotice: state.restoreNotice
     }));
   } catch (_) {
-    // Private browsing/WebView storage may be unavailable.
+    // Keep the live game usable when private browsing/WebView storage is unavailable.
   }
 }
 
 function restoreGameState() {
+  let savedV2 = null;
   try {
-    const saved = JSON.parse(localStorage.getItem(GAME_STORAGE_KEY) || "null");
-    if (!saved || typeof saved.fen !== "string") return;
-    if (saved.mode !== "teach" && saved.mode !== "play") return;
-    if (saved.history !== null && !Array.isArray(saved.history)) return;
-    if (Array.isArray(saved.history) && saved.history.some(move =>
-      typeof move !== "string" || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)
-    )) return;
-    state.fen = saved.fen;
-    state.mode = saved.mode;
-    state.history = saved.history;
-    if (saved.lastMove && /^[a-h][1-8]$/.test(saved.lastMove.from) &&
-        /^[a-h][1-8]$/.test(saved.lastMove.to)) {
-      state.lastMove = saved.lastMove;
-    }
-    $("mode-teach").classList.toggle("active", state.mode === "teach");
-    $("mode-play").classList.toggle("active", state.mode === "play");
-    $("mode-teach").setAttribute("aria-pressed", String(state.mode === "teach"));
-    $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
-    $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
-    $("play-help").hidden = state.mode !== "play";
+    const rawV2 = localStorage.getItem(GAME_STORAGE_KEY);
+    if (rawV2) savedV2 = JSON.parse(rawV2);
   } catch (_) {
-    // Invalid saved state is ignored and the new-game position is retained.
+    // Fall back to the retained v1 recovery copy if v2 is unreadable.
   }
+
+  if (savedV2 && typeof savedV2.fen === "string" && savedV2.fen.length <= 160) {
+    const validMode = savedV2.mode === "teach" || savedV2.mode === "play";
+    const historyValid = savedV2.history === null ||
+      (Array.isArray(savedV2.history) &&
+       savedV2.history.length <= MAX_GAME_HISTORY_PLY &&
+       savedV2.history.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move)));
+    state.fen = savedV2.fen;
+    state.mode = validMode ? savedV2.mode : "teach";
+    state.history = historyValid ? savedV2.history : null;
+    state.playHistoryUnavailable = Boolean(savedV2.playHistoryUnavailable) || !historyValid;
+    state.restoreNotice = typeof savedV2.restoreNotice === "string" ? savedV2.restoreNotice : null;
+    if (state.playHistoryUnavailable) {
+      state.mode = "teach";
+      state.restoreNotice = state.restoreNotice ||
+        "حُفظت الوضعية، لكن سجل النقلات غير مكتمل؛ استُعيدت للدراسة ولا يمكن متابعة المباراة السابقة بأمان.";
+    }
+    state.gameClaim = normalizeSavedClaim(savedV2.gameClaim);
+    state.gameStatus = typeof savedV2.gameStatus === "string" ? savedV2.gameStatus : null;
+    if (!state.gameStatus && state.gameClaim) state.gameStatus = state.gameClaim.claim;
+    if (savedV2.lastMove && /^[a-h][1-8]$/.test(savedV2.lastMove.from) &&
+        /^[a-h][1-8]$/.test(savedV2.lastMove.to)) {
+      state.lastMove = savedV2.lastMove;
+    } else if (Array.isArray(state.history) && state.history.length) {
+      const last = state.history[state.history.length - 1];
+      state.lastMove = {from: last.slice(0, 2), to: last.slice(2, 4)};
+    }
+    applySavedGameUi();
+    return;
+  }
+
+  let legacy = null;
+  try {
+    const rawV1 = localStorage.getItem(LEGACY_GAME_STORAGE_KEY);
+    if (!rawV1) return;
+    legacy = JSON.parse(rawV1);
+  } catch (_) {
+    state.restoreNotice = "تعذر قراءة النسخة المحفوظة القديمة؛ لم تُحذف بياناتها.";
+    return;
+  }
+  if (!legacy || typeof legacy.fen !== "string" || legacy.fen.length > 160) {
+    state.restoreNotice = "تعذر التحقق من الوضعية القديمة؛ لم تُحذف نسخة التخزين الأصلية.";
+    return;
+  }
+
+  const startFen = typeof legacy.startFen === "string" ? legacy.startFen : START_FEN;
+  const moves = Array.isArray(legacy.moves) ? legacy.moves : null;
+  const replayable = startFen === START_FEN &&
+    moves !== null &&
+    moves.length <= MAX_GAME_HISTORY_PLY &&
+    moves.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move));
+
+  state.fen = legacy.fen;
+  state.mode = replayable && legacy.mode === "play" ? "play" : "teach";
+  state.history = replayable ? moves.slice() : null;
+  state.playHistoryUnavailable = !replayable;
+  state.restoreNotice = replayable
+    ? "تم ترحيل المباراة القديمة مع سجل نقلاتها؛ احتُفظ بنسخة v1 الأصلية للاسترداد."
+    : "استُعيدت الوضعية القديمة للدراسة فقط؛ لا يتوفر سجل نقلات موثوق أو أن نقطة البداية غير قياسية، ولذلك لم تُستكمل المباراة.";
+
+  const oldClaim = normalizeSavedClaim(legacy.claim);
+  if (oldClaim) {
+    state.gameClaim = oldClaim;
+    state.gameStatus = oldClaim.claim;
+  }
+  if (replayable && moves.length) {
+    const last = moves[moves.length - 1];
+    state.lastMove = {from: last.slice(0, 2), to: last.slice(2, 4)};
+  } else if (legacy.lastMove && /^[a-h][1-8]$/.test(legacy.lastMove.from) &&
+      /^[a-h][1-8]$/.test(legacy.lastMove.to)) {
+    state.lastMove = legacy.lastMove;
+  }
+  applySavedGameUi();
+  persistGameState();
+}
+
+function renderGameHistory() {
+  const list = $("game-moves");
+  if (!list) return;
+  list.replaceChildren();
+  if (!Array.isArray(state.history) || !state.history.length) {
+    const empty = document.createElement("li");
+    empty.className = "muted";
+    empty.textContent = state.playHistoryUnavailable
+      ? "سجل النقلات السابق غير مكتمل"
+      : "لم تبدأ المباراة بعد";
+    list.appendChild(empty);
+    return;
+  }
+  for (let i = 0; i < state.history.length; i += 2) {
+    const item = document.createElement("li");
+    const number = Math.floor(i / 2) + 1;
+    item.textContent = String(number) + ". " + state.history[i] +
+      (state.history[i + 1] ? "   " + state.history[i + 1] : "   …");
+    list.appendChild(item);
+  }
+  list.scrollTop = list.scrollHeight;
 }
 
 function fenPieces(fen) {
@@ -153,6 +270,10 @@ function cancelActiveRequest() {
   state.requestId += 1;
   state.busy = false;
   $("busy").hidden = true;
+  const cancelledBestMove = state.bestMoveBusy;
+  state.bestMoveBusy = false;
+  if (cancelledBestMove) clearBestMove("تم إلغاء تحليل أفضل نقلة.");
+  updateBestMoveButton();
   if (activeId !== null) {
     postJson("/api/cancel", {clientId: CLIENT_ID, requestId: activeId}).catch(() => {});
   }
@@ -167,6 +288,14 @@ function isCurrentRequest(request, fen, mode, square) {
 
 function renderBoard() {
   persistGameState();
+  renderGameHistory();
+  const resultPanel = $("game-result");
+  if (resultPanel) {
+    resultPanel.hidden = !state.gameStatus;
+    resultPanel.textContent = state.gameStatus ? terminalStatusText(state.gameStatus) : "";
+  }
+  const restoreNotice = state.restoreNotice;
+  if (restoreNotice && !state.gameStatus) $("status").textContent = restoreNotice;
   const pieces = fenPieces(state.fen);
   const legalTargets = new Set(state.mode === "play" ? state.legalMoves.map(m => m.to) : []);
   boardEl.innerHTML = "";
@@ -300,8 +429,10 @@ function groupedArrowMoves(moves) {
 function drawArrows() {
   arrowsEl.innerHTML = "";
   const visible = state.arrowsVisible && state.mode === "teach";
-  arrowLayer.style.display = visible ? "block" : "none";
-  arrowLayer.setAttribute("aria-hidden", String(!visible));
+  const bestMoveVisible = Boolean(state.bestMoveResult && state.mode === "teach");
+  arrowLayer.style.display = visible || bestMoveVisible ? "block" : "none";
+  arrowsEl.style.display = visible ? "inline" : "none";
+  arrowLayer.setAttribute("aria-hidden", String(!visible && !bestMoveVisible));
   $("arrow-alternative-hint").hidden = true;
   if (!visible || !state.moves.length || !state.selected) return;
 
@@ -408,11 +539,93 @@ function updateArrowToggle() {
   button.hidden = state.mode === "play";
   button.disabled = state.mode !== "teach" || state.moves.length === 0;
   drawArrows();
+  drawBestMoveArrow();
+}
+function updateBestMoveButton() {
+  const button = $("best-move-button");
+  if (!button) return;
+  button.textContent = state.bestMoveBusy ? "إلغاء تحليل أفضل نقلة" : "تحليل أفضل نقلة للموقف";
+  button.setAttribute("aria-pressed", String(state.bestMoveBusy));
+  button.disabled = state.mode !== "teach" || (state.busy && !state.bestMoveBusy);
+}
+function drawBestMoveArrow() {
+  if (!bestMoveLayer) return;
+  bestMoveLayer.innerHTML = "";
+  const result = state.bestMoveResult;
+  if (state.mode !== "teach" || !result || !result.from || !result.to) return;
+  const a = coord(result.from);
+  const b = coord(result.to);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.hypot(dx, dy);
+  if (!length) return;
+  const px = -dy / length;
+  const py = dx / length;
+  const start = {x: a.x + dx * 0.20 + px * 16, y: a.y + dy * 0.20 + py * 16};
+  const end = {x: b.x - dx * 0.23 + px * 16, y: b.y - dy * 0.23 + py * 16};
+  const ns = "http://www.w3.org/2000/svg";
+
+  const origin = document.createElementNS(ns, "circle");
+  origin.setAttribute("cx", a.x);
+  origin.setAttribute("cy", a.y);
+  origin.setAttribute("r", "42");
+  origin.setAttribute("class", "best-move-square best-move-origin");
+  bestMoveLayer.appendChild(origin);
+
+  const target = document.createElementNS(ns, "circle");
+  target.setAttribute("cx", b.x);
+  target.setAttribute("cy", b.y);
+  target.setAttribute("r", "44");
+  target.setAttribute("class", "best-move-square best-move-target");
+  bestMoveLayer.appendChild(target);
+
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M " + start.x + " " + start.y + " L " + end.x + " " + end.y);
+  path.setAttribute("class", "best-move-path");
+  path.setAttribute("marker-end", "url(#head-best-move)");
+  path.dataset.uci = result.uci;
+  path.setAttribute("aria-label", "أفضل نقلة للموقف " + result.uci);
+  bestMoveLayer.appendChild(path);
+}
+function clearBestMove(message) {
+  state.bestMoveResult = null;
+  const result = $("best-move-result");
+  result.className = "best-move-result empty";
+  result.textContent = message || "اضغط على الزر لعرض أفضل نقلة وتقييم المحرك والخط الرئيسي.";
+  updateArrowToggle();
+}
+function renderBestMoveResult(result) {
+  const element = $("best-move-result");
+  if (result.terminal) {
+    element.className = "best-move-result empty";
+    element.textContent = result.terminalText || "الوضعية منتهية؛ لا توجد نقلة للبحث.";
+    drawBestMoveArrow();
+    return;
+  }
+  const score = result.scoreText || "لم يتوفر تقييم متطابق مع النقلة";
+  const pv = Array.isArray(result.pv) && result.pv.length
+    ? result.pv.join("  →  ") : "لم يتوفر خط رئيسي متطابق";
+  const promotionText = result.promotion ? " · ترقية " + result.promotion.toUpperCase() : "";
+  element.className = "best-move-result";
+  element.innerHTML =
+    '<div class="best-move-result-heading"><span>النقلة المختارة</span><strong class="best-move-uci" dir="ltr">' +
+    escapeHtml(result.uci || result.bestMove) + '</strong></div>' +
+    '<div class="best-move-metrics">' +
+      '<div><span>تقييم المحرك · من منظور صاحب الدور</span><strong dir="ltr">' + escapeHtml(score) + '</strong></div>' +
+      '<div><span>عمق البحث الفعلي</span><strong dir="ltr">' + escapeHtml(result.depth || 0) + '</strong></div>' +
+    '</div>' +
+    '<p class="best-move-pv"><strong>الخط الرئيسي:</strong> <span dir="ltr">' + escapeHtml(pv) + '</span></p>' +
+    '<p class="best-move-fact"><strong>وقائع النقلة:</strong> ' + escapeHtml(result.reason || "لا توجد وقائع مباشرة إضافية.") +
+      escapeHtml(promotionText) + '</p>' +
+    '<p class="best-move-source">المصدر: ' + escapeHtml(result.source || "PyChess UCI") +
+      ' · عمق مطلوب ' + escapeHtml(result.requestedDepth || "—") + '</p>' +
+    (result.warning ? '<p class="best-move-warning">' + escapeHtml(result.warning) + '</p>' : "");
 }
 function setBusy(value) {
   state.busy = value;
   $("busy").hidden = !value;
   updateArrowToggle();
+  updateBestMoveButton();
 }
 function clearAnalysis(message) {
   state.moves = [];
@@ -428,6 +641,69 @@ function clearAnalysis(message) {
     '<div class="panel-title"><h2>تفاصيل النقلة</h2></div>' +
     '<p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>';
   updateArrowToggle();
+}
+
+async function analyzeBestMove() {
+  if (state.mode !== "teach") return;
+  if (state.bestMoveBusy) {
+    cancelActiveRequest();
+    clearBestMove("تم إلغاء تحليل أفضل نقلة.");
+    $("status").textContent = "أُلغي تحليل الوضعية كاملة.";
+    setBusy(false);
+    return;
+  }
+
+  cancelActiveRequest();
+  const request = ++state.requestId;
+  const fenAtStart = state.fen;
+  const modeAtStart = state.mode;
+  const historyAtStart = Array.isArray(state.history) ? state.history.slice() : null;
+  const controller = new AbortController();
+  state.requestController = controller;
+  state.activeRequestId = request;
+  state.bestMoveBusy = true;
+  clearBestMove("يجري البحث في جميع النقلات القانونية للموقف...");
+  $("status").textContent = "يبحث PyChess عن أفضل نقلة من كامل الوضعية...";
+  setBusy(true);
+
+  try {
+    const result = await postJson("/api/best-move", {
+      fen: fenAtStart,
+      depth: Number($("depth").value),
+      clientId: CLIENT_ID,
+      requestId: request,
+      history: historyAtStart
+    }, controller.signal);
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
+    if (result.stale) return;
+    if (result.terminal) {
+      state.bestMoveResult = null;
+      renderBestMoveResult(result);
+      updateArrowToggle();
+      $("status").textContent = result.terminalText || "الوضعية منتهية.";
+      return;
+    }
+    if (!result.uci || result.from !== result.uci.slice(0, 2) || result.to !== result.uci.slice(2, 4)) {
+      throw new Error("لم يُرجع المحرك نقلة مكتملة ومتسقة.");
+    }
+    state.bestMoveResult = result;
+    renderBestMoveResult(result);
+    updateArrowToggle();
+    $("status").textContent = "أفضل نقلة للموقف كله: " + result.uci +
+      (result.scoreText ? " · " + result.scoreText : "");
+  } catch (error) {
+    if (error.name === "AbortError" || error.stale) return;
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
+    clearBestMove(error.message);
+    $("status").textContent = error.message;
+  } finally {
+    if (request === state.requestId) {
+      if (state.activeRequestId === request) state.activeRequestId = null;
+      if (state.requestController === controller) state.requestController = null;
+      state.bestMoveBusy = false;
+      setBusy(false);
+    }
+  }
 }
 
 async function analyzeSelected() {
@@ -660,13 +936,19 @@ async function selectPlayPiece(square) {
   }
 }
 async function onSquareClick(square) {
-  if (state.busy || state.gameStatus !== null) return;
+  if (state.busy || state.gameStatus !== null || state.playHistoryUnavailable) return;
   if (state.mode === "teach") await selectEducationalPiece(square);
   else await selectPlayPiece(square);
 }
 
 async function playMove(uci) {
+  if (state.playHistoryUnavailable || state.gameStatus !== null) {
+    $("status").textContent = state.restoreNotice ||
+      "انتهت المباراة أو أن سجل النقلات غير مكتمل؛ ابدأ مباراة جديدة.";
+    return;
+  }
   cancelActiveRequest();
+  clearBestMove();
   const request = ++state.requestId;
   const oldFen = state.fen;
   const modeAtStart = state.mode;
@@ -694,6 +976,9 @@ async function playMove(uci) {
     state.fen = result.fen;
     state.history = result.history;
     state.gameStatus = result.status;
+    state.gameClaim = result.drawClaimedByEngine
+      ? {claim: result.drawClaimedByEngine.claim, move: result.drawClaimedByEngine.move || null}
+      : null;
     state.claimOptions = result.claimOptions || [];
     state.lastMove = {from: uci.slice(0, 2), to: uci.slice(2, 4)};
     if (result.engineMove) {
@@ -764,7 +1049,7 @@ function renderClaimOptions(options) {
 }
 
 async function refreshGameStatus() {
-  if (state.mode !== "play") return;
+  if (state.mode !== "play" || state.gameStatus !== null || state.playHistoryUnavailable) return;
   const request = ++state.statusRequestId;
   const fen = state.fen;
   const history = state.history;
@@ -777,7 +1062,27 @@ async function refreshGameStatus() {
     if (state.gameStatus) $("status").textContent = terminalStatusText(state.gameStatus);
     else if (state.claimOptions.length) $("status").textContent = "تتوفر مطالبة قانونية بالتعادل؛ يمكنك المطالبة أو متابعة اللعب";
   } catch (error) {
-    if (request === state.statusRequestId && !error.stale) $("status").textContent = error.message;
+    if (request === state.statusRequestId && !error.stale) {
+      const message = String(error.message || "");
+      const historyMismatch =
+        message.includes("FEN does not match the supplied game move history") ||
+        message.includes("Illegal move in history") ||
+        message.includes("history must be");
+      if (historyMismatch) {
+        state.playHistoryUnavailable = true;
+        state.mode = "teach";
+        state.history = null;
+        state.gameClaim = null;
+        state.gameStatus = null;
+        state.restoreNotice =
+          "الوضعية المحفوظة سليمة، لكن سجل النقلات لا يطابقها؛ أُبقيت الوضعية للدراسة ومنعنا متابعة المباراة بسجل غير موثوق.";
+        applySavedGameUi();
+        persistGameState();
+        renderBoard();
+      } else {
+        $("status").textContent = message;
+      }
+    }
   }
 }
 
@@ -795,6 +1100,7 @@ async function claimDraw() {
     });
     if (request !== state.statusRequestId) return;
     state.gameStatus = result.status;
+    state.gameClaim = {claim: result.claim || claim, move: result.announcedMove || (move || null)};
     state.claimOptions = [];
     renderClaimOptions([]);
     $("status").textContent = result.message || terminalStatusText(result.status);
@@ -805,6 +1111,11 @@ async function claimDraw() {
 }
 
 function setMode(mode) {
+  if (mode === "play" && state.playHistoryUnavailable) {
+    $("status").textContent = state.restoreNotice ||
+      "لا يمكن متابعة المباراة لأن سجل النقلات المحفوظ غير مكتمل؛ ابدأ مباراة جديدة.";
+    return;
+  }
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.mode = mode;
@@ -814,19 +1125,21 @@ function setMode(mode) {
   state.selectedMove = null;
   state.arrowsVisible = true;
   clearAnalysis(mode === "teach" ? "اختر قطعة من الرقعة لبدء التحليل" : "اختر قطعة بيضاء ثم مربعًا قانونيًا");
+  clearBestMove();
+  $("best-move-panel").hidden = mode !== "teach";
   $("mode-teach").classList.toggle("active", mode === "teach");
   $("mode-play").classList.toggle("active", mode === "play");
   $("mode-teach").setAttribute("aria-pressed", String(mode === "teach"));
   $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
   $("board-title").textContent = mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
   $("play-help").hidden = mode !== "play";
-  state.gameStatus = null;
   state.claimOptions = [];
   $("status").textContent = mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
     : "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
   renderClaimOptions([]);
   updateArrowToggle();
+  updateBestMoveButton();
   renderBoard();
   if (mode === "play") refreshGameStatus();
 }
@@ -837,6 +1150,9 @@ function resetBoard() {
   state.lastMove = null;
   state.history = [];
   state.gameStatus = null;
+  state.gameClaim = null;
+  state.playHistoryUnavailable = false;
+  state.restoreNotice = null;
   state.claimOptions = [];
   state.selected = null;
   state.moves = [];
@@ -844,6 +1160,7 @@ function resetBoard() {
   state.selectedMove = null;
   state.arrowsVisible = true;
   clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  clearBestMove();
   $("status").textContent = state.mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
     : "مباراة جديدة؛ أنت تلعب بالأبيض";
@@ -861,7 +1178,10 @@ $("toggle-arrows").addEventListener("click", () => {
 });
 $("reset-board").addEventListener("click", resetBoard);
 $("claim-draw").addEventListener("click", claimDraw);
+$("best-move-button").addEventListener("click", analyzeBestMove);
 $("depth").addEventListener("change", () => {
+  if (state.bestMoveBusy) cancelActiveRequest();
+  if (state.bestMoveResult) clearBestMove("تغيّر عمق البحث؛ أعد تحليل الوضعية.");
   if (state.mode === "teach" && state.selected) analyzeSelected();
 });
 
@@ -870,9 +1190,13 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
   window.__PYCHESS_TEST__ = Object.freeze({
     setPosition(fen, mode = "teach") {
       setMode(mode);
+      clearBestMove();
       state.fen = fen;
       state.history = null;
       state.gameStatus = null;
+      state.gameClaim = null;
+      state.playHistoryUnavailable = false;
+      state.restoreNotice = null;
       state.claimOptions = [];
       state.selected = null;
       state.moves = [];
@@ -887,12 +1211,16 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.fen = fen;
       state.history = history.slice();
       state.gameStatus = null;
+      state.gameClaim = null;
+      state.playHistoryUnavailable = false;
+      state.restoreNotice = null;
       state.claimOptions = [];
       renderBoard();
       if (mode === "play") refreshGameStatus();
     },
     renderMoves(fen, from, moves) {
       setMode("teach");
+      clearBestMove();
       state.fen = fen;
       state.selected = from;
       state.moves = moves;
@@ -920,7 +1248,20 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         lastMove: state.lastMove,
         history: state.history,
         gameStatus: state.gameStatus,
-        claimOptions: state.claimOptions.map(option => ({claim: option.claim, move: option.move}))
+        gameClaim: state.gameClaim,
+        playHistoryUnavailable: state.playHistoryUnavailable,
+        restoreNotice: state.restoreNotice,
+        claimOptions: state.claimOptions.map(option => ({claim: option.claim, move: option.move})),
+        bestMoveResult: state.bestMoveResult ? {
+          uci: state.bestMoveResult.uci,
+          from: state.bestMoveResult.from,
+          to: state.bestMoveResult.to,
+          scoreText: state.bestMoveResult.scoreText,
+          requestedDepth: state.bestMoveResult.requestedDepth,
+          depth: state.bestMoveResult.depth,
+          pv: state.bestMoveResult.pv,
+          promotion: state.bestMoveResult.promotion
+        } : null
       };
     }
   });
@@ -929,7 +1270,8 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
 restoreGameState();
 renderBoard();
 updateArrowToggle();
-if (state.mode === "play") refreshGameStatus();
+updateBestMoveButton();
+if (state.mode === "play" && state.gameStatus === null && !state.playHistoryUnavailable) refreshGameStatus();
 fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
 }).catch(() => {

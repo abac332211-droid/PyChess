@@ -114,6 +114,11 @@
       <section id="play-help" class="panel-block play-help" hidden>
         <h2>طريقة اللعب</h2>
         <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. يحتفظ التطبيق بتاريخ النقلات للتحقق من التكرار. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
+        <div class="game-history">
+          <h3>سجل المباراة</h3>
+          <ol id="game-moves" class="game-moves"><li class="muted">لم تبدأ المباراة بعد</li></ol>
+        </div>
+        <p id="game-result" class="game-result" role="status" aria-live="polite" hidden></p>
         <select id="claim-option" class="claim-option" aria-label="نوع مطالبة التعادل" hidden></select>
         <button id="claim-draw" class="button secondary claim-button" type="button" hidden>مطالبة بالتعادل</button>
       </section>

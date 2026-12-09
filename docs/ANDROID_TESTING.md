@@ -21,7 +21,7 @@ translator, and allows a longer cold boot. This mode is slower than hardware
 acceleration; a successful build/upload must not be reported as a successful
 emulator test unless the instrumentation step itself passes.
 
-The workflow artifact is named pychess-android-debug-<commit SHA> and
+The workflow also verifies that the packaged Android copies of\n`index.html`, `app.js`, and `style.css` are byte-identical to the PWA\nfiles under `web/`. This prevents a browser-only feature from silently\nbeing omitted from the APK.\n\nThe workflow artifact is named pychess-android-debug-<commit SHA> and
 contains app-debug.apk, its SHA-256 checksum, and test reports. The APK is an
 experimental debug build, not a signed stable release.
 

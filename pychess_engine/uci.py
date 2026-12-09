@@ -16,6 +16,10 @@ _GO_KEYWORDS = {
     "movestogo", "depth", "nodes", "mate", "movetime", "infinite",
 }
 
+_MAX_UCI_TIME_MS = 86_400_000  # 24 hours
+_MAX_UCI_NODES = (1 << 63) - 1
+_MAX_MOVE_OVERHEAD_MS = 5_000
+
 
 class EngineState:
     def __init__(self):
@@ -57,6 +61,22 @@ def parse_go(pos, parts, move_overhead_ms=30):
             value = int(raw_value)
             if (token in ("depth", "nodes", "mate") and value < 1) or value < 0:
                 raise ValueError(f"Out-of-range value for go parameter: {token}")
+
+            limits = {
+                "depth": MAX_PLY,
+                "mate": MAX_PLY,
+                "nodes": _MAX_UCI_NODES,
+                "movestogo": MAX_PLY,
+                "movetime": _MAX_UCI_TIME_MS,
+                "wtime": _MAX_UCI_TIME_MS,
+                "btime": _MAX_UCI_TIME_MS,
+                "winc": _MAX_UCI_TIME_MS,
+                "binc": _MAX_UCI_TIME_MS,
+            }
+            if value > limits[token]:
+                raise ValueError(
+                    f"Out-of-range value for go parameter: {token} (max {limits[token]})"
+                )
             args[token] = value
             i += 2
         elif token == "searchmoves":
@@ -95,7 +115,11 @@ def parse_go(pos, parts, move_overhead_ms=30):
     depth = args["depth"] if "depth" in args else MAX_PLY
     raw_mate = args.get("mate")
     mate_limit = raw_mate if raw_mate is not None else None
-    overhead = max(0, int(move_overhead_ms))
+    overhead = int(move_overhead_ms)
+    if not 0 <= overhead <= _MAX_MOVE_OVERHEAD_MS:
+        raise ValueError(
+            f"Move Overhead must be between 0 and {_MAX_MOVE_OVERHEAD_MS} milliseconds"
+        )
 
     result = {
         "depth": depth, "time": 2.0, "node_limit": args.get("nodes"),
@@ -305,7 +329,14 @@ def handle_setoption(engine, tokens, error_stream=None):
         engine.ponder = value.lower() in ("true", "1")
     elif name == "move overhead":
         try:
-            engine.move_overhead_ms = max(0, int(value))
+            requested = int(value)
+            if requested < 0 or requested > _MAX_MOVE_OVERHEAD_MS:
+                print(
+                    f"info string Move Overhead={requested} out of bounds "
+                    f"[0, {_MAX_MOVE_OVERHEAD_MS}]; clamping",
+                    file=error_stream,
+                )
+            engine.move_overhead_ms = max(0, min(requested, _MAX_MOVE_OVERHEAD_MS))
         except ValueError:
             pass
     elif name == "evalfile":
@@ -314,7 +345,7 @@ def handle_setoption(engine, tokens, error_stream=None):
             engine.tt.clear()
             print("info string EvalFile cleared; default evaluation restored", file=error_stream)
         elif load_eval_file(value):
-            # Cached search scores depend on the active evaluation parameters.
+            # Cached scores depend on the active evaluation parameters.
             engine.tt.clear()
 
 

@@ -220,3 +220,11 @@ button, select { font: inherit; }
   font: inherit;
 }
 .claim-button { width: 100%; margin-top: 8px; min-height: 44px; }
+
+.play-help { margin-block: 12px; }
+.game-history, .game-result { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.game-history h3 { margin: 0 0 8px; font-size: 13px; }
+.game-moves { display: grid; grid-template-columns: 1fr; gap: 5px; max-height: 180px; overflow-y: auto; padding: 0 22px 0 0; margin: 0; }
+.game-moves li { color: #344c40; direction: ltr; text-align: left; font-size: 12px; font-variant-numeric: tabular-nums; }
+.game-moves .muted { color: #87928b; direction: rtl; text-align: right; list-style: none; }
+.game-result { border-top: 0; padding: 9px; background: #eef5ef; color: #285b3e; font-weight: 700; }

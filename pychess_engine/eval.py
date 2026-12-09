@@ -1,4 +1,4 @@
-import importlib.util
+import ast
 import math
 import sys
 from .constants import (
@@ -99,18 +99,131 @@ def reset_eval_defaults():
     CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
 
 
+MAX_EVAL_FILE_BYTES = 256 * 1024
+MAX_EVAL_AST_NODES = 20_000
+_EVAL_ASSIGNMENTS = {"PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"}
+
+
+def _safe_evalfile_value(node):
+    """Evaluate bounded literal containers and sequence repetition only."""
+    if isinstance(node, ast.DictComp):
+        # Permit only: {p: [literal_number] * 64 for p in "PNBRQK"}.
+        # No nested comprehensions or general expressions are evaluated.
+        if len(node.generators) != 1:
+            raise ValueError("EvalFile dictionary comprehensions must have one generator")
+        generator = node.generators[0]
+        if (
+            generator.is_async
+            or generator.ifs
+            or not isinstance(generator.target, ast.Name)
+            or not isinstance(generator.iter, ast.Constant)
+            or generator.iter.value != "PNBRQK"
+            or not isinstance(node.key, ast.Name)
+            or node.key.id != generator.target.id
+        ):
+            raise ValueError("EvalFile dictionary comprehension is not the permitted PST pattern")
+
+        sequence, count = _safe_sequence_repetition(node.value)
+        return {piece: list(sequence * count) for piece in "PNBRQK"}
+
+    if isinstance(node, ast.Dict):
+        result = {}
+        for key_node, value_node in zip(node.keys, node.values):
+            if key_node is None:
+                raise ValueError("EvalFile dictionary unpacking is not permitted")
+            key = _safe_evalfile_value(key_node)
+            if key in result:
+                raise ValueError("EvalFile literal dictionary has duplicate keys")
+            result[key] = _safe_evalfile_value(value_node)
+        return result
+    if isinstance(node, ast.List):
+        return [_safe_evalfile_value(item) for item in node.elts]
+    if isinstance(node, ast.Tuple):
+        return tuple(_safe_evalfile_value(item) for item in node.elts)
+    if isinstance(node, ast.BinOp):
+        sequence, count = _safe_sequence_repetition(node)
+        return list(sequence * count)
+
+    # literal_eval rejects calls, names, attributes, imports, and all other
+    # executable expressions. In particular, it does not evaluate ** or calls.
+    return ast.literal_eval(node)
+
+
+def _safe_sequence_repetition(node):
+    """Accept a literal list/tuple repeated only enough to form one PST (<=64)."""
+    if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.Mult):
+        raise ValueError("EvalFile repetition must use a literal list/tuple and multiplication")
+    if isinstance(node.left, (ast.List, ast.Tuple)):
+        sequence_node, count_node = node.left, node.right
+    elif isinstance(node.right, (ast.List, ast.Tuple)):
+        sequence_node, count_node = node.right, node.left
+    else:
+        raise ValueError("EvalFile repetition must use a literal list/tuple")
+    if (
+        not isinstance(count_node, ast.Constant)
+        or type(count_node.value) is not int
+        or not 0 <= count_node.value <= 64
+    ):
+        raise ValueError("EvalFile repetition count must be an integer in [0, 64]")
+    # Parse the sequence with literal_eval directly: elements cannot contain
+    # comprehensions or nested computations which could expand recursively.
+    sequence = ast.literal_eval(sequence_node)
+    if not isinstance(sequence, (list, tuple)) or not sequence:
+        raise ValueError("EvalFile repetition source must be a non-empty literal list")
+    if not all(
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        for value in sequence
+    ):
+        raise ValueError("EvalFile PST repetition source must contain numeric literals only")
+    if len(sequence) * count_node.value > 64:
+        raise ValueError("EvalFile repetition cannot expand beyond 64 table entries")
+    return sequence, count_node.value
+
+def _read_evalfile_data(path):
+    with open(path, "rb") as handle:
+        payload = handle.read(MAX_EVAL_FILE_BYTES + 1)
+    if len(payload) > MAX_EVAL_FILE_BYTES:
+        raise ValueError(f"EvalFile exceeds {MAX_EVAL_FILE_BYTES} bytes")
+    source = payload.decode("utf-8")
+    tree = ast.parse(source, filename=str(path), mode="exec")
+    if sum(1 for _ in ast.walk(tree)) > MAX_EVAL_AST_NODES:
+        raise ValueError(f"EvalFile exceeds {MAX_EVAL_AST_NODES} syntax nodes")
+
+    staged = {}
+    for index, statement in enumerate(tree.body):
+        if (
+            index == 0
+            and isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Constant)
+            and isinstance(statement.value.value, str)
+        ):
+            continue  # Optional module docstring.
+        if (
+            not isinstance(statement, ast.Assign)
+            or len(statement.targets) != 1
+            or not isinstance(statement.targets[0], ast.Name)
+        ):
+            raise ValueError(
+                "EvalFile accepts only literal assignments; imports, calls and executable statements are forbidden"
+            )
+        name = statement.targets[0].id
+        if name not in _EVAL_ASSIGNMENTS:
+            raise ValueError(f"Unsupported EvalFile assignment: {name}")
+        if name in staged:
+            raise ValueError(f"Duplicate EvalFile assignment: {name}")
+        staged[name] = _safe_evalfile_value(statement.value)
+    missing = _EVAL_ASSIGNMENTS.difference(staged)
+    if missing:
+        raise ValueError(f"Missing EvalFile assignments: {', '.join(sorted(missing))}")
+    return staged
+
+
 def load_eval_file(path):
     global CURRENT_VALUES_MG, CURRENT_VALUES_EG, CURRENT_PST_MG, CURRENT_PST_EG
     try:
-        spec = importlib.util.spec_from_file_location("_tuned_eval", path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot load {path}")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        # Never import/execute a tuning file. Accept only bounded literal data.
+        source_data = _read_evalfile_data(path)
         required = "PNBRQK"
-        for name in ("PIECE_VALUES_MG", "PIECE_VALUES_EG", "PST_MG", "PST_EG"):
-            if not hasattr(mod, name):
-                raise ValueError(f"Missing {name}")
 
         def valid_number(value, minimum, maximum):
             return (
@@ -122,7 +235,7 @@ def load_eval_file(path):
 
         staged_values = []
         for name in ("PIECE_VALUES_MG", "PIECE_VALUES_EG"):
-            source = getattr(mod, name)
+            source = source_data[name]
             if not isinstance(source, dict):
                 raise ValueError(f"{name} must be a mapping")
             staged = {}
@@ -137,7 +250,7 @@ def load_eval_file(path):
 
         staged_tables = []
         for name in ("PST_MG", "PST_EG"):
-            source = getattr(mod, name)
+            source = source_data[name]
             if not isinstance(source, dict):
                 raise ValueError(f"{name} must be a mapping")
             staged = {}
@@ -156,7 +269,7 @@ def load_eval_file(path):
         # Mutate global evaluation state only after every value and table passed.
         CURRENT_VALUES_MG, CURRENT_VALUES_EG = staged_values
         CURRENT_PST_MG, CURRENT_PST_EG = staged_tables
-        print(f"info string loaded eval from {path}", file=sys.stderr)
+        print(f"info string loaded EvalFile data from {path}", file=sys.stderr)
         return True
     except Exception as exc:
         print(f"info string eval load failed: {exc}", file=sys.stderr)
