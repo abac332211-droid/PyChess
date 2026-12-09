@@ -181,6 +181,11 @@ def main():
             })();""")
             invalid_history_page = invalid_history_context.new_page()
             invalid_history_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            invalid_history_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
+                "return s.mode === 'teach' && s.playHistoryUnavailable; }",
+                timeout=120000,
+            )
             invalid_history_snapshot = invalid_history_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert invalid_history_snapshot["mode"] == "teach", invalid_history_snapshot
             assert invalid_history_snapshot["playHistoryUnavailable"] is True, invalid_history_snapshot
@@ -203,6 +208,11 @@ def main():
             })();""")
             mismatch_page = mismatch_context.new_page()
             mismatch_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            mismatch_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
+                "return s.mode === 'teach' && s.playHistoryUnavailable; }",
+                timeout=120000,
+            )
             mismatch_snapshot = mismatch_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert mismatch_snapshot["mode"] == "teach", mismatch_snapshot
             assert mismatch_snapshot["playHistoryUnavailable"] is True, mismatch_snapshot
@@ -225,6 +235,11 @@ def main():
             })();""")
             invalid_claim_page = invalid_claim_context.new_page()
             invalid_claim_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            invalid_claim_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
+                "return s.mode === 'teach' && s.playHistoryUnavailable; }",
+                timeout=120000,
+            )
             invalid_claim_snapshot = invalid_claim_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert invalid_claim_snapshot["mode"] == "teach", invalid_claim_snapshot
             assert invalid_claim_snapshot["playHistoryUnavailable"] is True, invalid_claim_snapshot
@@ -246,6 +261,11 @@ def main():
             })();""")
             invalid_terminal_page = invalid_terminal_context.new_page()
             invalid_terminal_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            invalid_terminal_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
+                "return s.mode === 'teach' && s.playHistoryUnavailable; }",
+                timeout=120000,
+            )
             invalid_terminal_snapshot = invalid_terminal_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert invalid_terminal_snapshot["mode"] == "teach", invalid_terminal_snapshot
             assert invalid_terminal_snapshot["playHistoryUnavailable"] is True, invalid_terminal_snapshot
