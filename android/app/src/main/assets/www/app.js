@@ -124,7 +124,8 @@ function restoreGameState() {
        savedV2.history.length <= MAX_GAME_HISTORY_PLY &&
        savedV2.history.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move)));
     const savedStartFen = savedV2.startFen === undefined ? START_FEN : savedV2.startFen;
-    const startFenValid = typeof savedStartFen === "string" && savedStartFen.length <= 160;
+    const startFenValid = typeof savedStartFen === "string" &&
+      savedStartFen.length > 0 && savedStartFen.length <= 160;
     state.gameStartFen = startFenValid ? savedStartFen : START_FEN;
     state.fen = savedV2.fen;
     state.mode = validMode ? savedV2.mode : "teach";
@@ -171,7 +172,7 @@ function restoreGameState() {
   }
 
   const startFen = typeof legacy.startFen === "string" ? legacy.startFen : START_FEN;
-  const startFenValid = startFen.length <= 160;
+  const startFenValid = startFen.length > 0 && startFen.length <= 160;
   const moves = Array.isArray(legacy.moves) ? legacy.moves : null;
   const replayable = startFenValid &&
     moves !== null &&
@@ -185,7 +186,7 @@ function restoreGameState() {
   state.playHistoryUnavailable = !replayable;
   state.restoreNotice = replayable
     ? "تم ترحيل المباراة القديمة مع سجل نقلاتها؛ احتُفظ بنسخة v1 الأصلية للاسترداد."
-    : "استُعيدت الوضعية القديمة للدراسة فقط؛ لا يتوفر سجل نقلات موثوق أو أن نقطة البداية غير قياسية، ولذلك لم تُستكمل المباراة.";
+    : "استُعيدت الوضعية القديمة للدراسة فقط؛ سجل النقلات أو نقطة بدايته غير صالحين أو غير مكتملين، ولذلك لم تُستكمل المباراة.";
 
   const oldClaim = normalizeSavedClaim(legacy.claim);
   if (oldClaim) {
