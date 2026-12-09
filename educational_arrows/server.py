@@ -58,7 +58,7 @@ def build_uci_position_command(
     if expected_fen is not None and position.to_fen() != expected_fen:
         raise ValueError("FEN does not match the supplied complete move history")
 
-    command = "position startpos" if start_fen == START_FEN else "position fen " + " ".join(initial_fields)
+    command = "position fen " + " ".join(initial_fields)
     if normalized:
         command += " moves " + " ".join(normalized)
     return command
@@ -696,8 +696,12 @@ class EngineBridge:
 
     def best_move(
         self, fen: str, depth: int = 4, client_id=None, request_id=None,
-        history=None, start_fen=None,
+        history=None, start_fen=None, moves=None,
     ) -> str | None:
+        if history is not None and moves is not None and history != moves:
+            raise ValueError("history and moves aliases must contain the same move list")
+        if history is None:
+            history = moves
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
@@ -717,9 +721,13 @@ class EngineBridge:
 
     def best_move_analysis(
         self, fen: str, depth: int = 4, client_id=None, request_id=None,
-        history=None, start_fen=None,
+        history=None, start_fen=None, moves=None,
     ) -> dict:
         """Return one unrestricted root move and its matching single-PV UCI info."""
+        if history is not None and moves is not None and history != moves:
+            raise ValueError("history and moves aliases must contain the same move list")
+        if history is None:
+            history = moves
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
@@ -814,7 +822,7 @@ def analyze_payload(payload: dict) -> dict:
     depth = parse_request_depth(payload, DEFAULT_DEPTH)
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
-    pos, history = _game_position(fen, payload.get("history"), start_fen)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
     origin = square_index(square)
     piece = pos.board[origin]
     if piece == ".":
@@ -846,6 +854,62 @@ class DrawClaimError(Exception):
     pass
 
 
+def _payload_history(payload: dict):
+    """Read the current history field or the legacy UCI-move-list alias."""
+    if "history" in payload and "moves" in payload:
+        if payload["history"] != payload["moves"]:
+            raise ValueError("history and moves aliases must contain the same move list")
+        return payload["history"]
+    return payload.get("history", payload.get("moves"))
+
+
+def replay_game_history(moves, start_fen: str = START_FEN):
+    """Compatibility API: replay a complete UCI history from its declared origin."""
+    if moves is None:
+        raise ValueError("A complete game history is required")
+    if not isinstance(moves, list) or len(moves) > MAX_GAME_HISTORY_PLY:
+        raise ValueError(f"Game history is too long or invalid (maximum {MAX_GAME_HISTORY_PLY} plies)")
+    position = Position(start_fen, strict_fen=True)
+    normalized = []
+    for index, token in enumerate(moves):
+        if not isinstance(token, str):
+            raise ValueError(f"Invalid UCI move at history index {index}")
+        if position.automatic_draw_status() is not None:
+            raise ValueError("Game history contains moves after the game already ended")
+        move = uci_to_move(position, token)
+        if move is None:
+            raise ValueError(f"Illegal UCI move at history index {index}: {token}")
+        canonical = move_to_uci(move)
+        position.make_move(move)
+        normalized.append(canonical)
+    return position, normalized
+
+
+def automatic_game_status(position: Position):
+    """Compatibility wrapper for checkmate/stalemate and automatic draw results."""
+    return position.automatic_draw_status()
+
+
+def draw_claim_options(position: Position) -> dict:
+    """Expose the legacy claimable/claimMoves shape without weakening rule checks."""
+    claimable = {"threefold": False, "fiftyMove": False}
+    claim_moves = {"threefold": [], "fiftyMove": []}
+    if automatic_game_status(position) is not None:
+        return {"claimable": claimable, "claimMoves": claim_moves}
+    for option in position.draw_claim_options():
+        if option["claim"] == "threefold_repetition":
+            key = "threefold"
+        elif option["claim"] == "fifty_moves":
+            key = "fiftyMove"
+        else:
+            continue
+        if option["move"] is None:
+            claimable[key] = True
+        else:
+            claim_moves[key].append(option["move"])
+    return {"claimable": claimable, "claimMoves": claim_moves}
+
+
 def _request_start_fen(payload: dict) -> str:
     start_fen = payload.get("startFen", START_FEN)
     if not isinstance(start_fen, str) or not start_fen or len(start_fen) > 160:
@@ -861,34 +925,70 @@ def _game_position(fen: str, history, start_fen: str = START_FEN):
         raise ValueError("startFen must be a non-empty FEN string of at most 160 characters")
     if history is None:
         return Position(fen, strict_fen=True), None
-    origin = Position(start_fen, strict_fen=True)
-    if not isinstance(history, list) or len(history) > MAX_GAME_HISTORY_PLY:
-        raise ValueError(
-            f"history must be a UCI move list of at most {MAX_GAME_HISTORY_PLY} plies"
-        )
-    pos = origin
-    copied = []
-    for index, token in enumerate(history):
-        if not isinstance(token, str):
-            raise ValueError(f"history[{index}] must be a UCI move string")
-        if pos.automatic_draw_status() is not None:
-            raise ValueError("Game history contains moves after the game already ended")
-        move = uci_to_move(pos, token)
-        if move is None:
-            raise ValueError(f"Illegal move in history[{index}]: {token}")
-        normalized = move_to_uci(move)
-        pos.make_move(move)
-        copied.append(normalized)
+    pos, copied = replay_game_history(history, start_fen=start_fen)
     if pos.to_fen() != fen:
         raise ValueError("FEN does not match the supplied game move history")
     return pos, copied
 
 
 def _game_status(pos):
-    automatic = pos.automatic_draw_status()
+    automatic = automatic_game_status(pos)
     return {
         "status": automatic,
         "claimOptions": pos.draw_claim_options() if automatic is None else [],
+    }
+
+
+def game_state_payload(payload: dict) -> dict:
+    """Compatibility endpoint shape used by clients predating /api/status."""
+    fen = payload.get("fen", START_FEN)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    start_fen = _request_start_fen(payload)
+    history = _payload_history(payload)
+    pos, normalized = _game_position(fen, history, start_fen)
+    status = automatic_game_status(pos)
+    claim = payload.get("claim")
+    if claim is not None:
+        if not isinstance(claim, dict):
+            raise ValueError("claim must be a claim record")
+        kind = claim.get("kind")
+        move = claim.get("intendedMove")
+        translated = {
+            "threefold": "threefold_repetition",
+            "threefold_repetition": "threefold_repetition",
+            "fiftyMove": "fifty_moves",
+            "fifty_moves": "fifty_moves",
+        }.get(kind)
+        if translated is None or (move is not None and not isinstance(move, str)):
+            raise ValueError("Invalid saved draw claim")
+        options = pos.draw_claim_options()
+        if status is not None or not any(
+            option["claim"] == translated and option["move"] == move
+            for option in options
+        ):
+            raise ValueError("Saved claimed draw is not valid in this position")
+        status = "threefold_claim" if translated == "threefold_repetition" else "fifty_moves_claim"
+    legacy_claims = draw_claim_options(pos)
+    messages = {
+        "checkmate": "انتهت المباراة بكش مات",
+        "stalemate": "وصلت المباراة إلى جمود",
+        "dead_position": "تعادل تلقائي: وضعية ميتة",
+        "fivefold_repetition": "تعادل تلقائي: تكررت الوضعية خمس مرات",
+        "seventyfive_moves": "تعادل تلقائي: اكتملت خمس وسبعون نقلة لكل لاعب دون أخذ أو تحريك بيدق",
+        "threefold_claim": "تم قبول مطالبة التعادل بالتكرار الثلاثي",
+        "fifty_moves_claim": "تم قبول مطالبة التعادل بقاعدة الخمسين نقلة",
+    }
+    return {
+        "fen": pos.to_fen(),
+        "startFen": start_fen,
+        "history": normalized,
+        "moves": normalized,
+        "status": status,
+        "message": messages.get(status),
+        "claimable": legacy_claims["claimable"],
+        "claimMoves": legacy_claims["claimMoves"],
+        "claim": claim,
     }
 
 
@@ -927,7 +1027,7 @@ def best_move_payload(payload: dict) -> dict:
     depth = parse_request_depth(payload, DEFAULT_DEPTH)
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
-    pos, history = _game_position(fen, payload.get("history"), start_fen)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
 
     terminal = pos.automatic_draw_status()
     legal_moves = pos.legal_moves()
@@ -1019,11 +1119,12 @@ def game_status_payload(payload: dict) -> dict:
     if not isinstance(fen, str):
         raise ValueError("fen must be a string")
     start_fen = _request_start_fen(payload)
-    pos, history = _game_position(fen, payload.get("history"), start_fen)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
     return {
         "fen": pos.to_fen(),
         "startFen": start_fen,
         "history": history,
+        "moves": history,
         **_game_status(pos),
     }
 
@@ -1039,7 +1140,7 @@ def claim_draw_payload(payload: dict) -> dict:
     if move is not None and not isinstance(move, str):
         raise ValueError("move must be a UCI string")
     start_fen = _request_start_fen(payload)
-    pos, history = _game_position(fen, payload.get("history"), start_fen)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
     if pos.turn != "w":
         raise DrawClaimError("Only the human player's turn can claim a draw")
     options = pos.draw_claim_options()
@@ -1069,7 +1170,7 @@ def play_payload(payload: dict) -> dict:
     depth = parse_request_depth(payload, 4)
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
-    pos, history = _game_position(fen, payload.get("history"), start_fen)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
     terminal = pos.automatic_draw_status()
     if terminal is not None:
         raise GameFinishedError(terminal)
