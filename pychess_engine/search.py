@@ -5,14 +5,30 @@ import time
 
 from . import eval as eval_mod
 from .constants import INF, MATE, MATE_THRESHOLD, MAX_PLY, HISTORY_CAP, Z_TURN, Z_EP, Z_RULE50, has_legal_ep_capture
-from .position import move_to_uci
+from .position import move_to_uci, repetition_context_reset
 from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 
 
-def transposition_key(pos):
-    """Key TT scores by board identity and the halfmove-clock draw horizon."""
+def transposition_key(pos, ply=0):
+    """Key TT scores by board, rule-50 clock, reversible history and search-root split."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
-    return pos.hash ^ Z_RULE50[rule50]
+    ply_key = (max(0, int(ply)) * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+    return pos.hash ^ Z_RULE50[rule50] ^ pos.rep_context ^ ply_key
+
+
+def root_automatic_draw_reason(pos, legal_moves=None):
+    """Return a mandatory root draw, leaving threefold/50-move claims optional."""
+    if legal_moves is None:
+        legal_moves = pos.legal_moves()
+    if not legal_moves:
+        return None  # Checkmate/stalemate take precedence and are handled separately.
+    if pos.is_insufficient_material():
+        return "insufficient material"
+    if pos.repetition_count() >= 5:
+        return "fivefold repetition"
+    if pos.halfmove >= 150:
+        return "seventy-five-move rule"
+    return None
 
 
 @dataclass
@@ -221,9 +237,13 @@ class Searcher:
         moves = self.pos.legal_moves()
         if not moves:
             return -MATE + ply if in_check else 0
-        if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+        if (
+            self.pos.is_insufficient_material()
+            or self.pos.halfmove >= 150
+            or (ply == 0 and self.pos.repetition_count() >= 5)
+        ):
             if ply == 0:
-                self._set_root_fallback_best(moves)
+                self.best = None
             return 0
         if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
             return 0
@@ -238,7 +258,7 @@ class Searcher:
 
         tt_score, tt_move = (None, None)
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
-            tt_score, tt_move = self.tt.probe(transposition_key(self.pos), depth, alpha, beta, ply)
+            tt_score, tt_move = self.tt.probe(transposition_key(self.pos, ply), depth, alpha, beta, ply)
             # عند الاقتراب من قاعدة الـ 50 نقلة نستخدم tt_move للترتيب فقط دون قطع بنتيجة مخزنة قديمة
             if ply > 0 and tt_score is not None and self.pos.halfmove < 90:
                 return tt_score
@@ -248,6 +268,7 @@ class Searcher:
                 and self.pos.evaluate() >= beta):
             saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
             saved_hm, saved_floor = self.pos.halfmove, self.pos.rep_floor
+            saved_rep_context = self.pos.rep_context
             flipped = saved_h ^ Z_TURN ^ (
                 Z_EP[saved_ep % 8]
                 if saved_ep >= 0 and has_legal_ep_capture(self.pos.board, saved_t, saved_ep)
@@ -257,12 +278,14 @@ class Searcher:
             self.pos.ep = -1
             self.pos.halfmove = saved_hm + 1
             self.pos.hash = flipped
+            self.pos.rep_context = repetition_context_reset(flipped)
             self.pos.history.append(flipped)
             self.pos.rep_floor = len(self.pos.history) - 1
             s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
             self.pos.history.pop()
             self.pos.rep_floor = saved_floor
             self.pos.turn, self.pos.ep, self.pos.halfmove, self.pos.hash = saved_t, saved_ep, saved_hm, saved_h
+            self.pos.rep_context = saved_rep_context
             if self.stop:
                 return 0
             if s >= beta:
@@ -318,7 +341,7 @@ class Searcher:
 
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
             flag = TT_UPPER if best_score <= orig_alpha else (TT_LOWER if best_score >= beta else TT_EXACT)
-            self.tt.store(transposition_key(self.pos), depth, best_score, flag, best_move, ply)
+            self.tt.store(transposition_key(self.pos, ply), depth, best_score, flag, best_move, ply)
         return best_score
 
     def extract_pv(self, max_len=20, first_move=None):
@@ -333,7 +356,7 @@ class Searcher:
             if self.pos.hash in seen:
                 break
             seen.add(self.pos.hash)
-            m = self.tt.get_move(transposition_key(self.pos))
+            m = self.tt.get_move(transposition_key(self.pos, len(pv)))
             if m is None or m not in self.pos.legal_moves():
                 break
             pv.append(m)
@@ -374,13 +397,14 @@ class Searcher:
 
     def search_with_pv(self, max_depth=MAX_PLY, silent=False):
         max_depth = max(1, max_depth)
-        if self.node_limit is not None and self.node_limit <= 0:
-            legal = self.pos.legal_moves()
-            m0 = legal[0] if legal else None
-            return m0, ([m0] if m0 else [])
         legal_root = self.pos.legal_moves()
         if not legal_root:
             return None, []
+        if root_automatic_draw_reason(self.pos, legal_root) is not None:
+            return None, []
+        if self.node_limit is not None and self.node_limit <= 0:
+            m0 = legal_root[0]
+            return m0, [m0]
         if self.searchmoves is not None:
             legal_root = [m for m in legal_root if m in self.searchmoves]
             if not legal_root:
