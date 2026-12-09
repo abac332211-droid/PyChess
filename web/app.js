@@ -49,7 +49,7 @@ const promotionDialog = $("promotion-picker");
 
 const GAME_STORAGE_KEY = "pychess.game.v2";
 const LEGACY_GAME_STORAGE_KEY = "pychess.game.v1";
-const MAX_GAME_HISTORY_PLY = 512;
+const MAX_GAME_HISTORY_PLY = 2048;
 const UCI_MOVE_PATTERN = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
 
 function normalizeSavedClaim(claim) {
