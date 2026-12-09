@@ -729,6 +729,7 @@ function choosePromotion(moves) {
   });
 }
 async function selectPlayPiece(square) {
+  if (state.gameStatus) return;
   const fenAtStart = state.fen;
   const modeAtStart = state.mode;
   const piece = fenPieces(fenAtStart)[squareIndex(square)];
@@ -779,7 +780,7 @@ async function selectPlayPiece(square) {
   }
 }
 async function onSquareClick(square) {
-  if (state.busy) return;
+  if (state.busy || (state.mode === "play" && state.gameStatus)) return;
   if (state.mode === "teach") await selectEducationalPiece(square);
   else await selectPlayPiece(square);
 }
@@ -962,6 +963,10 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.legalMoves = [];
       state.selectedMove = null;
       state.lastMove = null;
+      $("game-result").hidden = true;
+      $("game-result").textContent = "";
+      renderGameHistory();
+      renderDrawClaims();
       renderBoard();
     },
     renderMoves(fen, from, moves) {
