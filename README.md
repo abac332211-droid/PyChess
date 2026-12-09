@@ -35,7 +35,7 @@ The browser runner's dependencies are pinned and hash-locked in requirements-bro
 - Ask the local PyChess engine over UCI for a same-depth MultiPV search restricted by searchmoves.
 - Draw arrows only for legal root moves that have an engine score and principal variation.
 - Select an arrow to inspect score, PV, observable move facts, and the best other candidate.
-- Toggle arrows, reset the position, or switch to a simple white-vs-engine play mode. Play mode honours the selected UI depth (2–5); it does not silently raise it to a hidden minimum. Promotions allow Q/R/B/N selection, and checkmate/stalemate are reported explicitly.
+- Toggle arrows, reset the position, or switch to white-vs-engine play mode. Play mode honours the selected UI depth (2–5), stores the full UCI game history under the Android-compatible `pychess.game.v1` key, and revalidates it on the server after reload. Older `{fen, mode, lastMove}` saves keep their board position; a notice explains that moves made before the history-aware update cannot be recovered for repetition claims. Threefold repetition and the 50-move rule can be claimed (including by declaring an intended next move); fivefold repetition, the 75-move rule, stalemate, checkmate and recognised insufficient-material positions end automatically. Promotions allow Q/R/B/N selection.
 
 Color bands compare candidates within the current search: first-ranked move green; score loss up to 0.40 pawns blue; up to 1.50 pawns yellow; larger loss red. Mate scores are ordered as mate outcomes rather than treated as ordinary centipawns. Scores are from the current side-to-move perspective. These bands are a presentation rule, not a universal chess-blunder definition.
 

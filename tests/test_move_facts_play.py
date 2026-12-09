@@ -74,6 +74,8 @@ class TestPlayPayload(unittest.TestCase):
     def test_terminal_checkmate_is_returned_without_engine_move(self):
         payload = {
             "fen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1",
+            "startFen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1",
+            "moves": [],
             "move": "g6g7", "depth": 2,
         }
         with patch.object(app.ENGINE, "best_move") as engine:
@@ -86,6 +88,8 @@ class TestPlayPayload(unittest.TestCase):
     def test_terminal_stalemate_is_returned_without_engine_move(self):
         payload = {
             "fen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1",
+            "startFen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1",
+            "moves": [],
             "move": "b5b6", "depth": 2,
         }
         with patch.object(app.ENGINE, "best_move") as engine:

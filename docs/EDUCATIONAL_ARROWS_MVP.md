@@ -19,7 +19,19 @@ It does not add accounts, cloud services, profiles, mobile packaging, coaching c
 - Cancellation sends stop only while its target ID remains active, waits for that search's bestmove, then sends isready and waits for readyok. A stop timeout terminates/kills and reaps the old process before the next request starts a new session. An intentional cancellation is stale (HTTP 409); a genuine engine error remains HTTP 502; an engine timeout is HTTP 504.
 - MultiPV is buffered by depth and a depth is complete only when exactly line numbers 1..effective_mpv are present at that depth. Only the highest complete depth is classified; partial groups are not final arrow rankings. UCI bestmove is independent for play-mode execution.
 - The browser checks requestId, FEN, mode and selected square after asynchronous requests. Cancellation carries client and request IDs, so an old cancellation cannot stop a newer search.
+
+- Play-mode history is stored as a complete UCI sequence in browser local storage. Each server request replays that sequence from the declared game-start FEN and rejects illegal, truncated, or FEN-mismatched histories before playing or claiming a draw.
+- The server exposes a game-state endpoint so the browser can restore and revalidate the move list after reload. A claimed draw is stored with its reason and intended move, then independently revalidated on restoration.
 - The UI uses plain HTML, CSS, and JavaScript; no frontend package manager is required.
+
+
+## Game history and draw rules
+
+The white-vs-engine play flow sends the full UCI history on every play, claim, and restore request. The browser stores the starting FEN, current FEN, and move list locally. The server reconstructs the position by replaying each move from the declared start position and confirms the resulting FEN matches; the browser cannot establish a repetition claim by supplying a FEN alone. This is local browser persistence, not a cloud account or cross-device save.
+
+Threefold repetition and the 50-move rule are claimable. The interface exposes a claim for the current position and, when a legal next move would create the required condition, a claim tied to that declared move. The intended move is not played when that claim succeeds. Fivefold repetition and the 75-move rule are automatic draws. Checkmate is evaluated before automatic draw checks so mate takes precedence; stalemate and the engine's recognised insufficient-material cases also end the game.
+
+ The browser continues using the Android app's existing `pychess.game.v1` storage key. Earlier builds stored only `{fen, mode, lastMove}`; the migration preserves the saved board and play mode, starts a new history segment at that FEN, and warns that pre-upgrade repetitions cannot be reconstructed because those moves were never persisted. The current game-history format uses UCI coordinate moves, not SAN/PGN notation. The insufficient-material detector is the repository engine's conservative implementation; the project does not claim independent exhaustive verification of every theoretically dead position or every FIDE edge case. Before asking the engine for its black reply, the server bridge sends the declared start FEN followed by the complete validated `moves` list in a UCI `position fen ... moves ...` command and verifies that replay produces the same current FEN. The engine therefore receives the reversible move history used by its repetition checks; history-sensitive transposition-table keying and mandatory root-draw behavior are tracked separately in PR #10 and should be integrated together with this change.
 
 ## Evaluation, scope, and colors
 
@@ -74,8 +86,9 @@ The educational-arrows-mvp GitHub Actions workflow runs these checks and uses Pl
 4. select d2 and assert that the arrow set now contains only d2 moves;
 5. hold a completed real-UCI response, switch to play mode, release the response, and assert that no stale arrows or move data return;
 6. validate square parity, row/column/diagonal paths, shared-ray separation, Q/R/B/N promotion choices, CSS-pixel touch target dimensions, a real Playwright touch-pointer tap selecting a UCI arrow, toggle/reset consistency, checkmate/stalemate messages and absence of JavaScript page errors;
-7. exercise a normal white move and a real engine reply;
-8. save teaching/play/mobile screenshots, evidence JSON, tested commit SHA and SHA256SUMS in a commit-named educational-arrows-mvp-evidence artifact.
+7. exercise a normal white move and a real engine reply, then reload the browser and verify the full UCI history is restored and revalidated by the server;
+8. seed the legacy Android `{fen, mode, lastMove}` storage shape, reload, and verify the board/play mode survive with a repetition-history warning;
+9. save teaching/play/mobile screenshots, evidence JSON, tested commit SHA and SHA256SUMS in a commit-named educational-arrows-mvp-evidence artifact.
 
 The workflow runs compileall, unittest, selftest, full verify and perft on Python 3.11 and 3.12. The browser evidence job runs on Python 3.12 only after the matrix succeeds. Browser dependencies are version-pinned and hash-locked in requirements-browser.txt for the Ubuntu x86_64 / CPython 3.12 evidence runner; Chromium remains a separately installed Playwright browser payload. CI installs only verified wheels with --require-hashes --only-binary=:all:. A successful Actions run for the exact tested commit and its commit-named artifact are required before screenshots can be described as verified runtime evidence.
 
@@ -85,7 +98,7 @@ The repository's committed file "شطرنج PyChess v5.4.2.txt" contains the eng
 
 ## Current MVP limitations
 
-- Play mode is a simple human-white vs engine-black flow.
+- Play mode is a local human-white vs engine-black flow. Game history is retained in that browser's local storage; it is not synced to another device or browser.
 - Search depth is configurable from 2 to 5 in the UI (server accepts 1–8). Play mode honours the selected value without a hidden minimum.
 - MultiPV is limited to the selected piece's legal root moves and to the engine's supported maximum of 64.
 - Score bands are a clear comparison heuristic; a deeper search can reorder moves.

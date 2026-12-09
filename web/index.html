@@ -100,6 +100,16 @@
       <section id="play-help" class="panel-block play-help" hidden>
         <h2>طريقة اللعب</h2>
         <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
+        <div class="game-history">
+          <h3>سجل المباراة</h3>
+          <ol id="game-moves" class="game-moves"><li class="muted">لم تبدأ المباراة بعد</li></ol>
+        </div>
+        <div id="draw-claims" class="draw-claims" aria-live="polite" hidden>
+          <h3>خيارات التعادل</h3>
+          <p>يمكن المطالبة بالتعادل عند تحقق الشروط، أما التكرار خمس مرات وقاعدة 75 نقلة فينهيان المباراة تلقائيًا.</p>
+          <div id="draw-claim-buttons" class="draw-claim-buttons"></div>
+        </div>
+        <p id="game-result" class="game-result" role="status" hidden></p>
       </section>
       <div id="busy" class="busy" hidden><span class="spinner"></span> يجري التحليل...</div>
       <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>

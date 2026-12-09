@@ -188,6 +188,33 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         except Exception as exc:
             errors.append(exc)
 
+    def test_best_move_sends_full_repetition_history_to_uci_position_command(self):
+        from educational_arrows.server import build_uci_position_command
+        from pychess_engine.position import Position, move_to_uci
+
+        moves = ["g1f3", "g8f6", "f3g1", "f6g8"] * 2
+        pos = Position(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        )
+        for uci in moves:
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == uci)
+            pos.make_move(move)
+
+        expected_command = build_uci_position_command(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            moves,
+            expected_fen=pos.to_fen(),
+        )
+        self.assertIn(" moves " + " ".join(moves), expected_command)
+        result = self.bridge.best_move(
+            pos.to_fen(),
+            depth=1,
+            moves=moves,
+            start_fen="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        )
+        self.assertEqual(result, "e2e4")
+        self.assertIn("CMD:" + expected_command, self.lines())
+
     def test_stop_waits_for_bestmove_before_isready(self):
         self.set_mode("slow")
         token = self.bridge._begin_request()

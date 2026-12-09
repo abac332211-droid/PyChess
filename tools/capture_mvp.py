@@ -232,6 +232,12 @@ def main():
             assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
             evidence["toggle_mode_reset_consistent"] = True
 
+            # Isolate the stale-response scenario from the rendering fixtures above.
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
+                {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+            )
+
             # Hold a completed real-UCI result until after mode change.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
@@ -250,7 +256,15 @@ def main():
               };
             }""")
             page.locator("#sq-e2").click()
-            page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
+            try:
+                page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=30000)
+            except Exception as exc:
+                debug = page.evaluate("""() => ({
+                  snapshot: window.__PYCHESS_TEST__.snapshot(),
+                  status: document.querySelector('#status')?.textContent,
+                  mode: document.querySelector('#board-title')?.textContent
+                })""")
+                raise AssertionError(f"Analysis fetch was not captured: {debug}") from exc
             page.locator("#mode-play").click()
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
@@ -259,7 +273,18 @@ def main():
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
             # A delayed analysis response must not undo a Reset after it was completed.
+            # The prior scenario deliberately switched to play mode; reload must
+            # restore that mode, then the test explicitly returns to teach mode
+            # before waiting for the /api/analyze request.
             page.reload(wait_until="networkidle")
+            restored_mode = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode")
+            assert restored_mode == "play", f"Expected persisted play mode after reload, got {restored_mode!r}"
+            page.locator("#mode-teach").click()
+            teach_mode = page.evaluate("""() => ({
+              mode: window.__PYCHESS_TEST__.snapshot().mode,
+              savedMode: JSON.parse(localStorage.getItem("pychess.game.v1") || "{}").mode
+            })""")
+            assert teach_mode == {"mode": "teach", "savedMode": "teach"}, teach_mode
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__delayNextAnalysis = true;
@@ -501,11 +526,74 @@ def main():
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
             evidence["stalemate_message"] = page.locator("#status").inner_text()
 
+            # Exercise the actual claim controls in the UI; the server rules
+            # are independently covered by Python tests, so this stub isolates
+            # the browser's button wiring and request contract.
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__drawClaimStub = {originalFetch, request:null};
+              window.fetch = (input, init = {}) => {
+                const url = typeof input === 'string' ? input : input.url;
+                if (url === '/api/game-state') {
+                  return Promise.resolve(new Response(JSON.stringify({
+                    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    moves:[], status:null, message:null, halfmoveClock:0, repetitionCount:3,
+                    claimable:{threefold:true,fiftyMove:false},
+                    claimMoves:{threefold:[],fiftyMove:[]}
+                  }), {status:200, headers:{'Content-Type':'application/json'}}));
+                }
+                if (url === '/api/claim') {
+                  window.__drawClaimStub.request = JSON.parse(init.body || '{}');
+                  return Promise.resolve(new Response(JSON.stringify({
+                    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    moves:[], status:'threefold_claim', message:'اختبار: تمت المطالبة بالتعادل',
+                    halfmoveClock:0, repetitionCount:3,
+                    claimable:{threefold:false,fiftyMove:false},
+                    claimMoves:{threefold:[],fiftyMove:[]},
+                    claim:{kind:'threefold',intendedMove:null}
+                  }), {status:200, headers:{'Content-Type':'application/json'}}));
+                }
+                return originalFetch(input, init);
+              };
+            }""")
+            start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
+                {"fen": start_fen},
+            )
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => !window.__PYCHESS_TEST__.snapshot().busy && document.querySelectorAll('#draw-claim-buttons button').length === 1",
+                timeout=15000,
+            )
+            page.locator("#draw-claim-buttons button").click()
+            page.wait_for_function(
+                "() => document.querySelector('#status').textContent === 'اختبار: تمت المطالبة بالتعادل'",
+                timeout=15000,
+            )
+            claim_request = page.evaluate("() => window.__drawClaimStub.request")
+            assert claim_request["kind"] == "threefold", claim_request
+            assert claim_request["moves"] == [], claim_request
+            assert claim_request["startFen"] == start_fen, claim_request
+            assert page.evaluate("() => window.__PYCHESS_TEST__.snapshot().gameStatus") == "threefold_claim"
+            evidence["draw_claim_ui"] = {
+                "button": "threefold repetition",
+                "request_kind": claim_request["kind"],
+                "accepted": True,
+            }
+            page.evaluate("""() => {
+              window.fetch = window.__drawClaimStub.originalFetch;
+              delete window.__drawClaimStub;
+            }""")
+
             # Return to the ordinary start position and verify an actual engine reply.
             page.evaluate(
-                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
                 {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
             )
+            page.locator("#mode-play").click()
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
@@ -514,6 +602,71 @@ def main():
                 timeout=120000,
             )
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
+
+            # The game log is saved locally and is revalidated by the server
+            # after a real page reload, not merely kept in transient JS state.
+            played = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert len(played["gameMoves"]) == 2, played
+            assert played["gameStartFen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            saved_game = page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v1'))")
+            assert saved_game["moves"] == played["gameMoves"], saved_game
+            saved_fen = played["fen"]
+            page.reload(wait_until="networkidle")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                """(fen) => {
+                  const snapshot = window.__PYCHESS_TEST__.snapshot();
+                  return !snapshot.busy && snapshot.fen === fen &&
+                    snapshot.gameMoves.length === 2;
+                }""",
+                arg=saved_fen,
+                timeout=15000,
+            )
+            restored = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert restored["gameMoves"] == played["gameMoves"], restored
+            assert restored["fen"] == saved_fen, restored
+            history_text = page.locator("#game-moves").inner_text()
+            assert played["gameMoves"][0] in history_text, history_text
+            assert played["gameMoves"][1] in history_text, history_text
+            evidence["game_history_survives_reload"] = {
+                "moves": restored["gameMoves"],
+                "fen_restored": restored["fen"] == saved_fen,
+                "server_revalidated": True,
+            }
+
+            # Migrate the older Android storage schema {fen, mode, lastMove}
+            # without discarding the saved board, and explicitly disclose that
+            # its pre-upgrade repetition history was never stored.
+            legacy_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+            page.evaluate(
+                """({fen}) => localStorage.setItem('pychess.game.v1', JSON.stringify({
+                  fen, mode:'play', lastMove:{from:'e2',to:'e4'}
+                }))""",
+                {"fen": legacy_fen},
+            )
+            page.reload(wait_until="networkidle")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                """(fen) => {
+                  const snapshot = window.__PYCHESS_TEST__.snapshot();
+                  return !snapshot.busy && snapshot.fen === fen &&
+                    snapshot.gameStartFen === fen && snapshot.gameMoves.length === 0 &&
+                    document.querySelector('#status').textContent.includes('سجل النقلات السابق غير متوفر');
+                }""",
+                arg=legacy_fen,
+                timeout=15000,
+            )
+            migrated = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('pychess.game.v1'))"
+            )
+            assert migrated["fen"] == legacy_fen, migrated
+            assert migrated["startFen"] == legacy_fen, migrated
+            assert migrated["moves"] == [], migrated
+            evidence["legacy_android_game_migrated"] = {
+                "fen_preserved": migrated["fen"] == legacy_fen,
+                "history_warning_shown": True,
+                "repetition_tracking_starts_at_saved_fen": True,
+            }
 
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))
