@@ -457,3 +457,22 @@ class TestSearch(unittest.TestCase):
             floor, history_len,
             "rep_floor must be one past the synthetic null hash so it cannot count as a legal repetition",
         )
+
+    def test_root_syzygy_probe_flushes_stdout_without_custom_stream(self):
+        class RootTablebase:
+            def probe_root(self, pos, stop_check=None):
+                return pos.legal_moves()[0], 25
+
+        pos = Position()
+        searcher = Searcher(
+            pos, TranspositionTable(1), syzygy=RootTablebase(),
+            output_stream=None,
+        )
+        output = io.StringIO()
+        with redirect_stdout(output):
+            best, pv = searcher.search_with_pv(max_depth=1, silent=False)
+
+        self.assertIsNotNone(best)
+        self.assertEqual(pv, [best])
+        self.assertIn("info depth 0 score cp 25 pv ", output.getvalue())
+
