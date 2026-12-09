@@ -29,7 +29,7 @@ class TestStaticExchangeEvaluation(unittest.TestCase):
 
     def test_queen_takes_pawn_and_is_recaptured_by_pawn(self):
         _pos, _move, score = see_for(
-            "4k3/8/2p5/3p4/4Q3/8/8/4K3 w - - 0 1",
+            "4k3/8/2p1n3/3p4/4Q3/8/8/4K3 w - - 0 1",
             "e4d5",
         )
         self.assertEqual(score, -800)
@@ -63,7 +63,7 @@ class TestStaticExchangeEvaluation(unittest.TestCase):
         self.assertEqual(score, 1300)
 
     def test_capture_ordering_moves_losing_exchanges_below_killers(self):
-        pos = Position("4k3/8/2p5/3p4/4Q3/8/8/4K3 w - - 0 1")
+        pos = Position("4k3/8/2p1n3/3p4/4Q3/8/8/4K3 w - - 0 1")
         move = uci_to_move(pos, "e4d5")
         self.assertIsNotNone(move)
         searcher = Searcher(pos, TranspositionTable(1))
