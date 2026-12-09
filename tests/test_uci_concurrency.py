@@ -3,6 +3,7 @@ import queue
 import os
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
@@ -18,12 +19,12 @@ class _BlockingSyzygyReader:
         self.release = threading.Event()
 
     def probe_wdl(self, b):
-        self.entered.set()
-        self.release.wait(timeout=2.0)
         return 0
 
     def probe_dtz(self, b):
-        return 0
+        self.entered.set()
+        self.release.wait(timeout=2.0)
+        return -4
 
     def close(self):
         pass
@@ -238,9 +239,9 @@ class TestUCIConcurrency(unittest.TestCase):
             daemon=True,
         )
         loop.start()
-        commands.put("setoption name OwnBook value false\\n")
-        commands.put("position startpos\\n")
-        commands.put("go ponder depth 1\\n")
+        commands.put("setoption name OwnBook value false\n")
+        commands.put("position startpos\n")
+        commands.put("go ponder depth 1\n")
         searcher = None
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
@@ -252,9 +253,9 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertIsNotNone(searcher, "UCI go command did not start a search")
         self.assertTrue(searcher.search_completed_event.wait(timeout=3.0))
         self.assertFalse(searcher.done_event.is_set())
-        commands.put("ponderhit\\n")
+        commands.put("ponderhit\n")
         self.assertTrue(searcher.done_event.wait(timeout=3.0))
-        commands.put("quit\\n")
+        commands.put("quit\n")
         loop.join(timeout=3.0)
         self.assertFalse(loop.is_alive())
         self.assertFalse(searcher.thread.is_alive())

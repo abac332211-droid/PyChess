@@ -54,10 +54,10 @@ class TestEval(unittest.TestCase):
 
     def test_eval_file_rejects_extreme_piece_values_and_pst_entries(self):
         valid = (
-            "PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n"
-            "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n"
-            "PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\n"
-            "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n"
+            "PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n"
+            "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n"
+            "PST_MG = {p: [0]*64 for p in 'PNBRQK'}\n"
+            "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\n"
         )
         invalid_sources = [
             valid.replace("'P':100", "'P':10**100"),
@@ -95,10 +95,10 @@ class TestEval(unittest.TestCase):
 
     def test_uci_empty_evalfile_restores_every_default_table(self):
         custom = (
-            "PIECE_VALUES_MG = {'P':777,'N':777,'B':777,'R':777,'Q':777,'K':777}\\n"
-            "PIECE_VALUES_EG = {'P':888,'N':888,'B':888,'R':888,'Q':888,'K':888}\\n"
-            "PST_MG = {p: [123]*64 for p in 'PNBRQK'}\\n"
-            "PST_EG = {p: [-321]*64 for p in 'PNBRQK'}\\n"
+            "PIECE_VALUES_MG = {'P':777,'N':777,'B':777,'R':777,'Q':777,'K':777}\n"
+            "PIECE_VALUES_EG = {'P':888,'N':888,'B':888,'R':888,'Q':888,'K':888}\n"
+            "PST_MG = {p: [123]*64 for p in 'PNBRQK'}\n"
+            "PST_EG = {p: [-321]*64 for p in 'PNBRQK'}\n"
         )
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
             handle.write(custom)
