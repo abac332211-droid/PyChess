@@ -27,6 +27,43 @@ MAX_GAME_HISTORY_PLY = 512
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
 
+
+def build_uci_position_command(
+    start_fen: str,
+    moves: list[str],
+    expected_fen: str | None = None,
+) -> str:
+    """Build a UCI position command from a declared origin and validated history."""
+    if not isinstance(start_fen, str) or len(start_fen) > 160:
+        raise ValueError("startFen must be a FEN string of at most 160 characters")
+    if not isinstance(moves, list) or len(moves) > MAX_GAME_HISTORY_PLY:
+        raise ValueError(
+            f"moves must be a complete UCI history of at most {MAX_GAME_HISTORY_PLY} plies"
+        )
+
+    position = Position(start_fen, strict_fen=True)
+    initial_fields = position.to_fen().split()
+    normalized = []
+    for index, token in enumerate(moves):
+        if not isinstance(token, str) or re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", token) is None:
+            raise ValueError(f"Invalid UCI move at history index {index}")
+        if position.automatic_draw_status() is not None:
+            raise ValueError("Game history contains moves after the game already ended")
+        move = uci_to_move(position, token)
+        if move is None:
+            raise ValueError(f"Illegal UCI move at history index {index}: {token}")
+        normalized.append(move_to_uci(move))
+        position.make_move(move)
+
+    if expected_fen is not None and position.to_fen() != expected_fen:
+        raise ValueError("FEN does not match the supplied complete move history")
+
+    command = "position startpos" if start_fen == START_FEN else "position fen " + " ".join(initial_fields)
+    if normalized:
+        command += " moves " + " ".join(normalized)
+    return command
+
+
 PIECE_AR = {
     "P": "بيدق", "N": "حصان", "B": "فيل", "R": "قلعة", "Q": "وزير", "K": "ملك",
     "p": "بيدق", "n": "حصان", "b": "فيل", "r": "قلعة", "q": "وزير", "k": "ملك",
@@ -455,21 +492,16 @@ class EngineBridge:
         multipv: int,
         expected_token: int,
         history: list[str] | None = None,
+        start_fen: str | None = None,
     ):
         if history is None:
             position_command = "position fen " + fen
         else:
-            if not isinstance(history, list) or len(history) > MAX_GAME_HISTORY_PLY:
-                raise ValueError("history must be a UCI move list of at most 512 plies")
-            if any(
-                not isinstance(token, str)
-                or re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", token) is None
-                for token in history
-            ):
-                raise ValueError("history must contain only valid UCI move strings")
-            position_command = "position startpos"
-            if history:
-                position_command += " moves " + " ".join(history)
+            position_command = build_uci_position_command(
+                start_fen or START_FEN,
+                history,
+                expected_fen=fen,
+            )
         with self.search_lock:
             with self.state_lock:
                 if expected_token != self.generation:
@@ -587,14 +619,18 @@ class EngineBridge:
                         session["active_search_id"] = None
                         self._cancel_deadlines.pop(expected_token, None)
 
-    def analyze_moves(self, fen: str, moves: list[tuple], depth: int, client_id=None, request_id=None, history=None) -> dict:
+    def analyze_moves(
+        self, fen: str, moves: list[tuple], depth: int,
+        client_id=None, request_id=None, history=None, start_fen=None,
+    ) -> dict:
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             return {"stale": True, "generation": self.generation}
         uci_moves = [move_to_uci(move) for move in moves]
         try:
             search_token, infos, bestmove = self._run_search(
-                fen, depth, uci_moves, len(uci_moves), token, history=history
+                fen, depth, uci_moves, len(uci_moves), token,
+                history=history, start_fen=start_fen,
             )
         finally:
             if request_key is not None:
@@ -658,13 +694,17 @@ class EngineBridge:
             "warning": None if complete else "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا.",
         }
 
-    def best_move(self, fen: str, depth: int = 4, client_id=None, request_id=None, history=None) -> str | None:
+    def best_move(
+        self, fen: str, depth: int = 4, client_id=None, request_id=None,
+        history=None, start_fen=None,
+    ) -> str | None:
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
         try:
             search_token, _infos, bestmove = self._run_search(
-                fen, depth, None, 1, token, history=history
+                fen, depth, None, 1, token,
+                history=history, start_fen=start_fen,
             )
         finally:
             if request_key is not None:
@@ -676,7 +716,8 @@ class EngineBridge:
         return None if bestmove in ("0000", "(none)") else bestmove
 
     def best_move_analysis(
-        self, fen: str, depth: int = 4, client_id=None, request_id=None, history=None
+        self, fen: str, depth: int = 4, client_id=None, request_id=None,
+        history=None, start_fen=None,
     ) -> dict:
         """Return one unrestricted root move and its matching single-PV UCI info."""
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
@@ -684,7 +725,8 @@ class EngineBridge:
             raise StaleRequestError("Request was cancelled before it started")
         try:
             search_token, infos, bestmove = self._run_search(
-                fen, depth, None, 1, token, history=history
+                fen, depth, None, 1, token,
+                history=history, start_fen=start_fen,
             )
         finally:
             if request_key is not None:
