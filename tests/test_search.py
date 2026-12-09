@@ -118,7 +118,7 @@ class TestSearch(unittest.TestCase):
         searcher = Searcher(pos, TranspositionTable(1), config=config)
         best, _pv = searcher.search_with_pv(2, silent=True)
         self.assertIsNotNone(best)
-        self.assertEqual(move_to_uci(best), "a2b1")
+        self.assertEqual(move_to_uci(best), "a2b1q")
         self.assertGreater(searcher.prev_score, 0)
 
     def test_root_losing_position_chooses_50move_draw(self):
