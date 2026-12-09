@@ -515,6 +515,37 @@ def main():
             )
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
 
+            # The game log is saved locally and is revalidated by the server
+            # after a real page reload, not merely kept in transient JS state.
+            played = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert len(played["gameMoves"]) == 2, played
+            assert played["gameStartFen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            saved_game = page.evaluate("() => JSON.parse(localStorage.getItem('pychess-local-game-v1'))")
+            assert saved_game["moves"] == played["gameMoves"], saved_game
+            saved_fen = played["fen"]
+            page.reload(wait_until="networkidle")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                """(fen) => {
+                  const snapshot = window.__PYCHESS_TEST__.snapshot();
+                  return !snapshot.busy && snapshot.fen === fen &&
+                    snapshot.gameMoves.length === 2;
+                }""",
+                arg=saved_fen,
+                timeout=15000,
+            )
+            restored = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert restored["gameMoves"] == played["gameMoves"], restored
+            assert restored["fen"] == saved_fen, restored
+            history_text = page.locator("#game-moves").inner_text()
+            assert played["gameMoves"][0] in history_text, history_text
+            assert played["gameMoves"][1] in history_text, history_text
+            evidence["game_history_survives_reload"] = {
+                "moves": restored["gameMoves"],
+                "fen_restored": restored["fen"] == saved_fen,
+                "server_revalidated": True,
+            }
+
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))
             play_screenshot = ARTIFACTS / "educational-arrows-play.png"
