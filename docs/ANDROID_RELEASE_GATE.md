@@ -1,31 +1,32 @@
 # Android release gate
 
-## Current status: Android acceptance blocked; CI did not complete instrumentation
+## Current status: Android acceptance blocked; exact-head instrumentation still required
 
-The latest #14 candidate head at the time of this record was
-`76cc9c53c61cd88466f90f4185fd4c82e59b4bc8`. APK and Android-test APK
-assembly, checksum calculation, and artifact upload passed. The emulator job
-then failed before instrumentation could validate the application: Android
-framework services were unavailable during emulator startup, including
-`Can't find service: activity`. This is an emulator/runner failure, not
-evidence that the application passed or failed at runtime.
+The unified integration candidate carries the Java WebView host, embedded
+Python UCI engine, loopback-only network policy, bounded renderer recovery,
+and an instrumentation test that deliberately terminates the WebView renderer,
+verifies one replacement WebView, then confirms a second renderer failure is
+reported without another retry.
 
-The current source includes an instrumentation test that first verifies the
-embedded app and engine, then deliberately terminates the WebView renderer,
-checks replacement-WebView recovery, terminates the replacement renderer, and
-asserts that recovery is bounded to one attempt. That test exists in the
-source but has not yet completed successfully in CI.
+An earlier candidate run built and uploaded the APK and test APK, but
+instrumentation failed before any test started. The install log reported
+`Can't find service: package`; the report recorded zero tests. This is not
+evidence that the application passed or failed at runtime. The workflow now
+waits for Android boot completion and successful Package Manager readiness
+before invoking instrumentation, and exits explicitly if the service never
+becomes available. A fresh run on the exact integrated head is still required.
 
-A previous #9 emulator attempt reached the instrumentation test and recorded
+A separate older #9 attempt did reach its instrumentation test and reported
 two renderer exits during initial page startup, before the test's deliberate
-renderer-termination checks. That is a separate, application-path failure
-signal which remains unresolved. The successful APK build does not close it.
+renderer-termination checks. That signal is not erased by the later
+Package-Manager startup failure; the unified candidate must demonstrate that
+the WebView startup path now passes on an exact-head run.
 
 The Android project embeds the Python UCI engine through Chaquopy and hosts
-the Arabic WebView interface on loopback. The Android web assets must remain
-byte-identical to the PWA assets; the Android workflow now checks this parity.
-The APK remains an experimental debug package, not a release-signed stable
-build.
+the Arabic WebView interface on loopback. CI compares the packaged
+`assets/www` files byte-for-byte with the PWA files. The APK remains an
+experimental debug package, not a release-signed stable build. Physical-device
+testing and stable-release signing remain separate gates.
 
 ## Prior debug artifact (historical; not evidence for this integration candidate)
 
