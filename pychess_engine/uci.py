@@ -283,7 +283,10 @@ def handle_setoption(engine, tokens, error_stream=None):
     elif name == "ownbook":
         engine.own_book = value.lower() in ("true", "1")
     elif name == "syzygypath":
-        engine.syzygy.set_path(value if value != "<empty>" else None)
+        if engine.syzygy.set_path(value if value != "<empty>" else None):
+            # Tablebase-derived scores may be stored by ancestors in the TT.
+            # Invalidate them only after a successful path change.
+            engine.tt.clear()
     elif name == "uci_chess960":
         if value.lower() in ("true", "1"):
             print("info string Chess960 not supported; ignoring", file=error_stream)
@@ -306,9 +309,11 @@ def handle_setoption(engine, tokens, error_stream=None):
     elif name == "evalfile":
         if value.lower() == "<empty>":
             reset_eval_defaults()
+            engine.tt.clear()
             print("info string EvalFile cleared; default evaluation restored", file=error_stream)
-        else:
-            load_eval_file(value)
+        elif load_eval_file(value):
+            # Cached search scores depend on the active evaluation parameters.
+            engine.tt.clear()
 
 
 def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=None):
