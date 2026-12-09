@@ -12,6 +12,22 @@ from .syzygy import SyzygyManager
 from .tt import MAX_HASH_MB, TranspositionTable
 
 MAX_MOVE_OVERHEAD_MS = 5000
+MAX_GO_TIME_MS = 86_400_000
+MAX_GO_NODES = (1 << 63) - 1
+MAX_GO_MOVESTOGO = 10_000
+MAX_GO_MATE = MAX_PLY // 2
+
+_GO_NUMERIC_MAX = {
+    "depth": MAX_PLY,
+    "mate": MAX_GO_MATE,
+    "nodes": MAX_GO_NODES,
+    "movetime": MAX_GO_TIME_MS,
+    "wtime": MAX_GO_TIME_MS,
+    "btime": MAX_GO_TIME_MS,
+    "winc": MAX_GO_TIME_MS,
+    "binc": MAX_GO_TIME_MS,
+    "movestogo": MAX_GO_MOVESTOGO,
+}
 
 _GO_KEYWORDS = {
     "searchmoves", "ponder", "wtime", "btime", "winc", "binc",
@@ -56,9 +72,19 @@ def parse_go(pos, parts, move_overhead_ms=30):
             raw_value = parts[i + 1]
             if re.fullmatch(r"[0-9]+", raw_value) is None:
                 raise ValueError(f"Invalid numeric value for go parameter: {token}")
+            # Bound the textual representation before int(): Python protects
+            # against extremely long decimal strings, and float conversion of
+            # unbounded clock values can otherwise raise OverflowError.
+            if len(raw_value) > 19:
+                raise ValueError(f"Numeric value is too long for go parameter: {token}")
             value = int(raw_value)
-            if (token in ("depth", "nodes", "mate") and value < 1) or value < 0:
-                raise ValueError(f"Out-of-range value for go parameter: {token}")
+            minimum = 1 if token in ("depth", "nodes", "mate") else 0
+            maximum = _GO_NUMERIC_MAX[token]
+            if value < minimum or value > maximum:
+                raise ValueError(
+                    f"Out-of-range value for go parameter {token}: "
+                    f"expected [{minimum}, {maximum}]"
+                )
             args[token] = value
             i += 2
         elif token == "searchmoves":
