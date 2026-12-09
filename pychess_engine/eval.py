@@ -1,7 +1,10 @@
 import importlib.util
 import math
 import sys
-from .constants import START_FEN, TOTAL_PHASE, PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, PST_EG
+from .constants import (
+    START_FEN, TOTAL_PHASE, PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, PST_EG,
+    MAX_PIECE_VALUE_CP, MAX_PST_VALUE_CP, MAX_STATIC_EVAL_CP, MAX_KING_VALUE_CP,
+)
 
 try:
     import chess
@@ -12,11 +15,6 @@ CURRENT_VALUES_MG = dict(PIECE_VALUES_MG)
 CURRENT_VALUES_EG = dict(PIECE_VALUES_EG)
 CURRENT_PST_MG = {k: v[:] for k, v in PST_MG.items()}
 CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
-
-# Bound external tuning data to values which remain meaningful in centipawns.
-MAX_PIECE_VALUE_CP = 50000
-MAX_PST_VALUE_CP = 10000
-MAX_STATIC_EVAL_CP = 2000000
 
 VERIFY_FENS = [
     START_FEN,
@@ -129,9 +127,10 @@ def load_eval_file(path):
                 raise ValueError(f"{name} must be a mapping")
             staged = {}
             for piece in required:
-                if piece not in source or not valid_number(source[piece], 0, MAX_PIECE_VALUE_CP):
+                maximum = MAX_KING_VALUE_CP if piece == "K" else MAX_PIECE_VALUE_CP
+                if piece not in source or not valid_number(source[piece], 0, maximum):
                     raise ValueError(
-                        f"{name}['{piece}'] must be finite and within [0, {MAX_PIECE_VALUE_CP}] CP"
+                        f"{name}['{piece}'] must be finite and within [0, {maximum}] CP"
                     )
                 staged[piece] = source[piece]
             staged_values.append(staged)
