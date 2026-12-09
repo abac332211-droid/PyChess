@@ -5,11 +5,14 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -122,6 +125,36 @@ public final class MainActivity extends Activity {
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // A WebView renderer can exit independently of the Activity process.
+                // Consume the callback, remove the dead WebView, and expose a precise
+                // failure instead of allowing Chromium's unhandled-renderer crash path
+                // to terminate the whole Android application.
+                pageLoaded = false;
+                boolean crashed = detail != null && detail.didCrash();
+                int priority = detail == null ? -1 : detail.rendererPriorityAtExit();
+                pageLoadError = "WebView renderer exited (crashed=" + crashed
+                        + ", priority=" + priority + ")";
+                if (view == webView) {
+                    ViewParent parent = view.getParent();
+                    if (parent instanceof ViewGroup) {
+                        ((ViewGroup) parent).removeView(view);
+                    }
+                    webView = null;
+                    view.destroy();
+                }
+                if (progressBar != null) {
+                    progressBar.setVisibility(View.GONE);
+                }
+                if (statusText != null) {
+                    statusText.setVisibility(View.VISIBLE);
+                    statusText.setText(getString(R.string.startup_error) + "\\n" + pageLoadError);
+                    statusText.setTextColor(Color.RED);
+                }
+                return true;
             }
 
             @Override
