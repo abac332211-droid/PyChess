@@ -139,6 +139,7 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
                 game.headers["White"] = "Baseline"
                 game.headers["Black"] = "Candidate"
                 game.headers["Result"] = "1-0"
+                game.add_main_variation(next(iter(board.legal_moves)))
                 print(game, file=handle, end="\n\n")
 
                 game = chess.pgn.Game()
@@ -146,6 +147,7 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
                 game.headers["White"] = "Candidate"
                 game.headers["Black"] = "Baseline"
                 game.headers["Result"] = "1-0"
+                game.add_main_variation(next(iter(board.legal_moves)))
                 print(game, file=handle, end="\n\n")
 
             summary = validate_match_pgn(
@@ -162,6 +164,28 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
             self.assertEqual(summary["draws"], 0)
             self.assertEqual(summary["candidate_score_percent"], 50.0)
 
+    def test_pgn_validation_rejects_games_without_moves(self):
+        fen, _epd = validate_epd_lines([default_epd_lines()[0]])[0]
+        board = chess.Board(fen)
+        with tempfile.TemporaryDirectory() as directory:
+            pgn_path = Path(directory) / "empty-games.pgn"
+            with pgn_path.open("w", encoding="utf-8") as handle:
+                for white, black in (("Baseline", "Candidate"), ("Candidate", "Baseline")):
+                    game = chess.pgn.Game()
+                    game.setup(board)
+                    game.headers["White"] = white
+                    game.headers["Black"] = black
+                    game.headers["Result"] = "1-0"
+                    print(game, file=handle, end="\\n\\n")
+            with self.assertRaisesRegex(ValueError, "contains no moves"):
+                validate_match_pgn(
+                    pgn_path,
+                    baseline_name="Baseline",
+                    candidate_name="Candidate",
+                    expected_fens={fen},
+                    expected_games=2,
+                )
+
     def test_pgn_validation_rejects_unpaired_colours_and_incomplete_games(self):
         fen, _epd = validate_epd_lines([default_epd_lines()[0]])[0]
         board = chess.Board(fen)
@@ -175,6 +199,7 @@ class TestEngineMatchBaselineHarness(unittest.TestCase):
                     game.headers["White"] = "Baseline"
                     game.headers["Black"] = "Candidate"
                     game.headers["Result"] = "1-0"
+                    game.add_main_variation(next(iter(board.legal_moves)))
                     print(game, file=handle, end="\n\n")
 
             with self.assertRaisesRegex(ValueError, "colour assignments"):
