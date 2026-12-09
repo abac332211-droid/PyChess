@@ -46,11 +46,11 @@ coverage on the strength of these fixtures alone.
 
 ## Game history and draw rules
 
-The web game persists the UCI move list in addition to the FEN. The server
-reconstructs a game from the standard initial position and the supplied move
-list, validates every move, and checks that the resulting FEN matches. A
-mismatched FEN/history pair is rejected. The API caps the transmitted history
-at 512 plies.
+The web game persists the UCI move list and its declared origin in
+addition to the FEN. The server reconstructs a game from the standard initial
+position or a validated custom `startFen`, validates every move, and checks
+that the resulting FEN matches. A mismatched FEN/history pair is rejected.
+The API accepts up to 2,048 plies, subject to the 32 KiB HTTP request-body cap.
 
 The HTTP API exposes:
 
@@ -79,18 +79,19 @@ semantics, not a new UCI protocol command.
 When an API caller supplies a custom FEN with `history: null`, historical
 repetitions before that FEN cannot be reconstructed. Such a position supports
 the halfmove-clock rules and current-position logic, but **cannot** establish
-a threefold/fivefold claim from earlier moves. A real game should always send
-the complete UCI history from its recorded starting position.
+a threefold/fivefold claim from earlier moves. A real game should send the
+complete UCI history and its recorded starting FEN.
 
 ## Saved-game migration and accepted claims
 
 The current browser schema is `pychess.game.v2`; the prior schema
 `pychess.game.v1` stores `fen`, `mode`, `startFen`, `moves`, and an
 optional accepted draw claim. Migration must preserve the current FEN and the
-claim result. A complete move list is replayable only when its recorded origin
-is the standard start position and the list fits the server's 512-ply request
-limit. In that case it is copied into the v2 `history` field. The v1 record is
-kept as a recovery copy and is not deleted by migration.
+claim result. A complete move list is replayable when its recorded origin is a valid
+standard or custom FEN and the list fits the server's 2,048-ply request limit.
+In that case it is copied into the v2 `history` field together with the
+validated `startFen`. The v1 record is kept as a recovery copy and is not
+deleted by migration.
 
 When the legacy record lacks a complete replayable history, the current board
 is restored for study, the application clearly marks the history as incomplete,
