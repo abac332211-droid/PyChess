@@ -67,19 +67,21 @@ public final class MainActivitySmokeTest {
             AtomicReference<String> diagnostics =
                 new AtomicReference<>("Activity has not yet been inspected");
 
-            while (System.nanoTime() < deadline && !hostStarted.get()) {
-                scenario.onActivity(activity -> {
-                    hostStarted.set(activity.isHostStarted());
-                    startupError.set(activity.getStartupError());
-                    diagnostics.set(describeActivity(activity));
-                });
-                if (!hostStarted.get() && startupError.get() != null) {
+            AtomicReference<MainActivity> activityRef = new AtomicReference<>();
+            scenario.onActivity(activityRef::set);
+            MainActivity activity = activityRef.get();
+            assertNotNull("Activity was not created", activity);
+
+            while (System.nanoTime() < deadline && !activity.isHostStarted()) {
+                startupError.set(activity.getStartupError());
+                diagnostics.set(describeActivity(activity));
+                if (startupError.get() != null) {
                     break;
                 }
-                if (!hostStarted.get()) {
-                    Thread.sleep(250);
-                }
+                Thread.sleep(250);
             }
+            hostStarted.set(activity.isHostStarted());
+            diagnostics.set(describeActivity(activity));
             assertTrue(
                 "Embedded Python HTTP host did not start within "
                     + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",
@@ -89,24 +91,21 @@ public final class MainActivitySmokeTest {
             String health = probeLocalHealthEndpoint();
             assertTrue("Local HTTP health response was empty", !health.isEmpty());
 
-            while (System.nanoTime() < deadline && !loaded.get()) {
-                scenario.onActivity(activity -> {
-                    WebView current = activity.getGameWebView();
-                    pageLoadError.set(activity.getPageLoadError());
-                    loaded.set(activity.isPageLoaded() && pageLoadError.get() == null);
-                    diagnostics.set(describeActivity(activity)
-                        + ", url=" + (current == null ? "<null>" : current.getUrl())
-                        + ", progress=" + (current == null ? -1 : current.getProgress())
-                        + ", visibility=" + (current == null ? -1 : current.getVisibility()));
-                });
-                if (!loaded.get()) {
-                    String current = diagnostics.get();
-                    if (pageLoadError.get() != null) {
-                        break;
-                    }
-                    Thread.sleep(250);
+            while (System.nanoTime() < deadline && !activity.isPageLoaded()) {
+                pageLoadError.set(activity.getPageLoadError());
+                diagnostics.set(describeActivity(activity));
+                if (pageLoadError.get() != null) {
+                    break;
                 }
+                Thread.sleep(250);
             }
+            pageLoadError.set(activity.getPageLoadError());
+            loaded.set(activity.isPageLoaded() && pageLoadError.get() == null);
+            WebView current = activity.getGameWebView();
+            diagnostics.set(describeActivity(activity)
+                + ", url=" + (current == null ? "<null>" : current.getUrl())
+                + ", progress=" + (current == null ? -1 : current.getProgress())
+                + ", visibility=" + (current == null ? -1 : current.getVisibility()));
             assertTrue(
                 "PyChess web interface did not finish loading within "
                     + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",
@@ -115,9 +114,13 @@ public final class MainActivitySmokeTest {
 
             CountDownLatch completed = new CountDownLatch(1);
             AtomicReference<String> result = new AtomicReference<>("");
-            scenario.onActivity(activity -> {
+            activity.runOnUiThread(() -> {
                 WebView webView = activity.getGameWebView();
-                assertNotNull(webView);
+                if (webView == null) {
+                    result.set("webView=null");
+                    completed.countDown();
+                    return;
+                }
                 webView.evaluateJavascript(
                     "(async () => {" +
                     " const health = await fetch('/api/health').then(r => r.json());" +
