@@ -250,7 +250,7 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
                 searcher.ponder_hit_event.wait()
             if searcher.superseded:
                 return
-            el = max(int((time.monotonic() - searcher.start) * 1000), 1)
+            el = searcher.elapsed_ms()
             print(f"info nodes {searcher.nodes} time {el}", file=output_stream)
             pm = f" ponder {move_to_uci(best_pv[1])}" if (engine.ponder and best and len(best_pv) > 1) else ""
             print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}", file=output_stream)
@@ -395,12 +395,8 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
             elif line == "ponderhit":
                 with engine.lock:
                     s = engine.active_searcher
-                if s is not None and s.is_ponder:
-                    if s.real_budget is not None:
-                        s.start = time.monotonic()
-                        s.limit = s.real_budget
-                        s.real_budget = None
-                    s.ponder_hit_event.set()
+                if s is not None:
+                    s.accept_ponder_hit()
             elif line == "stop":
                 stop_active_search(engine, superseded=False)
             elif line == "quit":
