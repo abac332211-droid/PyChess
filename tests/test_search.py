@@ -92,6 +92,21 @@ class TestSearch(unittest.TestCase):
         pos.unmake_move(pawn, undo)
         self.assertEqual(pos.rep_context, original)
 
+    def test_repetition_context_resets_when_castling_rights_are_lost(self):
+        from pychess_engine.position import repetition_context_reset
+
+        pos = Position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 4 3")
+        move = uci_to_move(pos, "e1d1")
+        self.assertIsNotNone(move)
+        before = pos.rep_context
+        undo = pos.make_move(move)
+        self.assertEqual(pos.halfmove, 5)
+        self.assertNotIn("K", pos.castling)
+        self.assertNotIn("Q", pos.castling)
+        self.assertEqual(pos.rep_context, repetition_context_reset(pos.hash))
+        pos.unmake_move(move, undo)
+        self.assertEqual(pos.rep_context, before)
+
     def test_tt_does_not_override_50move_draw_at_ply_1_or_hm98(self):
         tt = TranspositionTable(1)
         child_hm0 = Position("4k3/8/8/8/8/3R4/8/4K3 b - - 0 1")
