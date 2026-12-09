@@ -9,7 +9,7 @@ from pychess_engine.constants import MATE, MATE_THRESHOLD, MAX_PLY
 from pychess_engine import eval as eval_mod
 from pychess_engine.eval import load_eval_file, reset_eval_defaults
 from pychess_engine.position import (
-    Position, move_to_uci, uci_to_move,
+    Position, clone_position, move_to_uci, uci_to_move,
     repetition_context_reset, repetition_context_step,
 )
 from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key
@@ -466,6 +466,90 @@ class TestSearch(unittest.TestCase):
             transposition_key(first, ply=40),
             "ply beyond the reversible-history horizon cannot change repetition classification",
         )
+
+    def test_extract_pv_stops_at_existing_repetition_and_fifty_move_draw(self):
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        repeated = Position()
+        for token in cycle * 2:
+            move = uci_to_move(repeated, token)
+            self.assertIsNotNone(move)
+            repeated.make_move(move)
+        self.assertTrue(repeated.is_threefold())
+        self.assertEqual(
+            Searcher(repeated, TranspositionTable(1)).extract_pv(
+                first_move=repeated.legal_moves()[0]
+            ),
+            [],
+        )
+
+        clocked = Position(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 99 50"
+        )
+        first_move = uci_to_move(clocked, "g1f3")
+        child = clone_position(clocked)
+        child.make_move(first_move)
+        continuation = child.legal_moves()[0]
+        tt = TranspositionTable(1)
+        tt.store(transposition_key(child, 1), 8, 123, TT_EXACT, continuation, 1)
+
+        pv = Searcher(clocked, tt).extract_pv(first_move=first_move)
+        self.assertEqual(pv, [first_move])
+        self.assertEqual(clocked.halfmove, 99, "PV extraction must restore the caller position")
+
+    def test_restricted_root_search_uses_tt_move_ordering_without_tt_cutoff(self):
+        pos = Position()
+        preferred = uci_to_move(pos, "e2e4")
+        alternative = uci_to_move(pos, "d2d4")
+        tt = TranspositionTable(1)
+        # Deliberately store a deeper exact score: the restricted root must
+        # ignore that score but may still order its allowed move first.
+        tt.store(transposition_key(pos, 0), 8, 777, TT_EXACT, preferred, 0)
+
+        class RecordingSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.root_tt_moves = []
+
+            def _score_move(self, move, ply, tt_move):
+                if ply == 0:
+                    self.root_tt_moves.append(tt_move)
+                return super()._score_move(move, ply, tt_move)
+
+        searcher = RecordingSearcher(
+            pos, tt, searchmoves=[preferred, alternative],
+            config=SearchConfig(use_quiesce=False, use_null_move=False),
+        )
+        score = searcher.negamax(1, -10**9, 10**9, 0)
+        self.assertNotEqual(score, 777)
+        self.assertEqual(searcher.best, preferred)
+        self.assertTrue(searcher.root_tt_moves)
+        self.assertTrue(all(move == preferred for move in searcher.root_tt_moves))
+
+    def test_ponderhit_updates_search_timing_under_a_single_lock(self):
+        searcher = Searcher(
+            Position(), TranspositionTable(1), is_ponder=True, real_budget=0.25
+        )
+        acquired = threading.Event()
+        result = []
+
+        searcher._timing_lock.acquire()
+        worker = threading.Thread(
+            target=lambda: (result.append(searcher.accept_ponder_hit()), acquired.set())
+        )
+        worker.start()
+        self.assertFalse(acquired.wait(timeout=0.05))
+        searcher._timing_lock.release()
+
+        self.assertTrue(acquired.wait(timeout=2.0))
+        worker.join(timeout=2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, [True])
+        start, limit = searcher.timing_state()
+        self.assertLessEqual(start, time.monotonic())
+        self.assertEqual(limit, 0.25)
+        self.assertIsNone(searcher.real_budget)
+        self.assertTrue(searcher.ponder_hit_event.is_set())
+        self.assertFalse(searcher.accept_ponder_hit(), "A duplicate ponderhit must not reset the clock")
 
     def test_zero_node_search_does_not_return_a_move_for_terminal_roots(self):
         mate = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 150 60")
