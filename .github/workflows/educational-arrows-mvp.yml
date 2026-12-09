@@ -6,6 +6,7 @@ on:
       - feature/educational-arrows-mvp
       - fix/engineering-remediation
       - hardening/tt-uci-atomic-2026-12-08
+      - hardening/game-draw-syzygy-eval-2026-12-09
   pull_request:
     branches:
       - main

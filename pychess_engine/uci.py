@@ -5,7 +5,7 @@ import time
 
 from .book import OpeningBook
 from .constants import MAX_PLY, START_FEN
-from .eval import load_eval_file
+from .eval import load_eval_file, reset_eval_defaults
 from .position import Position, clone_position, move_to_uci, uci_to_move
 from .search import Searcher, SearchConfig
 from .syzygy import SyzygyManager
@@ -197,6 +197,7 @@ def handle_go(engine, pos, go_info):
             sys.stdout.flush()
             return None
 
+    fallback_pos = clone_position(pos_copy)
     searcher = Searcher(
         pos_copy, engine.tt, movetime=go_info["time"], node_limit=go_info["node_limit"],
         multipv=engine.multipv, syzygy=engine.syzygy, config=engine.config,
@@ -220,6 +221,17 @@ def handle_go(engine, pos, go_info):
             pm = f" ponder {move_to_uci(best_pv[1])}" if (engine.ponder and best and len(best_pv) > 1) else ""
             print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}")
             sys.stdout.flush()
+        except Exception as exc:
+            # Complete the UCI request even when search fails unexpectedly.
+            if not searcher.superseded:
+                print(f"info string search failed: {type(exc).__name__}: {exc}")
+                fallback_moves = fallback_pos.legal_moves()
+                if go_info["searchmoves"] is not None:
+                    allowed = set(go_info["searchmoves"])
+                    fallback_moves = [m for m in fallback_moves if m in allowed]
+                fallback = fallback_moves[0] if fallback_moves else None
+                print(f"bestmove {move_to_uci(fallback) if fallback else '0000'}")
+                sys.stdout.flush()
         finally:
             searcher.search_completed_event.set()
             with engine.lock:
@@ -293,7 +305,10 @@ def handle_setoption(engine, tokens):
         except ValueError:
             pass
     elif name == "evalfile":
-        if value and value != "<empty>":
+        if value == "<empty>":
+            reset_eval_defaults()
+            print("info string EvalFile defaults restored", file=sys.stderr)
+        else:
             load_eval_file(value)
 
 

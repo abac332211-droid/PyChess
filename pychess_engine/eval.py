@@ -13,6 +13,10 @@ CURRENT_VALUES_EG = dict(PIECE_VALUES_EG)
 CURRENT_PST_MG = {k: v[:] for k, v in PST_MG.items()}
 CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
 
+# EvalFile values are centipawn-like tuning parameters. Bound every component
+# so pathological but finite inputs cannot overflow accumulated evaluation.
+MAX_EVAL_COMPONENT = 1_000_000
+
 VERIFY_FENS = [
     START_FEN,
     "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
@@ -104,6 +108,7 @@ def load_eval_file(path):
             return (
                 isinstance(value, (int, float))
                 and not isinstance(value, bool)
+                and abs(value) <= MAX_EVAL_COMPONENT
                 and math.isfinite(value)
             )
 

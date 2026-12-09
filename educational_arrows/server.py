@@ -23,6 +23,7 @@ from pychess_engine.position import Position, move_to_uci, uci_to_move
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 SQUARE_RE = re.compile(r"^[a-h][1-8]$")
 MAX_REQUEST_BYTES = 32768
+MAX_HISTORY_PLIES = 2048
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
 
@@ -453,6 +454,7 @@ class EngineBridge:
         searchmoves: list[str] | None,
         multipv: int,
         expected_token: int,
+        position_command: str | None = None,
     ):
         with self.search_lock:
             with self.state_lock:
@@ -477,7 +479,7 @@ class EngineBridge:
                         started = True
                     proc = session["process"]
                     proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
-                    proc.stdin.write("position fen " + fen + "\n")
+                    proc.stdin.write((position_command or ("position fen " + fen)) + "\n")
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
 
@@ -642,12 +644,27 @@ class EngineBridge:
             "warning": None if complete else "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا.",
         }
 
-    def best_move(self, fen: str, depth: int = 4, client_id=None, request_id=None) -> str | None:
+    def best_move(
+        self,
+        fen: str,
+        depth: int = 4,
+        client_id=None,
+        request_id=None,
+        history_base_fen: str | None = None,
+        history: list[str] | None = None,
+    ) -> str | None:
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
         try:
-            search_token, _infos, bestmove = self._run_search(fen, depth, None, 1, token)
+            position_command = None
+            if history_base_fen is not None and history is not None:
+                position_command = "position fen " + history_base_fen
+                if history:
+                    position_command += " moves " + " ".join(history)
+            search_token, _infos, bestmove = self._run_search(
+                fen, depth, None, 1, token, position_command=position_command
+            )
         finally:
             if request_key is not None:
                 with self.state_lock:
@@ -740,6 +757,59 @@ def analyze_payload(payload: dict) -> dict:
     return result
 
 
+def _position_from_game_history(payload: dict, fen: str):
+    # FEN-only clients remain supported, but their earlier repetition history
+    # cannot be reconstructed and is therefore not fabricated.
+    if "history" not in payload and "historyBaseFen" not in payload:
+        return Position(fen, strict_fen=True), None, None
+
+    base_fen = payload.get("historyBaseFen", START_FEN)
+    history = payload.get("history", [])
+    if not isinstance(base_fen, str):
+        raise ValueError("historyBaseFen must be a FEN string")
+    if not isinstance(history, list) or len(history) > MAX_HISTORY_PLIES:
+        raise ValueError(f"history must be a list of at most {MAX_HISTORY_PLIES} UCI moves")
+
+    expected_fen = Position(fen, strict_fen=True).to_fen()
+    pos = Position(base_fen, strict_fen=True)
+    validated_history = []
+    for uci in history:
+        if not isinstance(uci, str):
+            raise ValueError("Every history move must be a UCI string")
+        move = uci_to_move(pos, uci)
+        if move is None:
+            raise ValueError(f"Illegal move in game history: {uci}")
+        pos.make_move(move)
+        validated_history.append(uci)
+
+    if pos.to_fen() != expected_fen:
+        raise ValueError("Game history does not reproduce the supplied FEN")
+    return pos, base_fen, validated_history
+
+
+def _automatic_game_result(pos: Position, history_available: bool):
+    legal = pos.legal_moves()
+    if not legal:
+        if pos.in_check():
+            return "checkmate", "انتهت المباراة بكش مات"
+        return "stalemate", "تعادل: جمود"
+    if pos.is_insufficient_material():
+        return "draw_insufficient_material", "تعادل تلقائي: لا توجد مادة كافية للمات"
+    if pos.halfmove >= 150:
+        return "draw_seventy_five_move", "تعادل تلقائي: قاعدة 75 نقلة"
+    if history_available and pos.repetition_count() >= 5:
+        return "draw_fivefold_repetition", "تعادل تلقائي: التكرار الخماسي"
+    return None, None
+
+
+def _claimable_draw_reason(pos: Position, history_available: bool):
+    if history_available and pos.repetition_count() >= 3:
+        return "threefold_repetition"
+    if pos.halfmove >= 100:
+        return "fifty_move_rule"
+    return None
+
+
 def play_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
     uci = payload.get("move", "")
@@ -747,37 +817,86 @@ def play_payload(payload: dict) -> dict:
         raise ValueError("fen and move must be strings")
     depth = parse_request_depth(payload, 4)
     client_id, request_id = request_identity(payload)
-    pos = Position(fen, strict_fen=True)
+    pos, history_base_fen, history = _position_from_game_history(payload, fen)
     if pos.turn != "w":
         raise ValueError("وضع اللعب الحالي مخصص للاعب الأبيض ضد المحرك الأسود")
+    existing_status, _existing_message = _automatic_game_result(pos, history is not None)
+    if existing_status:
+        raise ValueError("المباراة انتهت بالفعل")
     move = uci_to_move(pos, uci)
     if move is None:
         raise ValueError("Illegal move")
+
     pos.make_move(move)
-    human_fen = pos.to_fen()
+    if history is not None:
+        history.append(uci)
     engine_move = None
-    status = None
-    legal = pos.legal_moves()
-    if not legal:
-        status = "checkmate" if pos.in_check() else "stalemate"
-    else:
-        engine_move = ENGINE.best_move(human_fen, depth=depth, client_id=client_id, request_id=request_id)
+    status, message = _automatic_game_result(pos, history is not None)
+    if status is None:
+        engine_move = ENGINE.best_move(
+            pos.to_fen(),
+            depth=depth,
+            client_id=client_id,
+            request_id=request_id,
+            history_base_fen=history_base_fen,
+            history=history,
+        )
         if not engine_move:
             raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
-        if engine_move:
-            reply = uci_to_move(pos, engine_move)
-            if reply is None:
-                raise RuntimeError("Engine returned a move that is not legal in the current position")
-            pos.make_move(reply)
-            after = pos.legal_moves()
-            if not after:
-                status = "checkmate" if pos.in_check() else "stalemate"
+        reply = uci_to_move(pos, engine_move)
+        if reply is None:
+            raise RuntimeError("Engine returned a move that is not legal in the current position")
+        pos.make_move(reply)
+        if history is not None:
+            history.append(engine_move)
+        status, message = _automatic_game_result(pos, history is not None)
+
+    claim_reason = None
+    if status is None and pos.turn == "w":
+        claim_reason = _claimable_draw_reason(pos, history is not None)
+        if claim_reason:
+            status = "draw_claimable"
+            message = (
+                "يمكنك المطالبة بالتعادل بسبب التكرار الثلاثي"
+                if claim_reason == "threefold_repetition"
+                else "يمكنك المطالبة بالتعادل بسبب قاعدة الخمسين نقلة"
+            )
+
     return {
         "fen": pos.to_fen(),
         "humanMove": uci,
         "engineMove": engine_move,
+        "history": history,
+        "drawClaimReason": claim_reason,
         "status": status,
-        "message": "انتهت المباراة بكش مات" if status == "checkmate" else "وصلت المباراة إلى جمود" if status == "stalemate" else None,
+        "message": message,
+    }
+
+
+def claim_draw_payload(payload: dict) -> dict:
+    fen = payload.get("fen", START_FEN)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a FEN string")
+    pos, _base_fen, history = _position_from_game_history(payload, fen)
+    if pos.turn != "w":
+        raise ValueError("لا يمكن للاعب الأبيض المطالبة بالتعادل في دور الأسود")
+    status, _message = _automatic_game_result(pos, history is not None)
+    if status:
+        raise ValueError("المباراة انتهت بالفعل")
+    reason = _claimable_draw_reason(pos, history is not None)
+    if reason is None:
+        raise ValueError("لا يوجد حق حالي في المطالبة بالتعادل")
+    message = (
+        "تم قبول المطالبة بالتعادل بسبب التكرار الثلاثي"
+        if reason == "threefold_repetition"
+        else "تم قبول المطالبة بالتعادل بسبب قاعدة الخمسين نقلة"
+    )
+    return {
+        "fen": pos.to_fen(),
+        "history": history,
+        "status": "draw_claimed",
+        "drawClaimReason": reason,
+        "message": message,
     }
 
 
@@ -863,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/cancel"):
+        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/claim-draw", "/api/cancel"):
             self._json(404, {"error": "Not found"})
             return
         if not self._local_headers_allowed():
@@ -900,6 +1019,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/analyze":
                 result = analyze_payload(payload)
                 self._json(409 if result.get("stale") else 200, result)
+            elif path == "/api/claim-draw":
+                self._json(200, claim_draw_payload(payload))
             else:
                 self._json(200, play_payload(payload))
         except ValueError as exc:

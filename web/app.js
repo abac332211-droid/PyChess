@@ -27,7 +27,11 @@ const state = {
   activeRequestId: null,
   requestController: null,
   busy: false,
-  lastMove: null
+  lastMove: null,
+  historyBaseFen: START_FEN,
+  playHistory: [],
+  gameOver: false,
+  drawClaimable: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -562,6 +566,7 @@ function choosePromotion(moves) {
   });
 }
 async function selectPlayPiece(square) {
+  if (state.gameOver) return;
   const fenAtStart = state.fen;
   const modeAtStart = state.mode;
   const piece = fenPieces(fenAtStart)[squareIndex(square)];
@@ -618,6 +623,7 @@ async function onSquareClick(square) {
 }
 
 async function playMove(uci) {
+  if (state.gameOver) return;
   cancelActiveRequest();
   const request = ++state.requestId;
   const oldFen = state.fen;
@@ -638,19 +644,29 @@ async function playMove(uci) {
       fen: oldFen,
       move: uci,
       depth: Number($("depth").value),
+      historyBaseFen: state.historyBaseFen,
+      history: state.playHistory.slice(),
       clientId: CLIENT_ID,
       requestId: request
     }, controller.signal);
     if (!isCurrentRequest(request, oldFen, modeAtStart)) return;
     state.fen = result.fen;
+    if (Array.isArray(result.history)) state.playHistory = result.history;
+    state.drawClaimable = result.status === "draw_claimable";
+    state.gameOver = [
+      "checkmate", "stalemate", "draw_insufficient_material",
+      "draw_seventy_five_move", "draw_fivefold_repetition"
+    ].includes(result.status);
+    $("claim-draw").hidden = !state.drawClaimable;
+    $("claim-draw").disabled = false;
     state.lastMove = {from: uci.slice(0, 2), to: uci.slice(2, 4)};
     if (result.engineMove) {
       state.lastMove = {from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4)};
     }
-    if (result.status === "checkmate") {
-      $("status").textContent = result.message || "انتهت المباراة بكش مات";
-    } else if (result.status === "stalemate") {
-      $("status").textContent = result.message || "وصلت المباراة إلى جمود";
+    if (result.status && result.status !== "draw_claimable") {
+      $("status").textContent = result.message || "انتهت المباراة";
+    } else if (result.status === "draw_claimable") {
+      $("status").textContent = result.message;
     } else if (result.engineMove) {
       $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove;
     } else {
@@ -671,10 +687,42 @@ async function playMove(uci) {
   }
 }
 
+async function claimDraw() {
+  if (!state.drawClaimable || state.gameOver) return;
+  const request = ++state.requestId;
+  const fenAtStart = state.fen;
+  const button = $("claim-draw");
+  button.disabled = true;
+  try {
+    const result = await postJson("/api/claim-draw", {
+      fen: fenAtStart,
+      historyBaseFen: state.historyBaseFen,
+      history: state.playHistory.slice()
+    });
+    if (request !== state.requestId || fenAtStart !== state.fen) return;
+    if (result.status !== "draw_claimed") return;
+    state.gameOver = true;
+    state.drawClaimable = false;
+    $("claim-draw").hidden = true;
+    $("status").textContent = result.message;
+    renderBoard();
+  } catch (error) {
+    if (request === state.requestId && error.name !== "AbortError") {
+      $("status").textContent = error.message;
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function setMode(mode) {
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
+  const previousMode = state.mode;
   state.mode = mode;
+  if (mode === "play" && previousMode !== "play" && state.playHistory.length === 0) {
+    state.historyBaseFen = state.fen;
+  }
   state.selected = null;
   state.moves = [];
   state.legalMoves = [];
@@ -697,6 +745,12 @@ function resetBoard() {
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.fen = START_FEN;
+  state.historyBaseFen = START_FEN;
+  state.playHistory = [];
+  state.gameOver = false;
+  state.drawClaimable = false;
+  $("claim-draw").hidden = true;
+  $("claim-draw").disabled = false;
   state.lastMove = null;
   state.selected = null;
   state.moves = [];
@@ -718,6 +772,7 @@ $("toggle-arrows").addEventListener("click", () => {
   updateArrowToggle();
 });
 $("reset-board").addEventListener("click", resetBoard);
+$("claim-draw").addEventListener("click", claimDraw);
 $("depth").addEventListener("change", () => {
   if (state.mode === "teach" && state.selected) analyzeSelected();
 });
@@ -728,6 +783,12 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     setPosition(fen, mode = "teach") {
       setMode(mode);
       state.fen = fen;
+      state.historyBaseFen = fen;
+      state.playHistory = [];
+      state.gameOver = false;
+      state.drawClaimable = false;
+      $("claim-draw").hidden = true;
+      $("claim-draw").disabled = false;
       state.selected = null;
       state.moves = [];
       state.legalMoves = [];
@@ -761,7 +822,11 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         requestId: state.requestId,
         selectedMove: state.selectedMove,
         busy: state.busy,
-        lastMove: state.lastMove
+        lastMove: state.lastMove,
+        gameOver: state.gameOver,
+        drawClaimable: state.drawClaimable,
+        historyBaseFen: state.historyBaseFen,
+        playHistory: state.playHistory.slice()
       };
     }
   });
