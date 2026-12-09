@@ -158,6 +158,45 @@ class TestUCIConcurrency(unittest.TestCase):
             self.assertTrue(s_inf.done_event.wait(timeout=2.0))
         self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 2)
 
+    def test_textual_uci_ponderhit_unblocks_completed_ponder_search(self):
+        engine = EngineState()
+        engine.own_book = False
+        output = io.StringIO()
+        captured = {}
+
+        def commands():
+            yield "uci"
+            yield "isready"
+            yield "position startpos moves g1f3 g8f6"
+            yield "go ponder wtime 1000 btime 1000 winc 0 binc 0"
+            searcher = engine.active_searcher
+            self.assertIsNotNone(searcher)
+            captured["searcher"] = searcher
+            self.assertTrue(searcher.search_completed_event.wait(timeout=3.0))
+            self.assertFalse(searcher.done_event.is_set())
+            budget = searcher.real_budget
+            self.assertIsNotNone(budget)
+            captured["budget"] = budget
+            captured["start_before_ponderhit"] = searcher.start
+            yield "ponderhit"
+            self.assertTrue(searcher.done_event.wait(timeout=3.0))
+            yield "quit"
+
+        with redirect_stdout(output):
+            uci_loop(engine, input_stream=commands())
+
+        searcher = captured["searcher"]
+        self.assertTrue(searcher.done_event.is_set())
+        self.assertFalse(searcher.thread.is_alive())
+        self.assertIsNone(searcher.real_budget)
+        self.assertEqual(searcher.limit, captured["budget"])
+        self.assertGreaterEqual(searcher.start, captured["start_before_ponderhit"])
+        lines = output.getvalue().splitlines()
+        self.assertIn("uciok", lines)
+        self.assertIn("readyok", lines)
+        self.assertEqual(len([line for line in lines if line.startswith("bestmove ")]), 1)
+        self.assertIsNone(engine.active_searcher)
+
     def test_resource_mutations_and_syzygy_abort(self):
         engine = EngineState()
         engine.own_book = False
