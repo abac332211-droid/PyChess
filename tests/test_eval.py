@@ -116,6 +116,19 @@ class TestEval(unittest.TestCase):
                 handle.write("#" + ("x" * eval_mod.MAX_EVAL_FILE_BYTES))
             self.assertFalse(load_eval_file(path))
 
+    def test_eval_file_rejects_nested_comprehension_expansion(self):
+        source = (
+            "PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n"
+            "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n"
+            "PST_MG = {p: [{q: [0]*64 for q in 'PNBRQK'}] * 64 for p in 'PNBRQK'}\\n"
+            "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "nested_eval.py")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(source)
+            self.assertFalse(load_eval_file(path))
+
     def test_evaluation_rejects_non_finite_live_table_values(self):
         original = eval_mod.CURRENT_PST_MG["P"][48]
         try:
