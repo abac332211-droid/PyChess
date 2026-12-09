@@ -75,6 +75,20 @@ function applySavedGameUi() {
   $("play-help").hidden = state.mode !== "play";
 }
 
+function lockUntrustedSavedPlay(message) {
+  // Preserve the saved FEN/history for recovery, but never resume a game
+  // whose history or terminal result cannot be confirmed by the server.
+  state.playHistoryUnavailable = true;
+  state.mode = "teach";
+  state.gameClaim = null;
+  state.gameStatus = null;
+  state.claimOptions = [];
+  state.restoreNotice = message;
+  applySavedGameUi();
+  persistGameState();
+  renderBoard();
+}
+
 function persistGameState() {
   try {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
@@ -109,7 +123,11 @@ function restoreGameState() {
        savedV2.history.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move)));
     state.fen = savedV2.fen;
     state.mode = validMode ? savedV2.mode : "teach";
-    state.history = historyValid ? savedV2.history : null;
+    // Keep malformed history as a recovery copy. The play lock below prevents
+    // unverified data from reaching the engine or repetition adjudication.
+    state.history = Object.prototype.hasOwnProperty.call(savedV2, "history")
+      ? savedV2.history
+      : null;
     state.playHistoryUnavailable =
       Boolean(savedV2.playHistoryUnavailable) || !historyValid || !Array.isArray(state.history);
     state.restoreNotice = typeof savedV2.restoreNotice === "string" ? savedV2.restoreNotice : null;
@@ -181,6 +199,13 @@ function renderGameHistory() {
   const list = $("game-moves");
   if (!list) return;
   list.replaceChildren();
+  if (state.playHistoryUnavailable) {
+    const item = document.createElement("li");
+    item.className = "muted";
+    item.textContent = state.restoreNotice || "سجل النقلات غير موثوق؛ احتُفظ بالبيانات للاسترداد والدراسة فقط.";
+    list.appendChild(item);
+    return;
+  }
   if (!Array.isArray(state.history) || !state.history.length) {
     const empty = document.createElement("li");
     empty.className = "muted";
@@ -541,6 +566,12 @@ function updateArrowToggle() {
   button.disabled = state.mode !== "teach" || state.moves.length === 0;
   drawArrows();
   drawBestMoveArrow();
+  if (state.mode !== "teach") {
+    arrowsEl.style.display = "none";
+    bestMoveLayer.innerHTML = "";
+    arrowLayer.style.display = "none";
+    arrowLayer.setAttribute("aria-hidden", "true");
+  }
 }
 function updateBestMoveButton() {
   const button = $("best-move-button");
@@ -1054,7 +1085,6 @@ function renderClaimOptions(options) {
 async function refreshGameStatus() {
   if (
     state.mode !== "play" ||
-    (state.gameStatus !== null && !state.gameClaim) ||
     state.playHistoryUnavailable ||
     !Array.isArray(state.history)
   ) return;
@@ -1064,10 +1094,36 @@ async function refreshGameStatus() {
   try {
     const result = await postJson("/api/status", {fen, history});
     if (request !== state.statusRequestId || state.mode !== "play" || state.fen !== fen) return;
-    // A saved claim is terminal, but still replay and validate its history against the
-    // server before trusting the restored FEN/claim record.
-    state.gameStatus = state.gameClaim ? state.gameClaim.claim : result.status;
-    state.claimOptions = state.gameClaim ? [] : (result.claimOptions || []);
+    // Revalidate accepted claims and automatic terminal outcomes against the
+    // server before trusting a localStorage terminal record.
+    const savedClaim = state.gameClaim;
+    const savedStatus = state.gameStatus;
+    if (savedClaim) {
+      const claimStillAvailable = (result.claimOptions || []).some(option =>
+        option.claim === savedClaim.claim &&
+        (option.move || null) === (savedClaim.move || null)
+      );
+      if (!claimStillAvailable) {
+        lockUntrustedSavedPlay(
+          "المطالبة المحفوظة لا تتطابق مع قواعد المحرك في هذه الوضعية؛ احتُفظ بالوضعية والسجل للدراسة ومنعنا استئناف المباراة."
+        );
+        return;
+      }
+      state.gameStatus = savedStatus || savedClaim.claim;
+      state.claimOptions = [];
+    } else if (savedStatus !== null) {
+      if (result.status !== savedStatus) {
+        lockUntrustedSavedPlay(
+          "نتيجة المباراة المحفوظة لا تطابق نتيجة إعادة التحقق من المحرك؛ احتُفظ بالوضعية والسجل للدراسة فقط."
+        );
+        return;
+      }
+      state.gameStatus = result.status;
+      state.claimOptions = [];
+    } else {
+      state.gameStatus = result.status;
+      state.claimOptions = result.claimOptions || [];
+    }
     renderClaimOptions(state.claimOptions);
     if (state.restoreNotice) {
       state.restoreNotice = null;
@@ -1084,16 +1140,9 @@ async function refreshGameStatus() {
         message.includes("Illegal move in history") ||
         message.includes("history must be");
       if (historyMismatch) {
-        state.playHistoryUnavailable = true;
-        state.mode = "teach";
-        state.history = null;
-        state.gameClaim = null;
-        state.gameStatus = null;
-        state.restoreNotice =
-          "الوضعية المحفوظة سليمة، لكن سجل النقلات لا يطابقها؛ أُبقيت الوضعية للدراسة ومنعنا متابعة المباراة بسجل غير موثوق.";
-        applySavedGameUi();
-        persistGameState();
-        renderBoard();
+        lockUntrustedSavedPlay(
+          "الوضعية والسجل المحفوظان لا يتطابقان؛ احتُفظ بالبيانات الخام للدراسة والاسترداد ومنعنا متابعة المباراة بسجل غير موثوق."
+        );
       } else {
         $("status").textContent = message;
       }
@@ -1288,8 +1337,8 @@ updateArrowToggle();
 updateBestMoveButton();
 if (
   state.mode === "play" &&
-  (state.gameStatus === null || state.gameClaim !== null) &&
-  !state.playHistoryUnavailable
+  !state.playHistoryUnavailable &&
+  Array.isArray(state.history)
 ) refreshGameStatus();
 fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";

@@ -168,6 +168,92 @@ def main():
             }
             legacy_context.close()
 
+            # Invalid v2 history must be preserved verbatim for recovery, not rewritten as null.
+            invalid_history_context = browser.new_context()
+            invalid_history_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                mode: 'play',
+                history: ['e2e5'],
+                gameStatus: null,
+                gameClaim: null
+              }));
+            })();""")
+            invalid_history_page = invalid_history_context.new_page()
+            invalid_history_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            invalid_history_snapshot = invalid_history_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert invalid_history_snapshot["mode"] == "teach", invalid_history_snapshot
+            assert invalid_history_snapshot["playHistoryUnavailable"] is True, invalid_history_snapshot
+            assert invalid_history_snapshot["history"] == ["e2e5"], invalid_history_snapshot
+            invalid_history_persisted = invalid_history_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
+            assert invalid_history_persisted["history"] == ["e2e5"], invalid_history_persisted
+            evidence["v2_invalid_history_preserved"] = True
+            invalid_history_context.close()
+
+            # Keep a replayable but FEN-mismatched history as a recovery copy.
+            mismatch_context = browser.new_context()
+            mismatch_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                mode: 'play',
+                history: ['e2e4'],
+                gameStatus: null,
+                gameClaim: null
+              }));
+            })();""")
+            mismatch_page = mismatch_context.new_page()
+            mismatch_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            mismatch_snapshot = mismatch_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert mismatch_snapshot["mode"] == "teach", mismatch_snapshot
+            assert mismatch_snapshot["playHistoryUnavailable"] is True, mismatch_snapshot
+            assert mismatch_snapshot["history"] == ["e2e4"], mismatch_snapshot
+            mismatch_persisted = mismatch_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
+            assert mismatch_persisted["history"] == ["e2e4"], mismatch_persisted
+            evidence["v2_mismatched_history_preserved"] = True
+            mismatch_context.close()
+
+            # A forged accepted claim is not trusted without a matching server claim option.
+            invalid_claim_context = browser.new_context()
+            invalid_claim_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                mode: 'play',
+                history: [],
+                gameStatus: 'threefold_repetition',
+                gameClaim: {claim: 'threefold_repetition', move: null}
+              }));
+            })();""")
+            invalid_claim_page = invalid_claim_context.new_page()
+            invalid_claim_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            invalid_claim_snapshot = invalid_claim_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert invalid_claim_snapshot["mode"] == "teach", invalid_claim_snapshot
+            assert invalid_claim_snapshot["playHistoryUnavailable"] is True, invalid_claim_snapshot
+            assert invalid_claim_snapshot["gameStatus"] is None, invalid_claim_snapshot
+            assert invalid_claim_snapshot["history"] == [], invalid_claim_snapshot
+            evidence["v2_unverified_claim_locked"] = True
+            invalid_claim_context.close()
+
+            # An unverified automatic terminal result is also rejected.
+            invalid_terminal_context = browser.new_context()
+            invalid_terminal_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                mode: 'play',
+                history: [],
+                gameStatus: 'fivefold_repetition',
+                gameClaim: null
+              }));
+            })();""")
+            invalid_terminal_page = invalid_terminal_context.new_page()
+            invalid_terminal_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            invalid_terminal_snapshot = invalid_terminal_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert invalid_terminal_snapshot["mode"] == "teach", invalid_terminal_snapshot
+            assert invalid_terminal_snapshot["playHistoryUnavailable"] is True, invalid_terminal_snapshot
+            assert invalid_terminal_snapshot["gameStatus"] is None, invalid_terminal_snapshot
+            assert invalid_terminal_snapshot["history"] == [], invalid_terminal_snapshot
+            evidence["v2_unverified_automatic_result_locked"] = True
+            invalid_terminal_context.close()
+
             # A v2 board in play mode without a replayable history must also remain study-only.
             v2_context = browser.new_context()
             v2_context.add_init_script("""(() => {

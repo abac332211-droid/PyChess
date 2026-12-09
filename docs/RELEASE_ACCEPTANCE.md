@@ -94,10 +94,18 @@ kept as a recovery copy and is not deleted by migration.
 
 When the legacy record lacks a complete replayable history, the current board
 is restored for study, the application clearly marks the history as incomplete,
-and play continuation is blocked until a new game is started. The application
-must not fabricate moves, silently reset the saved FEN, or claim that
-repetition history is complete. Accepted human or engine draw claims are
-persisted as terminal game state so reloading cannot reopen a finished game.
+and play continuation is blocked until a new game is started. Syntactically
+invalid or FEN-mismatched history is retained as a recovery copy; it is not
+rewritten to `null` or silently discarded. The application must not fabricate
+moves, silently reset the saved FEN, or claim that repetition history is
+complete.
+
+Accepted human or engine draw claims and automatic terminal results are stored
+as local state, but localStorage is not authoritative. On reload, the server
+must replay the supplied FEN/history and confirm that the accepted claim is
+still available, or that the automatic terminal status matches. An unverified
+or mismatched result locks the saved game to study-only mode while preserving
+the FEN and raw history for recovery; it must not reopen or continue the game.
 
 ## Position-ending semantics and known dead-position limitation
 
