@@ -90,6 +90,23 @@ jobs:
           emulator-boot-timeout: 1200
           working-directory: android
           script: |
+            echo "=== Waiting for Android package manager ==="
+            package_ready=0
+            for attempt in $(seq 1 60); do
+              booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              if [ "$booted" = "1" ] && adb shell cmd package list packages >/dev/null 2>&1; then
+                package_ready=1
+                break
+              fi
+              echo "Android package manager is not ready (attempt ${attempt}/60)"
+              sleep 5
+            done
+            if [ "$package_ready" -ne 1 ]; then
+              echo "Android package manager did not become ready; refusing to report zero tests as acceptance."
+              adb shell service list || true
+              adb shell getprop sys.boot_completed || true
+              exit 1
+            fi
             echo "=== Android WebView provider ==="
             adb shell dumpsys webviewupdate || true
             adb shell dumpsys package com.google.android.webview | grep -m 1 -E 'versionName|versionCode' || true
