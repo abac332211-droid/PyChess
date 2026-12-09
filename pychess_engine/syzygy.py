@@ -113,9 +113,9 @@ class SyzygyManager:
         piece_count = sum(1 for piece in pos.board if piece != ".")
         if piece_count < 3 or piece_count > self.max_pieces:
             return None, None
-        # A draw claim belongs to the game/controller layer. Do not let a
-        # tablebase root score silently override an available claim.
-        if pos.claimable_draws():
+        # Automatic endings and current/announced claims belong to the
+        # game-controller layer. Do not let a tablebase score override them.
+        if pos.automatic_draw_status() is not None or pos.draw_claim_options():
             return None, None
         try:
             board = chess.Board(pos.to_fen())
@@ -141,7 +141,10 @@ class SyzygyManager:
                     undo = pos.make_move(move)
                     try:
                         automatic = pos.automatic_draw_status()
-                        claimable_after_move = pos.is_threefold() or pos.halfmove >= 100
+                        # Includes a claim by announcing a legal move (e.g.
+                        # the child has halfmove_clock == 99 and may announce
+                        # a quiet reply to reach 100).
+                        claimable_after_move = bool(pos.draw_claim_options())
                     finally:
                         pos.unmake_move(move, undo)
 

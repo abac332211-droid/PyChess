@@ -407,6 +407,10 @@ class Searcher:
         legal_root = self.pos.legal_moves()
         if not legal_root:
             return None, []
+        # UCI bestmove cannot express a draw claim. Automatic terminal results
+        # must not be converted into an arbitrary fallback move at the root.
+        if self.pos.automatic_draw_status() is not None:
+            return None, []
         if self.searchmoves is not None:
             legal_root = [m for m in legal_root if m in self.searchmoves]
             if not legal_root:

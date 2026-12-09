@@ -382,3 +382,20 @@ class TestSearch(unittest.TestCase):
             table.probe(transposition_key(interleaved), 6, -5000, 5000, 1),
             (None, None),
         )
+
+    def test_search_returns_no_move_for_automatic_root_draws(self):
+        fivefold = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 4:
+            fivefold.make_move(uci_to_move(fivefold, token))
+        seventyfive = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        dead = Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1")
+        for pos in (fivefold, seventyfive, dead):
+            with self.subTest(status=pos.automatic_draw_status()):
+                self.assertEqual(pos.automatic_draw_status() in (
+                    "fivefold_repetition", "seventyfive_moves", "dead_position"
+                ), True)
+                self.assertEqual(
+                    Searcher(pos, TranspositionTable(1)).search_with_pv(2, silent=True),
+                    (None, []),
+                )
