@@ -1,0 +1,95 @@
+import unittest
+from unittest.mock import patch
+
+from educational_arrows.server import (
+    automatic_game_status,
+    claim_draw_payload,
+    draw_claim_options,
+    game_state_payload,
+    play_payload,
+    replay_game_history,
+)
+from pychess_engine.position import Position
+
+START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+KNIGHT_LOOP = ["g1f3", "g8f6", "f3g1", "f6g8"]
+
+
+class GameHistoryTests(unittest.TestCase):
+    def test_complete_history_rebuilds_repetition_context(self):
+        pos, normalized = replay_game_history(KNIGHT_LOOP * 2)
+        self.assertEqual(normalized, KNIGHT_LOOP * 2)
+        self.assertEqual(pos.to_fen(), START_FEN)
+        self.assertEqual(pos.repetition_count(), 3)
+
+    def test_fen_without_matching_complete_history_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "FEN does not match"):
+            game_state_payload({"fen": START_FEN.replace(" w ", " b "), "moves": []})
+
+    def test_invalid_and_truncated_history_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Illegal UCI move"):
+            replay_game_history(["e2e5"])
+        with self.assertRaisesRegex(ValueError, "complete game history"):
+            replay_game_history(None)
+
+    def test_threefold_is_claimable_but_not_automatic(self):
+        pos, moves = replay_game_history(KNIGHT_LOOP * 2)
+        state = game_state_payload({"fen": pos.to_fen(), "moves": moves})
+        self.assertIsNone(state["status"])
+        self.assertTrue(state["claimable"]["threefold"])
+        self.assertFalse(state["claimable"]["fiftyMove"])
+
+    def test_fivefold_repetition_is_automatic(self):
+        pos, moves = replay_game_history(KNIGHT_LOOP * 4)
+        state = game_state_payload({"fen": pos.to_fen(), "moves": moves})
+        self.assertEqual(state["status"], "fivefold_repetition")
+        self.assertEqual(state["message"], "تعادل تلقائي: تكررت الوضعية خمس مرات")
+        self.assertFalse(state["claimable"]["threefold"])
+
+    def test_claim_can_be_based_on_declared_next_move_for_threefold(self):
+        pos, _ = replay_game_history(KNIGHT_LOOP + ["g1f3"])
+        options = draw_claim_options(pos)
+        self.assertIn("g8f6", options["claimMoves"]["threefold"])
+
+    def test_fifty_move_claim_available_now_and_by_intended_quiet_move(self):
+        base = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"
+        at_99 = Position(base + " 99 50")
+        options = draw_claim_options(at_99)
+        self.assertFalse(options["claimable"]["fiftyMove"])
+        self.assertIn("g1f3", options["claimMoves"]["fiftyMove"])
+
+        at_100 = Position(base + " 100 50")
+        self.assertTrue(draw_claim_options(at_100)["claimable"]["fiftyMove"])
+
+    def test_seventyfive_move_rule_is_automatic(self):
+        pos = Position("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 150 76")
+        self.assertEqual(automatic_game_status(pos), "seventyfive_moves")
+
+    def test_checkmate_takes_precedence_over_seventyfive_move_rule(self):
+        pos = Position("7k/6Q1/6K1/8/8/8/8/8 b - - 150 76")
+        self.assertEqual(automatic_game_status(pos), "checkmate")
+
+    def test_threefold_claim_ends_game_without_playing_another_move(self):
+        pos, moves = replay_game_history(KNIGHT_LOOP * 2)
+        result = claim_draw_payload({"fen": pos.to_fen(), "moves": moves, "kind": "threefold"})
+        self.assertEqual(result["status"], "threefold_claim")
+        self.assertEqual(result["moves"], moves)
+        self.assertEqual(result["fen"], pos.to_fen())
+
+    def test_play_round_trip_returns_both_moves_and_complete_history(self):
+        with patch("educational_arrows.server.ENGINE.best_move", return_value="e7e5"):
+            result = play_payload({
+                "fen": START_FEN,
+                "moves": [],
+                "move": "e2e4",
+                "depth": 1,
+            })
+        self.assertEqual(result["moves"], ["e2e4", "e7e5"])
+        self.assertEqual(result["humanMove"], "e2e4")
+        self.assertEqual(result["engineMove"], "e7e5")
+        self.assertEqual(result["halfmoveClock"], 0)
+        self.assertIsNone(result["status"])
+
+
+if __name__ == "__main__":
+    unittest.main()
