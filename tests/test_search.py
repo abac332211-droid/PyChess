@@ -121,6 +121,34 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(move_to_uci(best), "a2b1q")
         self.assertGreater(searcher.prev_score, 0)
 
+    def test_internal_claimable_50move_node_searches_for_winning_capture_promotion(self):
+        pos = Position("7k/8/8/8/8/8/p7/1R5K b - - 100 60")
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+        before = (pos.to_fen(), pos.hash, list(pos.history), pos.rep_floor)
+        score = searcher.negamax(2, -10**9, 10**9, 1)
+        self.assertGreater(score, 0)
+        self.assertEqual((pos.to_fen(), pos.hash, list(pos.history), pos.rep_floor), before)
+
+    def test_internal_claimable_50move_node_keeps_draw_floor_when_losing(self):
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = Searcher(pos, TranspositionTable(1), config=config)
+        self.assertEqual(searcher.negamax(2, -10**9, 10**9, 1), 0)
+
+    def test_internal_claimable_50move_quiescence_searches_winning_capture_promotion(self):
+        pos = Position("7k/8/8/8/8/8/p7/1R5K b - - 100 60")
+        score = Searcher(pos, TranspositionTable(1)).quiesce(-10**9, 10**9, 1)
+        self.assertGreater(score, 0)
+
     def test_root_losing_position_chooses_50move_draw(self):
         pos_hm100 = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
         self.assertEqual(Searcher(pos_hm100, TranspositionTable(1)).negamax(2, -10**9, 10**9, 0), 0)
