@@ -501,6 +501,68 @@ def main():
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
             evidence["stalemate_message"] = page.locator("#status").inner_text()
 
+            # Exercise the actual claim controls in the UI; the server rules
+            # are independently covered by Python tests, so this stub isolates
+            # the browser's button wiring and request contract.
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__drawClaimStub = {originalFetch, request:null};
+              window.fetch = (input, init = {}) => {
+                const url = typeof input === 'string' ? input : input.url;
+                if (url === '/api/game-state') {
+                  return Promise.resolve(new Response(JSON.stringify({
+                    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    moves:[], status:null, message:null, halfmoveClock:0, repetitionCount:3,
+                    claimable:{threefold:true,fiftyMove:false},
+                    claimMoves:{threefold:[],fiftyMove:[]}
+                  }), {status:200, headers:{'Content-Type':'application/json'}}));
+                }
+                if (url === '/api/claim') {
+                  window.__drawClaimStub.request = JSON.parse(init.body || '{}');
+                  return Promise.resolve(new Response(JSON.stringify({
+                    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                    moves:[], status:'threefold_claim', message:'اختبار: تمت المطالبة بالتعادل',
+                    halfmoveClock:0, repetitionCount:3,
+                    claimable:{threefold:false,fiftyMove:false},
+                    claimMoves:{threefold:[],fiftyMove:[]},
+                    claim:{kind:'threefold',intendedMove:null}
+                  }), {status:200, headers:{'Content-Type':'application/json'}}));
+                }
+                return originalFetch(input, init);
+              };
+            }""")
+            start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
+                {"fen": start_fen},
+            )
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => !window.__PYCHESS_TEST__.snapshot().busy && document.querySelectorAll('#draw-claim-buttons button').length === 1",
+                timeout=15000,
+            )
+            page.locator("#draw-claim-buttons button").click()
+            page.wait_for_function(
+                "() => document.querySelector('#status').textContent === 'اختبار: تمت المطالبة بالتعادل'",
+                timeout=15000,
+            )
+            claim_request = page.evaluate("() => window.__drawClaimStub.request")
+            assert claim_request["kind"] == "threefold", claim_request
+            assert claim_request["moves"] == [], claim_request
+            assert claim_request["startFen"] == start_fen, claim_request
+            assert page.evaluate("() => window.__PYCHESS_TEST__.snapshot().gameStatus") == "threefold_claim"
+            evidence["draw_claim_ui"] = {
+                "button": "threefold repetition",
+                "request_kind": claim_request["kind"],
+                "accepted": True,
+            }
+            page.evaluate("""() => {
+              window.fetch = window.__drawClaimStub.originalFetch;
+              delete window.__drawClaimStub;
+            }""")
+
             # Return to the ordinary start position and verify an actual engine reply.
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
