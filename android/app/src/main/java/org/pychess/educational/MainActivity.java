@@ -25,10 +25,13 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class MainActivity extends Activity {
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
+    private static final AtomicLong HOST_SESSION_SEQUENCE = new AtomicLong();
+    private final String hostSessionId = "activity-" + HOST_SESSION_SEQUENCE.incrementAndGet();
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
 
     private WebView webView;
@@ -36,6 +39,7 @@ public final class MainActivity extends Activity {
     private TextView statusText;
     private volatile boolean pageLoaded = false;
     private volatile boolean hostStarted = false;
+    private volatile boolean destroyed = false;
     private volatile String startupError = null;
     private volatile String pageLoadError = null;
     private volatile String pageConsoleError = null;
@@ -158,14 +162,31 @@ public final class MainActivity extends Activity {
     private void startEmbeddedApplication() {
         startupExecutor.execute(() -> {
             try {
+                if (destroyed) {
+                    return;
+                }
                 File webRoot = new File(getFilesDir(), "pychess-web");
                 copyAssetDirectory("www", webRoot);
 
+                if (destroyed) {
+                    return;
+                }
                 if (!Python.isStarted()) {
                     Python.start(new AndroidPlatform(getApplicationContext()));
                 }
                 PyObject host = Python.getInstance().getModule("educational_arrows.android_host");
-                PyObject result = host.callAttr("start", webRoot.getAbsolutePath(), SERVER_PORT);
+                if (destroyed) {
+                    return;
+                }
+                PyObject result = host.callAttr(
+                        "start", webRoot.getAbsolutePath(), SERVER_PORT, hostSessionId
+                );
+                if (destroyed) {
+                    // onDestroy may have raced the start call. The session fence
+                    // prevents this stale Activity from stopping a newer owner.
+                    host.callAttr("stop", hostSessionId);
+                    return;
+                }
                 String localUrl = result.toString();
                 if (!APP_URL.equals(localUrl)) {
                     throw new IllegalStateException("Unexpected local server address: " + localUrl);
@@ -173,15 +194,24 @@ public final class MainActivity extends Activity {
                 hostStarted = true;
 
                 runOnUiThread(() -> {
+                    if (destroyed) {
+                        return;
+                    }
                     progressBar.setVisibility(View.GONE);
                     statusText.setVisibility(View.GONE);
                     webView.setVisibility(View.VISIBLE);
                     webView.loadUrl(APP_URL);
                 });
             } catch (Throwable error) {
+                if (destroyed) {
+                    return;
+                }
                 startupError = error.getClass().getSimpleName() + ": "
                         + String.valueOf(error.getMessage());
                 runOnUiThread(() -> {
+                    if (destroyed) {
+                        return;
+                    }
                     progressBar.setVisibility(View.GONE);
                     statusText.setText(getString(R.string.startup_error) + "\n" + startupError);
                     statusText.setTextColor(Color.RED);
@@ -259,12 +289,14 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (isFinishing() && hostStarted && Python.isStarted()) {
+        destroyed = true;
+        if (Python.isStarted()) {
             new Thread(() -> {
                 try {
-                    Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
+                    Python.getInstance().getModule("educational_arrows.android_host")
+                            .callAttr("stop", hostSessionId);
                 } catch (Throwable ignored) {
-                    // The process is shutting down; there is no user-facing recovery action.
+                    // The Activity is gone; a later Activity owns a distinct session ID.
                 }
             }, "pychess-android-shutdown").start();
         }
