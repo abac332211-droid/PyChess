@@ -620,19 +620,63 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
-            # Return to the ordinary start position and verify an actual engine reply.
+            # Play one real human/engine turn with a recoverable move history.
+            # Undo must restore the exact prior FEN/history and survive a reload.
+            start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
             page.evaluate(
-                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
-                {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+                "({fen, history}) => window.__PYCHESS_TEST__.setGameHistory(fen, history, 'play')",
+                {"fen": start_fen, "history": []},
             )
+            assert page.locator("#undo-move").is_disabled()
+            page.locator("#opponent-level").select_option("1")
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
             page.wait_for_function(
-                "() => document.querySelector('#status').textContent.includes('رد المحرك')",
+                "() => window.__PYCHESS_TEST__.snapshot().history.length === 2 && " +
+                "document.querySelector('#busy').hidden",
                 timeout=120000,
             )
+            played_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert played_snapshot["fen"] != start_fen, played_snapshot
+            assert len(played_snapshot["history"]) == 2, played_snapshot
+            assert page.locator("#undo-move").is_enabled()
+            assert page.locator("#opponent-level").input_value() == "1"
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
+            play_screenshot = ARTIFACTS / "educational-arrows-play.png"
+            page.screenshot(path=str(play_screenshot), full_page=True)
+            evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
+            evidence["undo_button_enabled_after_complete_turn"] = True
+
+            page.locator("#undo-move").click()
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && " +
+                "document.querySelector('#busy').hidden; }",
+                arg=start_fen,
+                timeout=30000,
+            )
+            undone_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert undone_snapshot["fen"] == start_fen, undone_snapshot
+            assert undone_snapshot["history"] == [], undone_snapshot
+            assert page.locator("#undo-move").is_disabled()
+            assert page.locator("#opponent-level").input_value() == "1"
+            evidence["undo_full_turn"] = {
+                "plies_removed": 2,
+                "position_restored": True,
+                "history_restored": True,
+                "opponent_level_preserved": True,
+                "button_disabled_at_start": True,
+                "button_disabled_after_undo": True,
+            }
+
+            page.reload(wait_until="networkidle")
+            restored_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert restored_snapshot["fen"] == start_fen, restored_snapshot
+            assert restored_snapshot["history"] == [], restored_snapshot
+            assert page.locator("#undo-move").is_disabled()
+            assert page.locator("#opponent-level").input_value() == "1"
+            evidence["undo_state_survives_reload"] = True
 
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))
