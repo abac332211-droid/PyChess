@@ -58,7 +58,7 @@ class TestEval(unittest.TestCase):
         cached_key = 0xABCDEF123456
         engine.tt.store(cached_key, 1, 4321, TT_EXACT, None, 0)
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
-            handle.write("PIECE_VALUES_MG = {'P': 100}\\n")
+            handle.write("PIECE_VALUES_MG = {'P': 100}\n")
             path = handle.name
         try:
             handle_setoption(engine, ["setoption", "name", "EvalFile", "value", path])
