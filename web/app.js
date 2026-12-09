@@ -162,6 +162,7 @@ function cancelActiveRequest() {
   }
   state.requestId += 1;
   state.busy = false;
+  state.undoBusy = false;
   $("busy").hidden = true;
   if (activeId !== null) {
     postJson("/api/cancel", {clientId: CLIENT_ID, requestId: activeId}).catch(() => {});
