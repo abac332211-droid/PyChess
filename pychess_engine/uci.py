@@ -283,9 +283,11 @@ def handle_setoption(engine, tokens, error_stream=None):
     elif name == "ownbook":
         engine.own_book = value.lower() in ("true", "1")
     elif name == "syzygypath":
-        if engine.syzygy.set_path(value if value != "<empty>" else None):
+        old_reader, old_path = engine.syzygy.reader, engine.syzygy.path
+        engine.syzygy.set_path(value if value != "<empty>" else None)
+        if engine.syzygy.reader is not old_reader or engine.syzygy.path != old_path:
             # Tablebase-derived scores may be stored by ancestors in the TT.
-            # Invalidate them only after a successful path change.
+            # Clear even if closing the detached old reader reports an error.
             engine.tt.clear()
     elif name == "uci_chess960":
         if value.lower() in ("true", "1"):
