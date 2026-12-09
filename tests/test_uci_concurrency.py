@@ -209,6 +209,36 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertEqual(len([line for line in lines if line.startswith("bestmove ")]), 1)
         self.assertIsNone(engine.active_searcher)
 
+    def test_uci_reports_automatic_root_draw_without_book_continuation(self):
+        engine = EngineState()
+        engine.own_book = True
+        pos = Position()
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8") * 4:
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == uci)
+            pos.make_move(move)
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            searcher = handle_go(engine, pos, parse_go(pos, "go depth 1".split()))
+
+        self.assertIsNone(searcher)
+        lines = output.getvalue().splitlines()
+        self.assertTrue(any("automatic root draw: fivefold repetition" in line for line in lines), lines)
+        self.assertEqual([line for line in lines if line.startswith("bestmove ")], ["bestmove 0000"])
+        self.assertIsNone(engine.active_searcher)
+
+    def test_uci_root_checkmate_precedes_75_move_draw(self):
+        engine = EngineState()
+        output = io.StringIO()
+        mate = Position("7k/6Q1/6K1/8/8/8/8/8 b - - 150 76")
+        with redirect_stdout(output):
+            result = handle_go(engine, mate, parse_go(mate, "go depth 1".split()))
+        self.assertIsNone(result)
+        lines = output.getvalue().splitlines()
+        self.assertTrue(any("root position has no legal moves" in line for line in lines), lines)
+        self.assertFalse(any("automatic root draw" in line for line in lines), lines)
+        self.assertEqual([line for line in lines if line.startswith("bestmove ")], ["bestmove 0000"])
+
     def test_resource_mutations_and_syzygy_abort(self):
         engine = EngineState()
         engine.own_book = False
