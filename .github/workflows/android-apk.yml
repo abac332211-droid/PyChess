@@ -1,9 +1,6 @@
 name: Android APK and emulator validation
 
 on:
-  push:
-    branches:
-      - hardening/release-acceptance-gates-2026-12-08
   pull_request:
     branches:
       - main
@@ -11,6 +8,12 @@ on:
 
 permissions:
   contents: read
+
+# Only one emulator boot per PR: avoid spending runner capacity on duplicate
+# push and pull_request workflows for the same source head.
+concurrency:
+  group: pychess-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   android:
