@@ -16,6 +16,21 @@ def transposition_key(pos, ply=0):
     return pos.hash ^ Z_RULE50[rule50] ^ pos.rep_context ^ ply_key
 
 
+def root_automatic_draw_reason(pos, legal_moves=None):
+    """Return a mandatory root draw, leaving threefold/50-move claims optional."""
+    if legal_moves is None:
+        legal_moves = pos.legal_moves()
+    if not legal_moves:
+        return None  # Checkmate/stalemate take precedence and are handled separately.
+    if pos.is_insufficient_material():
+        return "insufficient material"
+    if pos.repetition_count() >= 5:
+        return "fivefold repetition"
+    if pos.halfmove >= 150:
+        return "seventy-five-move rule"
+    return None
+
+
 @dataclass
 class SearchConfig:
     use_tt: bool = True
@@ -222,9 +237,13 @@ class Searcher:
         moves = self.pos.legal_moves()
         if not moves:
             return -MATE + ply if in_check else 0
-        if self.pos.is_insufficient_material() or self.pos.halfmove >= 150:
+        if (
+            self.pos.is_insufficient_material()
+            or self.pos.halfmove >= 150
+            or (ply == 0 and self.pos.repetition_count() >= 5)
+        ):
             if ply == 0:
-                self._set_root_fallback_best(moves)
+                self.best = None
             return 0
         if ply > 0 and (self.pos.halfmove >= 100 or self.pos.is_search_repetition(ply)):
             return 0
@@ -378,13 +397,14 @@ class Searcher:
 
     def search_with_pv(self, max_depth=MAX_PLY, silent=False):
         max_depth = max(1, max_depth)
-        if self.node_limit is not None and self.node_limit <= 0:
-            legal = self.pos.legal_moves()
-            m0 = legal[0] if legal else None
-            return m0, ([m0] if m0 else [])
         legal_root = self.pos.legal_moves()
         if not legal_root:
             return None, []
+        if root_automatic_draw_reason(self.pos, legal_root) is not None:
+            return None, []
+        if self.node_limit is not None and self.node_limit <= 0:
+            m0 = legal_root[0]
+            return m0, [m0]
         if self.searchmoves is not None:
             legal_root = [m for m in legal_root if m in self.searchmoves]
             if not legal_root:
