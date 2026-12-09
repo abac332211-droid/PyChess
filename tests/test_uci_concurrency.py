@@ -91,6 +91,18 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertEqual(fen_position.turn, "b")
         self.assertEqual(fen_position.board[52], "R")
 
+    def test_position_command_preserves_full_repetition_context(self):
+        commands = (
+            "position startpos moves "
+            "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8"
+        )
+        pos = parse_position_command(commands.split())
+        self.assertEqual(pos.repetition_count(), 3)
+        fresh_fen = Position(pos.to_fen())
+        self.assertEqual(pos.hash, fresh_fen.hash)
+        self.assertEqual(pos.halfmove, fresh_fen.halfmove)
+        self.assertNotEqual(pos.rep_context, fresh_fen.rep_context)
+
     def test_position_parser_rejects_incomplete_or_malformed_commands(self):
         invalid_commands = (
             "position",
