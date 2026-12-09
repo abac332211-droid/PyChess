@@ -67,6 +67,7 @@ function restoreSavedGame() {
     )) throw new Error("Saved move history is invalid");
 
     state.fen = saved.fen;
+    state.mode = saved.mode === "play" ? "play" : "teach";
     state.gameStartFen = hasFullHistory ? (saved.startFen || START_FEN) : saved.fen;
     state.gameMoves = hasFullHistory ? saved.moves.slice() : [];
     state.gameHistoryNotice = hasFullHistory
@@ -81,6 +82,12 @@ function restoreSavedGame() {
         ? saved.lastMove.from + saved.lastMove.to
         : null);
     state.lastMove = last ? {from: last.slice(0, 2), to: last.slice(2, 4)} : null;
+    $("mode-teach").classList.toggle("active", state.mode === "teach");
+    $("mode-play").classList.toggle("active", state.mode === "play");
+    $("mode-teach").setAttribute("aria-pressed", String(state.mode === "teach"));
+    $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
+    $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
+    $("play-help").hidden = state.mode !== "play";
   } catch (_error) {
     state.fen = START_FEN;
     state.gameStartFen = START_FEN;
@@ -96,6 +103,7 @@ function persistGameState() {
   try {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
       fen: state.fen,
+      mode: state.mode,
       startFen: state.gameStartFen,
       moves: state.gameMoves,
       claim: state.gameClaim
