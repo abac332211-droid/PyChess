@@ -198,7 +198,8 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         for token in moves:
             pos.make_move(uci_to_move(pos, token))
 
-        expected_command = "position startpos moves " + " ".join(moves)
+        start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        expected_command = "position fen " + start_fen + " moves " + " ".join(moves)
         result = self.bridge.best_move(
             pos.to_fen(),
             depth=1,
