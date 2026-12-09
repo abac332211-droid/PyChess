@@ -510,7 +510,19 @@ def main():
             assert page.locator("#arrow-layer").is_visible()
             page.locator("#mode-play").click()
             assert page.locator("#toggle-arrows").is_hidden()
-            assert page.locator("#arrow-layer").is_hidden()
+            arrow_debug = page.evaluate("""() => {
+              const layer = document.querySelector("#arrow-layer");
+              const snapshot = window.__PYCHESS_TEST__.snapshot();
+              return {
+                mode: snapshot.mode,
+                style: layer && layer.getAttribute("style"),
+                display: layer && getComputedStyle(layer).display,
+                visibility: layer && getComputedStyle(layer).visibility,
+                ariaHidden: layer && layer.getAttribute("aria-hidden"),
+                svgVisibility: layer && layer.getAttribute("visibility")
+              };
+            }""")
+            assert page.locator("#arrow-layer").is_hidden(), arrow_debug
             page.locator("#reset-board").click()
             page.locator("#mode-teach").click()
             assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"

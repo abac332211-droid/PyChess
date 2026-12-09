@@ -456,9 +456,12 @@ function drawArrows() {
   arrowsEl.innerHTML = "";
   const visible = state.arrowsVisible && state.mode === "teach";
   const bestMoveVisible = Boolean(state.bestMoveResult && state.mode === "teach");
-  arrowLayer.style.display = visible || bestMoveVisible ? "block" : "none";
+  const overlayVisible = visible || bestMoveVisible;
+  arrowLayer.style.display = overlayVisible ? "block" : "none";
+  arrowLayer.style.visibility = overlayVisible ? "visible" : "hidden";
+  arrowLayer.setAttribute("visibility", overlayVisible ? "visible" : "hidden");
   arrowsEl.style.display = visible ? "inline" : "none";
-  arrowLayer.setAttribute("aria-hidden", String(!visible && !bestMoveVisible));
+  arrowLayer.setAttribute("aria-hidden", String(!overlayVisible));
   $("arrow-alternative-hint").hidden = true;
   if (!visible || !state.moves.length || !state.selected) return;
 
@@ -570,6 +573,8 @@ function updateArrowToggle() {
     arrowsEl.style.display = "none";
     bestMoveLayer.innerHTML = "";
     arrowLayer.style.display = "none";
+    arrowLayer.style.visibility = "hidden";
+    arrowLayer.setAttribute("visibility", "hidden");
     arrowLayer.setAttribute("aria-hidden", "true");
   }
 }
