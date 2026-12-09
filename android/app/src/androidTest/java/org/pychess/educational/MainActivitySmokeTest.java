@@ -101,11 +101,8 @@ public final class MainActivitySmokeTest {
             }
             pageLoadError.set(activity.getPageLoadError());
             loaded.set(activity.isPageLoaded() && pageLoadError.get() == null);
-            WebView current = activity.getGameWebView();
             diagnostics.set(describeActivity(activity)
-                + ", url=" + (current == null ? "<null>" : current.getUrl())
-                + ", progress=" + (current == null ? -1 : current.getProgress())
-                + ", visibility=" + (current == null ? -1 : current.getVisibility()));
+                + ", progress=" + activity.getPageProgress());
             assertTrue(
                 "PyChess web interface did not finish loading within "
                     + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",

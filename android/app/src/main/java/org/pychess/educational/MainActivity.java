@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private volatile String pageLoadError = null;
     private volatile String pageConsoleError = null;
     private volatile String currentPageUrl = "";
+    private volatile int pageProgress = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -65,6 +66,11 @@ public final class MainActivity extends Activity {
         webView.setBackgroundColor(Color.WHITE);
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                pageProgress = newProgress;
+            }
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
                 if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
@@ -232,6 +238,10 @@ public final class MainActivity extends Activity {
 
     public String getCurrentPageUrl() {
         return currentPageUrl;
+    }
+
+    public int getPageProgress() {
+        return pageProgress;
     }
 
     public WebView getGameWebView() {
