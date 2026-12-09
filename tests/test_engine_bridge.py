@@ -190,16 +190,14 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
 
     def test_best_move_sends_full_repetition_history_to_uci_position_command(self):
         from educational_arrows.server import build_uci_position_command
-        from pychess_engine.position import Position
+        from pychess_engine.position import Position, move_to_uci
 
         moves = ["g1f3", "g8f6", "f3g1", "f6g8"] * 2
         pos = Position(
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
         )
         for uci in moves:
-            move = next(m for m in pos.legal_moves() if __import__(
-                "pychess_engine.position", fromlist=["move_to_uci"]
-            ).move_to_uci(m) == uci)
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == uci)
             pos.make_move(move)
 
         expected_command = build_uci_position_command(
