@@ -7,6 +7,10 @@ android {
     namespace "org.pychess.educational"
     compileSdk 36
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
         applicationId "org.pychess.educational"
         minSdk 24
