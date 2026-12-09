@@ -936,7 +936,8 @@ async function selectPlayPiece(square) {
   }
 }
 async function onSquareClick(square) {
-  if (state.busy || state.gameStatus !== null || state.playHistoryUnavailable) return;
+  if (state.busy) return;
+  if (state.mode === "play" && (state.gameStatus !== null || state.playHistoryUnavailable)) return;
   if (state.mode === "teach") await selectEducationalPiece(square);
   else await selectPlayPiece(square);
 }
@@ -1059,6 +1060,11 @@ async function refreshGameStatus() {
     state.gameStatus = result.status;
     state.claimOptions = result.claimOptions || [];
     renderClaimOptions(state.claimOptions);
+    if (state.restoreNotice) {
+      state.restoreNotice = null;
+      persistGameState();
+      $("status").textContent = "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب.";
+    }
     if (state.gameStatus) $("status").textContent = terminalStatusText(state.gameStatus);
     else if (state.claimOptions.length) $("status").textContent = "تتوفر مطالبة قانونية بالتعادل؛ يمكنك المطالبة أو متابعة اللعب";
   } catch (error) {

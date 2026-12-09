@@ -141,10 +141,17 @@ def main():
             assert legacy_page.evaluate("() => Boolean(localStorage.getItem('pychess.game.v1'))")
             legacy_page.locator("#mode-play").click()
             assert legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            # The preserved FEN remains usable for educational analysis.
+            legacy_page.locator("#sq-e4").click()
+            legacy_page.locator("#move-list .move-option").first.wait_for(timeout=120000)
+            legacy_study = legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert legacy_study["mode"] == "teach", legacy_study
+            assert legacy_study["selected"] == "e4", legacy_study
             evidence["v1_position_only_recovery"] = {
                 "fen_preserved": True,
                 "mode": "teach",
                 "play_blocked": True,
+                "study_analysis_available": True,
                 "legacy_copy_retained": True
             }
             legacy_context.close()
