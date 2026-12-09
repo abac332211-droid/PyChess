@@ -57,7 +57,8 @@ def ordered_recompute_key(pos, ply=0):
     context = repetition_context_reset(segment[0])
     for board_hash in segment[1:]:
         context = repetition_context_step(context, board_hash)
-    ply_key = (max(0, int(ply)) * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+    search_boundary = min(max(int(ply), 0), max_back)
+    ply_key = (search_boundary * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
     return pos.hash ^ search_module.Z_RULE50[rule50] ^ context ^ ply_key
 
 

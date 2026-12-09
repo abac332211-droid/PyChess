@@ -424,6 +424,11 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(first.hash, second.hash)
         self.assertNotEqual(transposition_key(first), transposition_key(second))
         self.assertNotEqual(transposition_key(first, ply=0), transposition_key(first, ply=4))
+        self.assertEqual(
+            transposition_key(first, ply=4),
+            transposition_key(first, ply=40),
+            "ply beyond the reversible-history horizon cannot change repetition classification",
+        )
 
     def test_zero_node_search_does_not_return_a_move_for_terminal_roots(self):
         mate = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 150 60")

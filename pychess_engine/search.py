@@ -10,9 +10,14 @@ from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 
 
 def transposition_key(pos, ply=0):
-    """Key TT scores by board, rule-50 clock, rolling history and search-root ply."""
+    """Key TT scores by board, rule-50 clock, rolling history and relevant search ply."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
-    ply_key = (max(0, int(ply)) * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+    max_back = min(
+        max(0, len(pos.history) - 1 - pos.rep_floor),
+        max(0, pos.halfmove),
+    )
+    search_boundary = min(max(int(ply), 0), max_back)
+    ply_key = (search_boundary * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
     return pos.hash ^ Z_RULE50[rule50] ^ pos.rep_context ^ ply_key
 
 
