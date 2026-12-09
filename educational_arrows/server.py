@@ -1217,6 +1217,33 @@ def claim_draw_payload(payload: dict) -> dict:
         "claimOptions": [],
     }
 
+def _reject_continuation_after_claim(pos: Position, claim_record):
+    """Revalidate a saved claim and prevent moves after a claimed terminal draw."""
+    if claim_record is None:
+        return
+    if not isinstance(claim_record, dict):
+        raise ValueError("Saved draw claim is invalid")
+    kind = claim_record.get("kind", claim_record.get("claim"))
+    move = claim_record.get("intendedMove", claim_record.get("move"))
+    normalized = {
+        "threefold": "threefold_repetition",
+        "threefold_repetition": "threefold_repetition",
+        "fiftyMove": "fifty_moves",
+        "fifty_moves": "fifty_moves",
+    }.get(kind)
+    if normalized is None or (move is not None and not isinstance(move, str)):
+        raise ValueError("Saved draw claim is invalid")
+    if automatic_game_status(pos) is not None:
+        raise ValueError("Saved draw claim is invalid in an automatically finished game")
+    available = any(
+        option["claim"] == normalized and option["move"] == move
+        for option in pos.draw_claim_options()
+    )
+    if not available:
+        raise ValueError("Saved claimed draw is no longer available in this position")
+    raise ValueError("Cannot continue after a previously claimed draw")
+
+
 def play_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
     uci = payload.get("move", "")
@@ -1226,6 +1253,7 @@ def play_payload(payload: dict) -> dict:
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    _reject_continuation_after_claim(pos, payload.get("claim"))
     terminal = pos.automatic_draw_status()
     if terminal is not None:
         raise GameFinishedError(terminal)
@@ -1247,10 +1275,11 @@ def play_payload(payload: dict) -> dict:
             # A draw claim is an option, not an automatic result. Let the engine
             # search the position and claim only when its best completed score
             # is not better than a draw.
+            engine_history = None if next_history is None else list(next_history)
             analysis = ENGINE.best_move_analysis(
                 pos.to_fen(), depth=depth,
                 client_id=client_id, request_id=request_id,
-                history=next_history, start_fen=start_fen,
+                history=engine_history, moves=engine_history, start_fen=start_fen,
             )
             engine_move = analysis.get("bestmove")
             info = analysis.get("info")
@@ -1269,10 +1298,11 @@ def play_payload(payload: dict) -> dict:
                 engine_move = None
                 status = "draw_claimed_by_engine"
         else:
+            engine_history = None if next_history is None else list(next_history)
             engine_move = ENGINE.best_move(
                 pos.to_fen(), depth=depth,
                 client_id=client_id, request_id=request_id,
-                history=next_history, start_fen=start_fen,
+                history=engine_history, moves=engine_history, start_fen=start_fen,
             )
 
         if status is None:
@@ -1299,6 +1329,7 @@ def play_payload(payload: dict) -> dict:
         "fen": pos.to_fen(),
         "startFen": start_fen,
         "history": next_history,
+        "moves": next_history,
         "humanMove": uci,
         "engineMove": engine_move,
         "status": status,
