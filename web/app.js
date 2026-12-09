@@ -110,12 +110,13 @@ function restoreGameState() {
     state.fen = savedV2.fen;
     state.mode = validMode ? savedV2.mode : "teach";
     state.history = historyValid ? savedV2.history : null;
-    state.playHistoryUnavailable = Boolean(savedV2.playHistoryUnavailable) || !historyValid;
+    state.playHistoryUnavailable =
+      Boolean(savedV2.playHistoryUnavailable) || !historyValid || !Array.isArray(state.history);
     state.restoreNotice = typeof savedV2.restoreNotice === "string" ? savedV2.restoreNotice : null;
     if (state.playHistoryUnavailable) {
       state.mode = "teach";
       state.restoreNotice = state.restoreNotice ||
-        "حُفظت الوضعية، لكن سجل النقلات غير مكتمل؛ استُعيدت للدراسة ولا يمكن متابعة المباراة السابقة بأمان.";
+        "حُفظت الوضعية، لكن سجل النقلات غير مكتمل أو غير متوفر؛ استُعيدت للدراسة ولا يمكن متابعة المباراة السابقة بأمان.";
     }
     state.gameClaim = normalizeSavedClaim(savedV2.gameClaim);
     state.gameStatus = typeof savedV2.gameStatus === "string" ? savedV2.gameStatus : null;
@@ -937,15 +938,16 @@ async function selectPlayPiece(square) {
 }
 async function onSquareClick(square) {
   if (state.busy) return;
-  if (state.mode === "play" && (state.gameStatus !== null || state.playHistoryUnavailable)) return;
+  if (state.mode === "play" &&
+      (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
   if (state.mode === "teach") await selectEducationalPiece(square);
   else await selectPlayPiece(square);
 }
 
 async function playMove(uci) {
-  if (state.playHistoryUnavailable || state.gameStatus !== null) {
+  if (state.playHistoryUnavailable || !Array.isArray(state.history) || state.gameStatus !== null) {
     $("status").textContent = state.restoreNotice ||
-      "انتهت المباراة أو أن سجل النقلات غير مكتمل؛ ابدأ مباراة جديدة.";
+      "انتهت المباراة أو أن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
     return;
   }
   cancelActiveRequest();
@@ -1053,7 +1055,8 @@ async function refreshGameStatus() {
   if (
     state.mode !== "play" ||
     (state.gameStatus !== null && !state.gameClaim) ||
-    state.playHistoryUnavailable
+    state.playHistoryUnavailable ||
+    !Array.isArray(state.history)
   ) return;
   const request = ++state.statusRequestId;
   const fen = state.fen;
@@ -1123,9 +1126,9 @@ async function claimDraw() {
 }
 
 function setMode(mode) {
-  if (mode === "play" && state.playHistoryUnavailable) {
+  if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history))) {
     $("status").textContent = state.restoreNotice ||
-      "لا يمكن متابعة المباراة لأن سجل النقلات المحفوظ غير مكتمل؛ ابدأ مباراة جديدة.";
+      "لا يمكن متابعة المباراة لأن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
     return;
   }
   cancelActiveRequest();

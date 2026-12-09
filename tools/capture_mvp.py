@@ -161,6 +161,36 @@ def main():
             }
             legacy_context.close()
 
+            # A v2 board in play mode without a replayable history must also remain study-only.
+            v2_context = browser.new_context()
+            v2_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                mode: 'play',
+                lastMove: null,
+                history: null,
+                gameStatus: null,
+                gameClaim: null,
+                playHistoryUnavailable: false
+              }));
+              localStorage.removeItem('pychess.game.v1');
+            })();""")
+            v2_page = v2_context.new_page()
+            v2_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            v2_snapshot = v2_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert v2_snapshot["fen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", v2_snapshot
+            assert v2_snapshot["mode"] == "teach", v2_snapshot
+            assert v2_snapshot["history"] is None, v2_snapshot
+            assert v2_snapshot["playHistoryUnavailable"] is True, v2_snapshot
+            v2_page.locator("#mode-play").click()
+            assert v2_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            evidence["v2_missing_history_recovery"] = {
+                "fen_preserved": True,
+                "mode": "teach",
+                "play_blocked": True
+            }
+            v2_context.close()
+
             # Full-position recommendation must work with no selected piece,
             # return a matching legal PV, and draw its own distinct arrow.
             page.locator("#depth").select_option("2")
