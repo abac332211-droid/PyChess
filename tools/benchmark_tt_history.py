@@ -82,6 +82,10 @@ def main() -> None:
     print("TT_HISTORY_BENCHMARK=" + json.dumps({
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
         "checked_out_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA"),
+        "pr_head_sha": os.environ.get("PYCHESS_PR_HEAD_SHA"),
+        "pr_merge_sha": os.environ.get("PYCHESS_PR_MERGE_SHA"),
+        "pr_number": os.environ.get("PYCHESS_PR_NUMBER"),
+        "pr_metadata_source": os.environ.get("PYCHESS_PR_METADATA_SOURCE"),
         "fen": FEN,
         "depth": DEPTH,
         "repeats": REPEATS,

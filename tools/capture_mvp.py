@@ -67,6 +67,8 @@ def main():
         "pr_head_sha": os.environ.get("PYCHESS_PR_HEAD_SHA") or None,
         "pr_merge_sha": os.environ.get("PYCHESS_PR_MERGE_SHA") or None,
         "checked_out_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA") or None,
+        "pr_number": os.environ.get("PYCHESS_PR_NUMBER") or None,
+        "pr_metadata_source": os.environ.get("PYCHESS_PR_METADATA_SOURCE") or None,
         "commit_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA") or os.environ.get("GITHUB_SHA"),
     }
     try:
