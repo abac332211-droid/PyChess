@@ -1,0 +1,98 @@
+name: engine-strength-pilot
+
+on:
+  push:
+    branches:
+      - engine/development-review-v5.4.5-2026-12-09
+    paths:
+      - ".github/workflows/engine-strength-pilot.yml"
+      - "tools/run_engine_match_baseline.py"
+      - "engine.py"
+      - "pychess_engine/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pychess-engine-strength-pilot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  matched-game-pilot:
+    name: Fastchess paired-game pilot (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      BASELINE_SHA: ba76826c53344c94bb18b6bb6774617c80f2d675
+      FASTCHESS_VERSION: v1.8.3-alpha
+      FASTCHESS_ARCHIVE_SHA256: 7ab4879eda78de88f210d87c04c65f9ea274d20e18d4f1745c6a3ddd8ef35d7e
+    steps:
+      - name: Check out candidate branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Install pinned reference dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+
+      - name: Prepare immutable main baseline worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git cat-file -e "$BASELINE_SHA^{commit}"
+          git worktree add --detach "$RUNNER_TEMP/PyChess-baseline" "$BASELINE_SHA"
+          test "$(git -C "$RUNNER_TEMP/PyChess-baseline" rev-parse HEAD)" = "$BASELINE_SHA"
+
+      - name: Download and verify pinned Fastchess binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/fastchess-linux-x86-64.tar"
+          url="https://github.com/Disservin/fastchess/releases/download/$FASTCHESS_VERSION/fastchess-linux-x86-64.tar"
+          curl --fail --location --retry 3 --retry-delay 2 "$url" -o "$archive"
+          echo "$FASTCHESS_ARCHIVE_SHA256  $archive" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/fastchess"
+          tar -xf "$archive" -C "$RUNNER_TEMP/fastchess"
+          binary="$(find "$RUNNER_TEMP/fastchess" -type f -name fastchess -print -quit)"
+          test -n "$binary"
+          chmod +x "$binary"
+          "$binary" -version
+          echo "FASTCHESS_BIN=$binary" >> "$GITHUB_ENV"
+
+      - name: Run 20-opening colour-paired pilot
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/engine-strength-pilot-evidence"
+          python tools/run_engine_match_baseline.py \
+            --baseline-dir "$RUNNER_TEMP/PyChess-baseline" \
+            --candidate-dir "$GITHUB_WORKSPACE" \
+            --output-dir "$output" \
+            --fastchess "$FASTCHESS_BIN" \
+            --python "$(command -v python)" \
+            --rounds 20 \
+            --nodes-per-move 10000 \
+            --hash-mb 32 \
+            --concurrency 1 \
+            --seed 20261209 \
+            --timeout-seconds 12000 \
+            --event "PyChess main vs engine development pilot" \
+            --execute
+
+      - name: Upload match evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-engine-strength-pilot-${{ github.sha }}
+          path: ${{ runner.temp }}/engine-strength-pilot-evidence/
+          if-no-files-found: warn
+          retention-days: 30
