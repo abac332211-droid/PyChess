@@ -430,8 +430,7 @@ function groupedArrowMoves(moves) {
 function drawArrows() {
   arrowsEl.innerHTML = "";
   const visible = state.arrowsVisible && state.mode === "teach";
-  // The arrow toggle controls the shared overlay, including the full-position best-move arrow.
-  const bestMoveVisible = state.arrowsVisible && Boolean(state.bestMoveResult) && state.mode === "teach";
+  const bestMoveVisible = Boolean(state.bestMoveResult && state.mode === "teach");
   arrowLayer.style.display = visible || bestMoveVisible ? "block" : "none";
   arrowsEl.style.display = visible ? "inline" : "none";
   arrowLayer.setAttribute("aria-hidden", String(!visible && !bestMoveVisible));
@@ -554,7 +553,7 @@ function drawBestMoveArrow() {
   if (!bestMoveLayer) return;
   bestMoveLayer.innerHTML = "";
   const result = state.bestMoveResult;
-  if (state.mode !== "teach" || !state.arrowsVisible || !result || !result.from || !result.to) return;
+  if (state.mode !== "teach" || !result || !result.from || !result.to) return;
   const a = coord(result.from);
   const b = coord(result.to);
   const dx = b.x - a.x;
