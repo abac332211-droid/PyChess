@@ -111,12 +111,15 @@ public final class MainActivity extends Activity {
         view.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView currentView, int newProgress) {
-                pageProgress = newProgress;
+                if (currentView == webView) {
+                    pageProgress = newProgress;
+                }
             }
 
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
-                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                if (currentView == webView
+                        && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                     pageConsoleError = message.message()
                             + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
                 }
@@ -126,6 +129,9 @@ public final class MainActivity extends Activity {
         view.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView currentView, String url, android.graphics.Bitmap favicon) {
+                if (currentView != webView) {
+                    return;
+                }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
                 pageLoadError = null;
@@ -133,6 +139,9 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView currentView, String url) {
+                if (currentView != webView) {
+                    return;
+                }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
                 if (pageLoaded && currentView == webView) {
@@ -149,7 +158,7 @@ public final class MainActivity extends Activity {
                     WebResourceRequest request,
                     WebResourceError error
             ) {
-                if (request.isForMainFrame()) {
+                if (currentView == webView && request.isForMainFrame()) {
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
@@ -164,7 +173,7 @@ public final class MainActivity extends Activity {
                     WebResourceRequest request,
                     android.webkit.WebResourceResponse response
             ) {
-                if (request.isForMainFrame()) {
+                if (currentView == webView && request.isForMainFrame()) {
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
@@ -199,15 +208,15 @@ public final class MainActivity extends Activity {
             WebView failedView,
             RenderProcessGoneDetail detail
     ) {
-        pageLoaded = false;
         String failure = "WebView renderer exited (didCrash=" + detail.didCrash() + ")";
 
-        // A stale renderer callback must never destroy the currently active WebView.
+        // A stale renderer callback must never mutate the active WebView state.
         if (failedView != webView) {
             detachAndDestroyWebView(failedView);
             return true;
         }
 
+        pageLoaded = false;
         cancelRendererRecoveryTimeout();
         webView = null;
         detachAndDestroyWebView(failedView);
