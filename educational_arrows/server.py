@@ -985,6 +985,46 @@ def game_status_payload(payload: dict) -> dict:
     }
 
 
+def undo_payload(payload: dict) -> dict:
+    """Rewind one completed human/engine turn using the validated full game history."""
+    fen = payload.get("fen", START_FEN)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    if "history" not in payload or payload.get("history") is None:
+        raise ValueError("Cannot undo safely without the complete move history")
+
+    current, history = _game_position(fen, payload.get("history"))
+    if history is None or not history:
+        raise ValueError("There are no moves to undo")
+
+    # A normal completed turn ends after Black's reply (White to move), so
+    # rewind both plies. If White's move itself ended the game, Black is to
+    # move and no engine reply exists; rewind only that one ply.
+    plies_to_undo = 2 if current.turn == "w" else 1
+    if len(history) < plies_to_undo:
+        raise ValueError("The recorded history does not contain enough moves to undo")
+
+    restored_history = history[:-plies_to_undo]
+    restored = Position(START_FEN, strict_fen=True)
+    for index, token in enumerate(restored_history):
+        move = uci_to_move(restored, token)
+        if move is None:
+            raise ValueError(f"Invalid move in restored history[{index}]")
+        restored.make_move(move)
+
+    return {
+        "fen": restored.to_fen(),
+        "history": restored_history,
+        "pliesUndone": plies_to_undo,
+        **_game_status(restored),
+        "message": (
+            "تم التراجع عن آخر دور كامل: نقلة اللاعب ورد المنافس الأسود."
+            if plies_to_undo == 2
+            else "تم التراجع عن نقلة اللاعب الأخيرة؛ لم يصدر رد من المنافس الأسود."
+        ),
+    }
+
+
 def claim_draw_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
     claim = payload.get("claim", "")
@@ -1164,7 +1204,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/cancel", "/api/status", "/api/claim"):
+        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/undo", "/api/cancel", "/api/status", "/api/claim"):
             self._json(404, {"error": "Not found"})
             return
         if not self._local_headers_allowed():
@@ -1203,6 +1243,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(409 if result.get("stale") else 200, result)
             elif path == "/api/status":
                 self._json(200, game_status_payload(payload))
+            elif path == "/api/undo":
+                self._json(200, undo_payload(payload))
             elif path == "/api/claim":
                 try:
                     self._json(200, claim_draw_payload(payload))

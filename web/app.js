@@ -27,6 +27,7 @@ const state = {
   activeRequestId: null,
   requestController: null,
   busy: false,
+  undoBusy: false,
   lastMove: null,
   history: [],
   gameStatus: null,
@@ -161,6 +162,7 @@ function cancelActiveRequest() {
   }
   state.requestId += 1;
   state.busy = false;
+  state.undoBusy = false;
   $("busy").hidden = true;
   if (activeId !== null) {
     postJson("/api/cancel", {clientId: CLIENT_ID, requestId: activeId}).catch(() => {});
@@ -234,6 +236,7 @@ function renderBoard() {
   }
   $("position-label").textContent = "الدور: " + sideToMove();
   drawArrows();
+  updateUndoButton();
 }
 
 function coord(square) {
@@ -418,10 +421,19 @@ function updateArrowToggle() {
   button.disabled = state.mode !== "teach" || state.moves.length === 0;
   drawArrows();
 }
+function updateUndoButton() {
+  const button = $("undo-move");
+  if (!button) return;
+  const hasKnownMoves = Array.isArray(state.history) && state.history.length > 0;
+  button.disabled = state.mode !== "play" || state.busy || state.undoBusy || !hasKnownMoves;
+  button.textContent = state.undoBusy ? "يجري التراجع..." : "↶ تراجع عن آخر دور";
+}
+
 function setBusy(value) {
   state.busy = value;
   $("busy").hidden = !value;
   updateArrowToggle();
+  updateUndoButton();
 }
 function clearAnalysis(message) {
   state.moves = [];
@@ -736,6 +748,65 @@ async function playMove(uci) {
 }
 
 
+async function undoLastTurn() {
+  if (state.mode !== "play" || state.busy || state.undoBusy ||
+      !Array.isArray(state.history) || state.history.length === 0) return;
+
+  cancelActiveRequest();
+  state.statusRequestId += 1;
+  const request = ++state.requestId;
+  const fenAtStart = state.fen;
+  const modeAtStart = state.mode;
+  const historyAtStart = state.history.slice();
+  const controller = new AbortController();
+  state.requestController = controller;
+  state.undoBusy = true;
+  state.selected = null;
+  state.legalMoves = [];
+  state.moves = [];
+  state.selectedMove = null;
+  clearAnalysis("يجري استعادة الوضعية السابقة من سجل النقلات...");
+  $("status").textContent = "يجري التراجع عن آخر دور...";
+  setBusy(true);
+
+  try {
+    const result = await postJson("/api/undo", {
+      fen: fenAtStart,
+      history: historyAtStart
+    }, controller.signal);
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
+    if (typeof result.fen !== "string" || !Array.isArray(result.history)) {
+      throw new Error("أعاد الخادم بيانات غير مكتملة للتراجع.");
+    }
+
+    state.fen = result.fen;
+    state.history = result.history;
+    state.gameStatus = result.status || null;
+    state.claimOptions = result.claimOptions || [];
+    const lastUci = state.history.length ? state.history[state.history.length - 1] : null;
+    state.lastMove = lastUci
+      ? {from: lastUci.slice(0, 2), to: lastUci.slice(2, 4)}
+      : null;
+    state.selected = null;
+    state.legalMoves = [];
+    state.moves = [];
+    state.selectedMove = null;
+    renderClaimOptions(state.claimOptions);
+    renderBoard();
+    $("status").textContent = result.message || "تمت استعادة الوضعية السابقة.";
+  } catch (error) {
+    if (error.name === "AbortError" || error.stale) return;
+    if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
+    $("status").textContent = error.message;
+  } finally {
+    if (request === state.requestId) {
+      if (state.requestController === controller) state.requestController = null;
+      state.undoBusy = false;
+      setBusy(false);
+    }
+  }
+}
+
 function terminalStatusText(status) {
   const labels = {
     checkmate: "انتهت المباراة بكش مات",
@@ -874,6 +945,7 @@ $("toggle-arrows").addEventListener("click", () => {
   updateArrowToggle();
 });
 $("reset-board").addEventListener("click", resetBoard);
+$("undo-move").addEventListener("click", undoLastTurn);
 $("claim-draw").addEventListener("click", claimDraw);
 $("depth").addEventListener("change", () => {
   if (state.mode === "teach" && state.selected) analyzeSelected();
