@@ -6,6 +6,7 @@ from pychess_engine.constants import PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, P
 from pychess_engine.uci import EngineState, handle_setoption
 from pychess_engine.eval import VERIFY_FENS, load_eval_file, reset_eval_defaults, verify_tapered_eval
 from pychess_engine.position import Position
+from pychess_engine.tt import TT_EXACT
 
 try:
     import chess
@@ -51,6 +52,19 @@ class TestEval(unittest.TestCase):
             self.assertFalse(load_eval_file(bad_path))
         finally:
             os.remove(bad_path)
+
+    def test_failed_uci_evalfile_replacement_preserves_cached_scores(self):
+        engine = EngineState()
+        cached_key = 0xABCDEF123456
+        engine.tt.store(cached_key, 1, 4321, TT_EXACT, None, 0)
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
+            handle.write("PIECE_VALUES_MG = {'P': 100}\\n")
+            path = handle.name
+        try:
+            handle_setoption(engine, ["setoption", "name", "EvalFile", "value", path])
+            self.assertEqual(engine.tt.probe(cached_key, 1, -5000, 5000, 0)[0], 4321)
+        finally:
+            os.remove(path)
 
     def test_eval_file_rejects_extreme_piece_values_and_pst_entries(self):
         valid = (
@@ -105,10 +119,15 @@ class TestEval(unittest.TestCase):
             path = handle.name
         try:
             engine = EngineState()
+            cached_key = 0x123456789ABC
+            engine.tt.store(cached_key, 1, 2718, TT_EXACT, None, 0)
             handle_setoption(engine, ["setoption", "name", "EvalFile", "value", path])
+            self.assertIsNone(engine.tt.probe(cached_key, 1, -5000, 5000, 0)[0])
             self.assertEqual(eval_mod.CURRENT_VALUES_MG["P"], 777)
             self.assertEqual(eval_mod.CURRENT_PST_MG["N"][10], 123)
+            engine.tt.store(cached_key, 1, 3141, TT_EXACT, None, 0)
             handle_setoption(engine, ["setoption", "name", "EvalFile", "value", "<empty>"])
+            self.assertIsNone(engine.tt.probe(cached_key, 1, -5000, 5000, 0)[0])
             self.assertEqual(eval_mod.CURRENT_VALUES_MG, PIECE_VALUES_MG)
             self.assertEqual(eval_mod.CURRENT_VALUES_EG, PIECE_VALUES_EG)
             self.assertEqual(eval_mod.CURRENT_PST_MG, PST_MG)
