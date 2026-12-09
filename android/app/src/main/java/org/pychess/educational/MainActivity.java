@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
     private volatile String pageConsoleError = null;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
+    private volatile int pageLoadCount = 0;
     private volatile int rendererCrashCount = 0;
     private volatile int rendererRecoveryAttempts = 0;
     private volatile boolean rendererRecoveryInProgress = false;
@@ -135,6 +136,7 @@ public final class MainActivity extends Activity {
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
+                pageLoadCount++;
                 pageLoadError = null;
                 pageProgress = 0;
                 rendererRecoveryInProgress = false;
@@ -372,6 +374,10 @@ public final class MainActivity extends Activity {
 
     public int getPageProgress() {
         return pageProgress;
+    }
+
+    public int getPageLoadCount() {
+        return pageLoadCount;
     }
 
     public int getRendererCrashCount() {

@@ -122,6 +122,7 @@ public final class MainActivitySmokeTest {
             CountDownLatch completed = new CountDownLatch(1);
             AtomicReference<String> result = new AtomicReference<>("");
             JsResultBridge bridge = new JsResultBridge(result, completed);
+            int pageLoadCountBeforeBridgeReload = activity.getPageLoadCount();
             activity.runOnUiThread(() -> {
                 WebView currentWebView = activity.getGameWebView();
                 if (currentWebView == null || activity.isRendererRecoveryExhausted()) {
@@ -130,7 +131,38 @@ public final class MainActivitySmokeTest {
                     return;
                 }
 
+                // addJavascriptInterface is injected into JavaScript only after a page
+                // reload, so install the bridge and explicitly reload before invoking it.
                 currentWebView.addJavascriptInterface(bridge, JS_BRIDGE_NAME);
+                currentWebView.reload();
+            });
+
+            long bridgeReloadDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            while (System.nanoTime() < bridgeReloadDeadline
+                    && (activity.getPageLoadCount() <= pageLoadCountBeforeBridgeReload
+                        || !activity.isPageLoaded())) {
+                String loadError = activity.getPageLoadError();
+                if (loadError != null && !activity.isRendererRecoveryInProgress()) {
+                    break;
+                }
+                Thread.sleep(250);
+            }
+            assertTrue(
+                "WebView did not reload after installing the JavaScript test bridge ("
+                    + describeActivity(activity) + ")",
+                activity.getPageLoadCount() > pageLoadCountBeforeBridgeReload
+                    && activity.isPageLoaded()
+                    && !activity.isRendererRecoveryExhausted()
+            );
+
+            activity.runOnUiThread(() -> {
+                WebView currentWebView = activity.getGameWebView();
+                if (currentWebView == null || activity.isRendererRecoveryExhausted()) {
+                    result.set("{\"error\":\"WebView unavailable after renderer exit\"}");
+                    completed.countDown();
+                    return;
+                }
                 currentWebView.evaluateJavascript(
                     "(async function() {" +
                     " try {" +
