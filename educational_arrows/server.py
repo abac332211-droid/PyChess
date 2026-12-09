@@ -785,7 +785,8 @@ def draw_claim_options(pos: Position) -> dict:
         uci = move_to_uci(move)
         undo = pos.make_move(move)
         try:
-            if automatic_game_status(pos) is None:
+            child_status = automatic_game_status(pos)
+            if child_status not in ("fivefold_repetition", "seventyfive_moves", "stalemate", "insufficient_material"):
                 if not claimable["threefold"] and pos.repetition_count() >= 3:
                     claim_moves["threefold"].append(uci)
                 if not claimable["fiftyMove"] and pos.halfmove >= 100:
@@ -800,7 +801,10 @@ def _message_for_status(status: str | None) -> str | None:
     return DRAW_MESSAGES.get(status) if status else None
 
 
-def _game_state_response(pos: Position, moves: list[str], status: str | None = None) -> dict:
+def _game_state_response(
+    pos: Position, moves: list[str], status: str | None = None,
+    start_fen: str = START_FEN,
+) -> dict:
     if status is None:
         status = automatic_game_status(pos)
     options = draw_claim_options(pos) if status is None else {
@@ -809,6 +813,7 @@ def _game_state_response(pos: Position, moves: list[str], status: str | None = N
     }
     return {
         "fen": pos.to_fen(),
+        "startFen": start_fen,
         "moves": list(moves),
         "status": status,
         "message": _message_for_status(status),
@@ -819,13 +824,15 @@ def _game_state_response(pos: Position, moves: list[str], status: str | None = N
     }
 
 
-def replay_game_history(moves) -> tuple[Position, list[str]]:
-    """Rebuild a game from its complete UCI move list; reject truncated games."""
+def replay_game_history(moves, start_fen: str = START_FEN) -> tuple[Position, list[str]]:
+    """Rebuild a game from its declared start position and complete UCI move list."""
+    if not isinstance(start_fen, str):
+        raise ValueError("startFen must be a FEN string")
     if not isinstance(moves, list):
         raise ValueError("moves must be an array containing the complete game history")
     if len(moves) > 2048:
         raise ValueError("Game history is too long")
-    pos = Position(START_FEN, strict_fen=True)
+    pos = Position(start_fen, strict_fen=True)
     normalized = []
     for index, uci in enumerate(moves):
         if not isinstance(uci, str) or not re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", uci):
@@ -841,25 +848,29 @@ def replay_game_history(moves) -> tuple[Position, list[str]]:
     return pos, normalized
 
 
-def _validated_history_position(payload: dict) -> tuple[Position, list[str]]:
+def _validated_history_position(payload: dict) -> tuple[Position, list[str], str]:
     fen = payload.get("fen", START_FEN)
+    start_fen = payload.get("startFen", START_FEN)
     if not isinstance(fen, str):
         raise ValueError("fen must be a string")
-    pos, moves = replay_game_history(payload.get("moves", []))
+    if not isinstance(start_fen, str):
+        raise ValueError("startFen must be a FEN string")
+    pos, moves = replay_game_history(payload.get("moves", []), start_fen)
     if pos.to_fen() != fen:
         raise ValueError("FEN does not match the supplied complete move history")
-    return pos, moves
+    return pos, moves, start_fen
 
 
 def game_state_payload(payload: dict) -> dict:
-    pos, moves = _validated_history_position(payload)
+    pos, moves, start_fen = _validated_history_position(payload)
     claim = payload.get("claim")
     if claim is None:
-        return _game_state_response(pos, moves)
+        return _game_state_response(pos, moves, start_fen=start_fen)
     if not isinstance(claim, dict):
         raise ValueError("claim must be an object")
     return claim_draw_payload({
         "fen": pos.to_fen(),
+        "startFen": start_fen,
         "moves": moves,
         "kind": claim.get("kind"),
         "intendedMove": claim.get("intendedMove"),
@@ -867,7 +878,7 @@ def game_state_payload(payload: dict) -> dict:
 
 
 def play_payload(payload: dict) -> dict:
-    pos, moves = _validated_history_position(payload)
+    pos, moves, start_fen = _validated_history_position(payload)
     if automatic_game_status(pos) is not None:
         raise ValueError("Game has already ended")
     if pos.turn != "w":
@@ -902,13 +913,13 @@ def play_payload(payload: dict) -> dict:
         moves.append(engine_uci)
         status = automatic_game_status(pos)
 
-    response = _game_state_response(pos, moves, status)
+    response = _game_state_response(pos, moves, status, start_fen)
     response.update({"humanMove": human_uci, "engineMove": engine_move})
     return response
 
 
 def claim_draw_payload(payload: dict) -> dict:
-    pos, moves = _validated_history_position(payload)
+    pos, moves, start_fen = _validated_history_position(payload)
     if automatic_game_status(pos) is not None:
         raise ValueError("Game has already ended")
     if pos.turn != "w":
@@ -940,7 +951,7 @@ def claim_draw_payload(payload: dict) -> dict:
         raise ValueError("لا تتوفر شروط المطالبة بهذا التعادل في الوضعية الحالية")
 
     status = "threefold_claim" if kind == "threefold" else "fifty_move_claim"
-    response = _game_state_response(pos, moves, status)
+    response = _game_state_response(pos, moves, status, start_fen)
     response["claim"] = {"kind": kind, "intendedMove": intended}
     response["claimedByIntendedMove"] = intended is not None
     return response
