@@ -193,7 +193,11 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
     is_ponder = go_info["is_ponder"]
     is_infinite = go_info.get("is_infinite", False)
 
-    if not is_ponder and not is_infinite and engine.own_book and go_info["searchmoves"] is None:
+    if (
+        not is_ponder and not is_infinite and engine.own_book
+        and go_info["searchmoves"] is None
+        and pos_copy.automatic_draw_status() is None
+    ):
         bm = engine.book.probe(pos_copy, deterministic=engine.deterministic)
         if bm is not None:
             print("info string book move", file=output_stream)
