@@ -90,11 +90,11 @@ class TestEval(unittest.TestCase):
             path = os.path.join(directory, "malicious_eval.py")
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(
-                    "PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\\n"
-                    "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\\n"
-                    "PST_MG = {p: [0]*64 for p in 'PNBRQK'}\\n"
-                    "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\\n"
-                    f"open({marker!r}, 'w').write('executed')\\n"
+                    "PIECE_VALUES_MG = {'P':100,'N':320,'B':330,'R':500,'Q':900,'K':20000}\n"
+                    "PIECE_VALUES_EG = {'P':120,'N':310,'B':340,'R':550,'Q':950,'K':20000}\n"
+                    "PST_MG = {p: [0]*64 for p in 'PNBRQK'}\n"
+                    "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\n"
+                    f"open({marker!r}, 'w').write('executed')\n"
                 )
             before = (
                 eval_mod.CURRENT_VALUES_MG.copy(),
