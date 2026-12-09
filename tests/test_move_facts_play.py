@@ -97,6 +97,26 @@ class TestPlayPayload(unittest.TestCase):
         self.assertEqual(final.halfmove, 0)
         self.assertEqual(final.turn, "w")
 
+    def test_partial_search_score_does_not_trigger_a_draw_claim(self):
+        payload = {
+            "fen": "7k/8/8/8/8/8/p7/1R5K w - - 99 60",
+            "move": "h1g1",
+            "depth": 2,
+        }
+        analysis = {
+            "bestmove": "a2b1",
+            "info": {
+                "depth": 1,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": -25},
+                "pv": ["a2b1"],
+            },
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
+            result = play_payload(payload)
+        self.assertEqual(result["engineMove"], "a2b1")
+        self.assertIsNone(result["status"])
+
     def test_engine_claims_available_draw_when_best_completed_score_is_not_positive(self):
         payload = {
             "fen": "7k/8/8/8/8/8/p7/1R5K w - - 99 60",
