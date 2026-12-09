@@ -845,6 +845,7 @@ async function playMove(uci) {
       fen: oldFen,
       startFen: state.gameStartFen,
       moves: state.gameMoves,
+      claim: state.gameClaim,
       move: uci,
       depth: Number($("depth").value),
       clientId: CLIENT_ID,
