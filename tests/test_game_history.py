@@ -62,7 +62,7 @@ class TestGameHistoryPropagation(unittest.TestCase):
                 self.best_move_called = False
 
             def best_move_analysis(self, current_fen, depth=4, client_id=None,
-                                   request_id=None, history=None):
+                                   request_id=None, history=None, start_fen=None):
                 position = Position(current_fen)
                 legal = position.legal_moves()
                 self.assert_nonempty = bool(legal)
@@ -98,7 +98,7 @@ class TestGameHistoryPropagation(unittest.TestCase):
 
         class IncompleteClaimEngine:
             def best_move_analysis(self, current_fen, depth=4, client_id=None,
-                                   request_id=None, history=None):
+                                   request_id=None, history=None, start_fen=None):
                 position = Position(current_fen)
                 legal = position.legal_moves()
                 return {
