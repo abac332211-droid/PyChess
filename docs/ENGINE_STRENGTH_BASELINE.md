@@ -1,0 +1,98 @@
+# PyChess Engine Strength Baseline — Protocol and Runbook
+
+## Purpose
+
+This document defines a reproducible, node-limited paired-game comparison between two PyChess engine source trees. Its first run is a **pipeline and repeatability pilot**, not a statistically valid Elo estimate. It does not configure SPRT and must not be used to claim a playing-strength gain from a small sample.
+
+The harness is `tools/run_engine_match_baseline.py`. It uses Fastchess to manage UCI games and python-chess 2.0.0 only to validate the fixed EPD suite and the resulting PGN.
+
+## Controlled variables
+
+The runner applies the same settings to both players:
+
+| Setting | Default | Rationale |
+|---|---:|---|
+| Python interpreter | same selected Python 3.11 or 3.12 | Avoid interpreter-version asymmetry |
+| Nodes per move | 10,000 | Compare search decisions under a fixed node budget |
+| Hash | 32 MB | Equal transposition-table budget |
+| Threads | 1 | The current PyChess engine searches on one thread |
+| OwnBook | false | Remove the built-in 20-line opening book from engine decisions |
+| Deterministic | true | Avoid randomized book selection and improve repeatability |
+| Games per opening | 2 | Fastchess runs both colour assignments |
+| Concurrency | 1 | Avoid CPU contention in the pilot |
+| Variant | standard | Keep rule set consistent |
+| Max moves | 200 | Bound pathological unfinished games |
+| Opening order | sequential EPD | Fixed suite and ordering |
+| SPRT | disabled | Pilot data is not sufficient for a rating conclusion |
+
+The script captures both Git commits, clean/dirty state, SHA-256 fingerprints of `engine.py` and `pychess_engine/**/*.py`, Python and Fastchess versions, hardware/platform metadata, exact Fastchess argv, stdout, stderr, EPD, PGN and a machine-readable summary. It refuses a comparison when the actual engine-source fingerprints are identical, even if documentation or tests make the enclosing commits different.
+
+The built-in suite has 20 named legal opening positions. An external EPD file can replace it. Duplicate or illegal EPD positions are rejected. The result PGN must contain exactly two completed games per selected opening with opposite colour assignments; otherwise validation fails and no completed summary is produced.
+
+## Prepare two clean worktrees
+
+Example using `main` as the reference and the engine-development branch as the candidate:
+
+```bash
+git worktree add ../PyChess-baseline main
+git worktree add ../PyChess-candidate engine/development-review-v5.4.5-2026-12-09
+python -m pip install --require-hashes -r requirements-test.txt
+```
+
+The two worktrees must contain different engine-source fingerprints and should be clean. The run output directory must be outside both worktrees.
+
+## Prepare a dry run
+
+```bash
+python tools/run_engine_match_baseline.py \
+  --baseline-dir ../PyChess-baseline \
+  --candidate-dir ../PyChess-candidate \
+  --output-dir ../engine-pilot-2026-12-09
+```
+
+Without `--execute`, the program validates both source trees, prepares the EPD suite and writes the manifest and exact command without starting games. Review `manifest.json`, `openings.epd` and the Fastchess command printed to the terminal.
+
+## Execute the pilot
+
+Install a Fastchess binary from the official release channel, record its version, then run:
+
+```bash
+python tools/run_engine_match_baseline.py \
+  --baseline-dir ../PyChess-baseline \
+  --candidate-dir ../PyChess-candidate \
+  --output-dir ../engine-pilot-2026-12-09 \
+  --nodes-per-move 10000 \
+  --hash-mb 32 \
+  --concurrency 1 \
+  --execute
+```
+
+To use an external opening suite, add `--opening-file /path/to/suite.epd`. To change the number of opening rounds, use `--rounds N`; N cannot exceed the number of unique positions in the suite. The runner refuses dirty worktrees by default. Use `--allow-dirty` only when intentionally measuring an uncommitted snapshot; the complete dirty-file list is then saved in the manifest.
+
+## Evidence outputs
+
+| File | Purpose |
+|---|---|
+| `manifest.json` | Commit IDs, source fingerprints, hardware, settings, exact command and run status |
+| `openings.epd` | Exact opening input copied into the evidence directory |
+| `match.pgn` | Completed games in UCI notation with nodes, NPS and PV annotations |
+| `fastchess.stdout.log` | Tournament output |
+| `fastchess.stderr.log` | Diagnostics and warnings |
+| `summary.json` | Game count, paired-opening validation, candidate W/D/L and pilot score |
+
+The PGN validator checks both colour assignments for every opening and verifies all games are completed. A PGN that cannot prove the expected pairing is not accepted as a valid comparison.
+
+## Interpretation rules
+
+1. The first default run is 20 paired openings / 40 games. This validates the measurement pipeline; it is not enough for an Elo claim.
+2. Report W/D/L, candidate score, node count and runtime data separately. Never infer strength from NPS alone.
+3. Do not compare runs made with different Python versions, Hash sizes, node budgets, book settings, tablebase contents or opening suites as if they were controlled pairs.
+4. A meaningful strength test requires a larger pre-registered match, balanced openings and colours, fixed settings, preserved PGNs, and a preselected statistical method such as SPRT with documented hypotheses and error rates.
+5. No SPRT configuration is enabled by this pilot runner. Do not add it after looking at the results; define the hypothesis and bounds before a formal run.
+6. Keep engine-source changes isolated. A match that combines move-generator, search and evaluation changes cannot tell which change caused the result.
+
+## Fastchess reference
+
+- Official project: https://github.com/Disservin/fastchess
+- Command-line manual: https://github.com/Disservin/fastchess/blob/master/man.md
+- The manual defines engine command/args/working-directory options, per-engine node limits, paired game rounds, EPD openings and PGN export. The exact Fastchess version is recorded by the runner and must be held constant across compared runs.
