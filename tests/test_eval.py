@@ -74,6 +74,8 @@ class TestEval(unittest.TestCase):
             "PST_EG = {p: [0]*64 for p in 'PNBRQK'}\n"
         )
         invalid_sources = [
+            valid.replace("'P':100", "'P':1201"),
+            valid.replace("[0]*64", "[201]*64", 1),
             valid.replace("'P':100", "'P':10**100"),
             valid.replace("[0]*64", "[1000000000000000000000000]*64", 1),
             valid.replace("[0]*64", "[float('inf')]*64", 1),
@@ -97,6 +99,35 @@ class TestEval(unittest.TestCase):
                 self.assertEqual(eval_mod.CURRENT_PST_EG, snapshot[3])
             finally:
                 os.remove(path)
+
+    def test_worst_case_static_evaluation_stays_below_the_mate_band(self):
+        pos = Position()
+        pos.board = ["Q"] * 62 + ["K", "k"]
+        old = (
+            eval_mod.CURRENT_VALUES_MG,
+            eval_mod.CURRENT_VALUES_EG,
+            eval_mod.CURRENT_PST_MG,
+            eval_mod.CURRENT_PST_EG,
+        )
+        try:
+            eval_mod.CURRENT_VALUES_MG = {piece: eval_mod.MAX_PIECE_VALUE_CP for piece in "PNBRQK"}
+            eval_mod.CURRENT_VALUES_EG = {piece: eval_mod.MAX_PIECE_VALUE_CP for piece in "PNBRQK"}
+            eval_mod.CURRENT_PST_MG = {
+                piece: [eval_mod.MAX_PST_VALUE_CP] * 64 for piece in "PNBRQK"
+            }
+            eval_mod.CURRENT_PST_EG = {
+                piece: [eval_mod.MAX_PST_VALUE_CP] * 64 for piece in "PNBRQK"
+            }
+            score = pos.evaluate()
+            self.assertLessEqual(abs(score), eval_mod.MAX_STATIC_EVAL_CP)
+            self.assertLess(abs(score), 99000)
+        finally:
+            (
+                eval_mod.CURRENT_VALUES_MG,
+                eval_mod.CURRENT_VALUES_EG,
+                eval_mod.CURRENT_PST_MG,
+                eval_mod.CURRENT_PST_EG,
+            ) = old
 
     def test_evaluation_rejects_non_finite_live_table_values(self):
         original = eval_mod.CURRENT_PST_MG["P"][48]
