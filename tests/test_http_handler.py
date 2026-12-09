@@ -264,5 +264,16 @@ class TestHttpHandler(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertTrue(json.loads(body).get("error"))
 
+    def test_http_history_rejects_illegal_and_over_limit_move_lists(self):
+        for history in (["e2e5"], ["e2e4"] * 513):
+            with self.subTest(history_length=len(history)):
+                status, _, body = self.request(
+                    "POST",
+                    "/api/status",
+                    {"fen": app.START_FEN, "history": history},
+                )
+                self.assertEqual(status, 400)
+                self.assertTrue(json.loads(body).get("error"))
+
 if __name__ == "__main__":
     unittest.main()

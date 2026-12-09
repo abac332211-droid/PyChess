@@ -117,9 +117,16 @@ def main():
             migrated_again = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert migrated_again["gameStatus"] == "threefold_repetition", migrated_again
             assert migrated_again["gameClaim"]["claim"] == "threefold_repetition", migrated_again
+            # A claimed terminal game cannot accept another move after reload.
+            migration_page.locator("#sq-e2").click()
+            claimed_after_click = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert claimed_after_click["fen"] == migrated_again["fen"], claimed_after_click
+            assert claimed_after_click["history"] == migrated_again["history"], claimed_after_click
+            assert claimed_after_click["gameStatus"] == "threefold_repetition", claimed_after_click
             evidence["v1_migration"] = {
                 "history": migrated["history"],
                 "reload_status": migrated_again["gameStatus"],
+                "play_blocked_after_reload": True,
                 "game_status": migrated["gameStatus"],
                 "legacy_copy_retained": True,
                 "v2_claim_persisted": True

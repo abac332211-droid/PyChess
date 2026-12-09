@@ -116,6 +116,19 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             result["claimOptions"],
         )
 
+    def test_announced_fifty_move_claim_is_not_available_when_move_checkmates(self):
+        pos = Position("7k/8/5KQ1/8/8/8/8/8 w - - 99 50")
+        mate = uci_to_move(pos, "g6g7")
+        self.assertIsNotNone(mate)
+        undo = pos.make_move(mate)
+        self.assertEqual(pos.automatic_draw_status(), "checkmate")
+        pos.unmake_move(mate, undo)
+
+        self.assertFalse(any(
+            option == {"claim": "fifty_moves", "move": "g6g7"}
+            for option in pos.draw_claim_options()
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()
