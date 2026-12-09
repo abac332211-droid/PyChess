@@ -7,6 +7,7 @@ on:
       - fix/engineering-remediation
       - hardening/tt-uci-atomic-2026-12-08
       - hardening/release-acceptance-gates-2026-12-08
+      - engine/development-review-v5.4.5-2026-12-09
   pull_request:
     branches:
       - main
