@@ -31,7 +31,7 @@ The white-vs-engine play flow sends the full UCI history on every play, claim, a
 
 Threefold repetition and the 50-move rule are claimable. The interface exposes a claim for the current position and, when a legal next move would create the required condition, a claim tied to that declared move. The intended move is not played when that claim succeeds. Fivefold repetition and the 75-move rule are automatic draws. Checkmate is evaluated before automatic draw checks so mate takes precedence; stalemate and the engine's recognised insufficient-material cases also end the game.
 
-The current game-history format uses UCI coordinate moves, not SAN/PGN notation. The insufficient-material detector is the repository engine's conservative implementation; the project does not claim independent exhaustive verification of every theoretically dead position or every FIDE edge case.
+The current game-history format uses UCI coordinate moves, not SAN/PGN notation. The insufficient-material detector is the repository engine's conservative implementation; the project does not claim independent exhaustive verification of every theoretically dead position or every FIDE edge case. Before asking the engine for its black reply, the server bridge sends the declared start FEN followed by the complete validated `moves` list in a UCI `position fen ... moves ...` command and verifies that replay produces the same current FEN. The engine therefore receives the reversible move history used by its repetition checks; history-sensitive transposition-table keying and mandatory root-draw behavior are tracked separately in PR #10 and should be integrated together with this change.
 
 ## Evaluation, scope, and colors
 
