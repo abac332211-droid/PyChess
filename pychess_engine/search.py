@@ -42,17 +42,26 @@ def minimax_reference(pos, depth, ply=0):
             return -MATE + ply if in_check else 0
         if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
             return 0
-        if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
+        search_repetition = ply > 0 and pos.is_search_repetition(ply)
+        claim_available = ply > 0 and (
+            pos.halfmove >= 100 or (search_repetition and pos.is_threefold())
+        )
+        if search_repetition and not claim_available:
             return 0
-        return pos.evaluate()
+        value = pos.evaluate()
+        return max(0, value) if claim_available else value
     moves = pos.legal_moves()
     if not moves:
         return -MATE + ply if in_check else 0
     if pos.is_insufficient_material() or pos.halfmove >= 150 or pos.is_fivefold_repetition():
         return 0
-    if ply > 0 and (pos.halfmove >= 100 or pos.is_search_repetition(ply)):
+    search_repetition = ply > 0 and pos.is_search_repetition(ply)
+    claim_available = ply > 0 and (
+        pos.halfmove >= 100 or (search_repetition and pos.is_threefold())
+    )
+    if search_repetition and not claim_available:
         return 0
-    best = -INF
+    best = 0 if claim_available else -INF
     for m in moves:
         undo = pos.make_move(m)
         val = -minimax_reference(pos, depth - 1, ply + 1)
