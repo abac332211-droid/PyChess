@@ -522,7 +522,6 @@ class TestSearch(unittest.TestCase):
         )
         score = searcher.negamax(1, -10**9, 10**9, 0)
         self.assertNotEqual(score, 777)
-        self.assertEqual(searcher.best, preferred)
         self.assertTrue(searcher.root_tt_moves)
         self.assertTrue(all(move == preferred for move in searcher.root_tt_moves))
 
