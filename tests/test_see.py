@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from pychess_engine.position import Position, uci_to_move
 from pychess_engine.search import Searcher
@@ -61,6 +62,15 @@ class TestStaticExchangeEvaluation(unittest.TestCase):
             "a7b8q",
         )
         self.assertEqual(score, 1300)
+
+    def test_favorable_value_capture_uses_cheap_mvv_lva_path(self):
+        pos = Position("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")
+        move = uci_to_move(pos, "e4d5")
+        self.assertIsNotNone(move)
+        searcher = Searcher(pos, TranspositionTable(1))
+        with patch("pychess_engine.search.static_exchange_eval", side_effect=AssertionError("SEE should be skipped")):
+            score = searcher._score_move(move, 0, None)
+        self.assertEqual(score, 800000 + 100 * 100 - 100)
 
     def test_capture_ordering_moves_losing_exchanges_below_killers(self):
         pos = Position("4k3/8/2p1n3/3p4/4Q3/8/8/4K3 w - - 0 1")

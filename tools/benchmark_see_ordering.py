@@ -86,7 +86,7 @@ def main():
     see_scorer = Searcher._score_move
     methods = {
         "legacy_mvv_lva": legacy_mvv_lva,
-        "see_ordering": see_scorer,
+        "selective_see_ordering": see_scorer,
     }
     results = {}
     try:

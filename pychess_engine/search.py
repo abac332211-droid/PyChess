@@ -122,6 +122,14 @@ class Searcher:
         victim = b[to]
         is_en_passant = b[frm].upper() == "P" and to == self.pos.ep and victim == "."
         if (victim != "." and victim.upper() != "K") or is_en_passant:
+            victim_value = vals["P"] if is_en_passant else vals[victim.upper()]
+            attacker_value = vals[b[frm].upper()]
+            legacy_score = 800000 + 100 * victim_value - attacker_value
+            # MVV-LVA already puts equal- and favorable-value captures high.
+            # Run the more expensive legal swap-list only when the attacker is
+            # more valuable than the victim, where hanging captures are the risk.
+            if attacker_value <= victim_value:
+                return legacy_score
             exchange = static_exchange_eval(self.pos, m, vals)
             return (800000 + exchange) if exchange >= 0 else (600000 + exchange)
         if self.config.use_killers_history and ply < len(self.killers):
