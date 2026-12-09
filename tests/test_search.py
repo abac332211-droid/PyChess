@@ -399,3 +399,61 @@ class TestSearch(unittest.TestCase):
                     Searcher(pos, TranspositionTable(1)).search_with_pv(2, silent=True),
                     (None, []),
                 )
+
+
+    def test_tt_key_is_order_sensitive_and_search_root_boundary_sensitive(self):
+        first = Position()
+        first.halfmove = 4
+        first.history = [0x101, 0x202, 0x303, 0x404, first.hash]
+        second = Position()
+        second.halfmove = 4
+        second.history = [0x404, 0x303, 0x202, 0x101, second.hash]
+        self.assertEqual(sorted(first.history[:-1]), sorted(second.history[:-1]))
+        self.assertEqual(first.hash, second.hash)
+        self.assertNotEqual(transposition_key(first), transposition_key(second))
+        self.assertNotEqual(transposition_key(first, ply=0), transposition_key(first, ply=4))
+
+    def test_zero_node_search_does_not_return_a_move_for_terminal_roots(self):
+        mate = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 150 60")
+        stalemate = Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
+        dead = Position("8/8/8/4k3/8/4K3/8/8 w - - 0 1")
+        seventyfive = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        fivefold = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 4:
+            fivefold.make_move(uci_to_move(fivefold, token))
+        for pos in (mate, stalemate, dead, seventyfive, fivefold):
+            with self.subTest(status=pos.automatic_draw_status()):
+                self.assertEqual(
+                    Searcher(pos, TranspositionTable(1), node_limit=0).search_with_pv(2, silent=True),
+                    (None, []),
+                )
+
+        ordinary = Position()
+        fallback = Searcher(ordinary, TranspositionTable(1), node_limit=0).search_with_pv(2, silent=True)
+        self.assertEqual(fallback, (ordinary.legal_moves()[0], [ordinary.legal_moves()[0]]))
+
+    def test_null_move_repetition_floor_excludes_the_synthetic_null_position(self):
+        class NullBoundarySearcher(Searcher):
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if not can_null:
+                    self.null_boundary = (self.pos.rep_floor, len(self.pos.history))
+                    return 0
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        pos = Position()
+        pos.evaluate = lambda: 0
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=True,
+            use_lmr=False, use_pvs=True, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = NullBoundarySearcher(pos, TranspositionTable(1), config=config)
+        searcher.null_boundary = None
+        searcher.negamax(4, 4998, 4999, 0)
+        self.assertIsNotNone(searcher.null_boundary, "test position did not enter null-move pruning")
+        floor, history_len = searcher.null_boundary
+        self.assertEqual(
+            floor, history_len,
+            "rep_floor must be one past the synthetic null hash so it cannot count as a legal repetition",
+        )
