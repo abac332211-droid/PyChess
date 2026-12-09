@@ -273,7 +273,18 @@ def main():
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
             # A delayed analysis response must not undo a Reset after it was completed.
+            # The prior scenario deliberately switched to play mode; reload must
+            # restore that mode, then the test explicitly returns to teach mode
+            # before waiting for the /api/analyze request.
             page.reload(wait_until="networkidle")
+            restored_mode = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode")
+            assert restored_mode == "play", f"Expected persisted play mode after reload, got {restored_mode!r}"
+            page.locator("#mode-teach").click()
+            teach_mode = page.evaluate("""() => ({
+              mode: window.__PYCHESS_TEST__.snapshot().mode,
+              savedMode: JSON.parse(localStorage.getItem("pychess.game.v1") || "{}").mode
+            })""")
+            assert teach_mode == {"mode": "teach", "savedMode": "teach"}, teach_mode
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__delayNextAnalysis = true;
