@@ -1017,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/cancel"):
+        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/claim", "/api/game-state", "/api/cancel"):
             self._json(404, {"error": "Not found"})
             return
         if not self._local_headers_allowed():
@@ -1054,6 +1054,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/analyze":
                 result = analyze_payload(payload)
                 self._json(409 if result.get("stale") else 200, result)
+            elif path == "/api/game-state":
+                self._json(200, game_state_payload(payload))
+            elif path == "/api/claim":
+                self._json(200, claim_draw_payload(payload))
             else:
                 self._json(200, play_payload(payload))
         except ValueError as exc:
