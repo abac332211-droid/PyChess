@@ -113,3 +113,13 @@ The dedicated branch now contains .github/workflows/engine-strength-pilot.yml. I
 The first actual attempt, [run 48277600186](https://github.com/abac332211-droid/PyChess/actions/runs/48277600186), stopped before starting a game. The cause was literal quote characters retained inside file="..." after constructing a subprocess argv list without a shell. The runner was corrected to pass raw key=value argv fields as single arguments, and the test now asserts that event names and paths are not shell-quoted inside argument values. The corrected run is [48277783900](https://github.com/abac332211-droid/PyChess/actions/runs/48277783900).
 
 **Do not read any pilot score from the first failed run.** The corrected run remains non-final until Fastchess completes, the PGN validator accepts all 40 completed games, and the summary/manifest artifacts are present. Even then, the result is a small reproducibility pilot, not an Elo or SPRT conclusion.
+
+### Warning policy discovered by the first real tournament attempt
+
+The first executed tournament, [run 48279710504](https://github.com/abac332211-droid/PyChess/actions/runs/48279710504), verified and launched the pinned Fastchess binary, then stopped before the expected 40 games were completed. Its captured output contains six instances of:
+
+`Warning; PV continues after threefold repetition - move f7e7 from PyChess-baseline-ba76826`
+
+All captured instances identify the pinned **main baseline** engine, not the candidate. Fastchess documents that `-strict` exits with code 1 on any warning; the runner had enabled that global switch. Therefore the failure identifies an overly broad warning-fatal policy combined with a known baseline PV-reporting warning. It is not a completed match, a candidate loss, or a strength result. The run's incomplete PGN is not scored.
+
+The runner is now being corrected to remove the global `-strict` switch and apply a narrow, explicit warning allowlist: only this PV-after-threefold warning from the exact baseline engine name is tolerated and recorded in the manifest. Unknown warnings, malformed warning lines, or the same warning from the candidate are rejected. Even with that allowlist, the run is accepted only if Fastchess exits successfully and the PGN validator confirms all 40 completed games, all 20 opening positions, and both colour assignments for every opening. See the upstream [Fastchess manual](https://github.com/Disservin/fastchess/blob/master/man.md#testing--debugging), which defines the all-warnings-fatal behaviour of `-strict`.
