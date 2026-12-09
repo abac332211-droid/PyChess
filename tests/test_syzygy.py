@@ -1,11 +1,14 @@
+import io
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from pychess_engine.constants import MATE, MATE_THRESHOLD
+from pychess_engine.constants import MATE, MATE_THRESHOLD, TABLEBASE_WIN_SCORE
 from pychess_engine.position import Position, move_to_uci, uci_to_move
 from pychess_engine.syzygy import SYZYGY_AVAILABLE, SyzygyManager
+from pychess_engine.search import Searcher
+from pychess_engine.tt import TranspositionTable
 
 try:
     import chess
@@ -45,9 +48,9 @@ class TestSyzygy(unittest.TestCase):
         mgr = SyzygyManager()
         pos = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
         mgr.reader = _FakeReader(lambda board: 2, lambda board: 6)
-        self.assertEqual(mgr.probe_wdl_leaf(pos), MATE_THRESHOLD - 6)
+        self.assertEqual(mgr.probe_wdl_leaf(pos), TABLEBASE_WIN_SCORE - 6)
         mgr.reader = _FakeReader(lambda board: -2, lambda board: -6)
-        self.assertEqual(mgr.probe_wdl_leaf(pos), -(MATE_THRESHOLD - 6))
+        self.assertEqual(mgr.probe_wdl_leaf(pos), -(TABLEBASE_WIN_SCORE - 6))
         for wdl in (1, 0, -1):
             mgr.reader = _FakeReader(lambda board, w=wdl: w, lambda board: 0)
             self.assertEqual(mgr.probe_wdl_leaf(pos), 0)
@@ -75,7 +78,7 @@ class TestSyzygy(unittest.TestCase):
         mgr.reader = _FakeReader(dtz_fn=lambda board: -4)
         move, score = mgr.probe_root(Position(fen.format(90)))
         self.assertIsNotNone(move)
-        self.assertEqual(score, MATE_THRESHOLD - 4)
+        self.assertEqual(score, TABLEBASE_WIN_SCORE - 4)
 
         # Child halfmove clock is 97; a four-ply zeroing distance crosses 100.
         move, score = mgr.probe_root(Position(fen.format(96)))
@@ -94,7 +97,21 @@ class TestSyzygy(unittest.TestCase):
         mgr.reader = _FakeReader(dtz_fn=lambda board: 4)
         move, score = mgr.probe_root(Position(fen.format(90)))
         self.assertIsNotNone(move)
-        self.assertEqual(score, -(MATE_THRESHOLD - 4))
+        self.assertEqual(score, -(TABLEBASE_WIN_SCORE - 4))
+
+    def test_tablebase_win_is_reported_as_centipawns_not_mate(self):
+        manager = SyzygyManager(max_pieces=5)
+        manager.reader = _FakeReader(dtz_fn=lambda board: -4)
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")
+        output = io.StringIO()
+        searcher = Searcher(
+            pos, TranspositionTable(1), syzygy=manager, output_stream=output
+        )
+        best, pv = searcher.search_with_pv(2, silent=False)
+        self.assertIsNotNone(best)
+        self.assertTrue(pv)
+        self.assertIn("score cp ", output.getvalue())
+        self.assertNotIn("score mate ", output.getvalue())
 
     def test_root_skips_tablebase_when_automatic_draw_is_already_terminal(self):
         mgr = SyzygyManager()
