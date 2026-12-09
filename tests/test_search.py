@@ -141,7 +141,7 @@ class TestSearch(unittest.TestCase):
             use_lmr=False, use_pvs=False, use_aspiration=False,
             use_killers_history=False,
         )
-        reference = minimax_reference(pos.clone(), 2, ply=1)
+        reference = minimax_reference(Position(pos.to_fen(), strict_fen=True), 2, ply=1)
         searcher = Searcher(pos, TranspositionTable(1), config=config)
         actual = searcher.negamax(2, -10**9, 10**9, 1)
         self.assertGreater(reference, 0)
