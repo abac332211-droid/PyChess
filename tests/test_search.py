@@ -261,7 +261,8 @@ class TestSearch(unittest.TestCase):
         actual = searcher.negamax(2, -10**9, 10**9, 0)
         self.assertGreater(actual, 0)
         self.assertEqual(actual, reference)
-        self.assertEqual(move_to_uci(searcher.best), "a2b1")
+        # The capturing pawn promotes on b1; queen promotion is the winning line.
+        self.assertEqual(move_to_uci(searcher.best), "a2b1q")
 
     def test_root_search_accepts_announced_fifty_move_draw_when_no_better_result(self):
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 99 60")
