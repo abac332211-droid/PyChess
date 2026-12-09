@@ -82,19 +82,19 @@ jobs:
           manifest=$(find . -maxdepth 7 -type f -name AndroidManifest.xml -print -quit)
           if [ -z "$wrapper" ] && [ -z "$manifest" ]; then
             {
-              echo "## Android release gate: BLOCKED"
-              echo "No Android Gradle wrapper or AndroidManifest.xml exists in this repository tree."
-              echo "The Python engine CI is not Android build or instrumentation evidence."
-              echo "Add the actual Android project and a dedicated SDK/Gradle build plus instrumentation workflow."
+              echo "## Android gate: NOT RUN BY THIS WORKFLOW"
+              echo "No Android Gradle wrapper or AndroidManifest.xml is present."
+              echo "This Python workflow is not Android build or instrumentation evidence."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Android project not present; Android release acceptance is blocked."
+            echo "::notice::No Android project is present in this checkout."
           else
             {
-              echo "## Android release gate: BLOCKED"
-              echo "Android files were detected, but this workflow does not build or instrument an APK/AAB."
-              echo "A dedicated Android SDK/Gradle build and instrumentation gate remains required."
+              echo "## Android gate: DELEGATED TO DEDICATED WORKFLOW"
+              echo "Android project files are present. This Python workflow does not build or instrument an APK/AAB."
+              echo "See the separate Android APK and emulator validation workflow for build, install, and instrumentation evidence."
+              echo "Android release acceptance remains pending until that workflow and physical-device/release checks pass."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Android release acceptance is not established by the Python workflow."
+            echo "::notice::Android release acceptance is evaluated separately from Python CI."
           fi
       - uses: actions/setup-python@v5
         with:

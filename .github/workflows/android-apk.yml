@@ -66,12 +66,17 @@ jobs:
 
       - name: Run instrumentation test on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          # The hosted Linux runner has no /dev/kvm. Current emulator builds
+          # refuse -accel off unless TCG fallback is explicitly acknowledged.
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          emulator-boot-timeout: 1200
           working-directory: android
           script: gradle --no-daemon --stacktrace :app:connectedDebugAndroidTest
 

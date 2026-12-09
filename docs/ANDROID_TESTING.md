@@ -10,9 +10,16 @@ Python executable or a network service.
 ## Build and evidence
 
 The dedicated workflow is .github/workflows/android-apk.yml. It builds a debug
-APK and runs an instrumentation smoke test on an Android emulator. The test
-opens the real WebView interface, checks the local health endpoint, requests a
+APK and an Android test APK, uploads the installable APK with its SHA-256, and
+then runs an instrumentation smoke test on an Android emulator. The test opens
+the real WebView interface, checks the local health endpoint, requests a
 depth-1 analysis for the e2 pawn, and verifies the engine response.
+
+GitHub's hosted Linux runner may have no KVM device. In that case the workflow
+sets ANDROID_I_WANT_MY_TCG=yes to explicitly allow the emulator's software CPU
+translator, and allows a longer cold boot. This mode is slower than hardware
+acceleration; a successful build/upload must not be reported as a successful
+emulator test unless the instrumentation step itself passes.
 
 The workflow artifact is named pychess-android-debug-<commit SHA> and
 contains app-debug.apk, its SHA-256 checksum, and test reports. The APK is an
