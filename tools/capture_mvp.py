@@ -232,6 +232,12 @@ def main():
             assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
             evidence["toggle_mode_reset_consistent"] = True
 
+            # Isolate the stale-response scenario from the rendering fixtures above.
+            page.evaluate(
+                "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
+                {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+            )
+
             # Hold a completed real-UCI result until after mode change.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
@@ -250,7 +256,15 @@ def main():
               };
             }""")
             page.locator("#sq-e2").click()
-            page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
+            try:
+                page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=30000)
+            except Exception as exc:
+                debug = page.evaluate("""() => ({
+                  snapshot: window.__PYCHESS_TEST__.snapshot(),
+                  status: document.querySelector('#status')?.textContent,
+                  mode: document.querySelector('#board-title')?.textContent
+                })""")
+                raise AssertionError(f"Analysis fetch was not captured: {debug}") from exc
             page.locator("#mode-play").click()
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
