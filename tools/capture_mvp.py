@@ -235,6 +235,25 @@ def main():
             page.locator("#mode-play").click()
             assert page.locator("#toggle-arrows").is_hidden()
             assert page.locator("#arrow-layer").is_hidden()
+            assert page.locator("#depth-row").is_hidden()
+            assert page.locator("#opponent-level-row").is_visible()
+            assert page.locator("#opponent-level option").count() == 5
+            page.locator("#opponent-level").select_option("2")
+            saved_level = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('pychess.game.v2')).opponentLevel"
+            )
+            assert saved_level == 2, saved_level
+            page.reload(wait_until="networkidle")
+            assert page.locator("#mode-play").get_attribute("aria-pressed") == "true"
+            assert page.locator("#depth-row").is_hidden()
+            assert page.locator("#opponent-level-row").is_visible()
+            assert page.locator("#opponent-level").input_value() == "2"
+            evidence["opponent_level_ui"] = {
+                "visible_in_play_mode": True,
+                "separate_from_analysis_depth": True,
+                "options": 5,
+                "persisted_after_reload": 2,
+            }
             page.locator("#reset-board").click()
             page.locator("#mode-teach").click()
             assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"

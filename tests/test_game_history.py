@@ -14,7 +14,8 @@ class RecordingEngine:
         self.analyze_history = None if history is None else list(history)
         return {"stale": False, "fen": fen, "depth": depth, "moves": []}
 
-    def best_move(self, fen, depth=4, client_id=None, request_id=None, history=None):
+    def best_move_for_level(self, fen, level=3, client_id=None, request_id=None, history=None):
+        self.play_level = level
         self.play_history = None if history is None else list(history)
         return "a7a6"
 
@@ -40,6 +41,7 @@ class TestGameHistoryPropagation(unittest.TestCase):
             result = app.play_payload({
                 "fen": self.fen, "history": self.history, "move": "b1c3", "depth": 1,
             })
+        self.assertEqual(self.engine.play_level, 3)
         self.assertEqual(self.engine.play_history, self.history + ["b1c3"])
         self.assertEqual(result["history"], self.history + ["b1c3", "a7a6"])
 

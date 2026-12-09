@@ -30,6 +30,7 @@ const state = {
   lastMove: null,
   history: [],
   gameStatus: null,
+  opponentLevel: 3,
   claimOptions: [],
   statusRequestId: 0
 };
@@ -47,6 +48,7 @@ function persistGameState() {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
       fen: state.fen,
       mode: state.mode,
+      opponentLevel: state.opponentLevel,
       lastMove: state.lastMove,
       history: state.history
     }));
@@ -77,6 +79,13 @@ function restoreGameState() {
     $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
     $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
     $("play-help").hidden = state.mode !== "play";
+    if (Number.isInteger(saved.opponentLevel) && saved.opponentLevel >= 1 && saved.opponentLevel <= 5) {
+      state.opponentLevel = saved.opponentLevel;
+    }
+    $("opponent-level").value = String(state.opponentLevel);
+    $("depth-row").hidden = state.mode === "play";
+    $("opponent-level-row").hidden = state.mode !== "play";
+    $("opponent-level-note").hidden = state.mode !== "play";
   } catch (_) {
     // Invalid saved state is ignored and the new-game position is retained.
   }
@@ -685,7 +694,7 @@ async function playMove(uci) {
     const result = await postJson("/api/play", {
       fen: oldFen,
       move: uci,
-      depth: Number($("depth").value),
+      opponentLevel: state.opponentLevel,
       clientId: CLIENT_ID,
       requestId: request,
       history: state.history
@@ -702,7 +711,9 @@ async function playMove(uci) {
     if (result.message) {
       $("status").textContent = result.message;
     } else if (result.engineMove) {
-      $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove;
+      const levelNames = {1: "المبتدئ", 2: "السهل", 3: "المتوسط", 4: "المتقدم", 5: "الخبير"};
+      const playedLevel = result.opponentLevel || state.opponentLevel;
+      $("status").textContent = "نقلتك " + uci + "؛ رد المحرك (" + levelNames[playedLevel] + ") " + result.engineMove;
     } else if (result.status) {
       $("status").textContent = terminalStatusText(result.status);
     } else {
@@ -820,6 +831,9 @@ function setMode(mode) {
   $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
   $("board-title").textContent = mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
   $("play-help").hidden = mode !== "play";
+  $("depth-row").hidden = mode === "play";
+  $("opponent-level-row").hidden = mode !== "play";
+  $("opponent-level-note").hidden = mode !== "play";
   state.gameStatus = null;
   state.claimOptions = [];
   $("status").textContent = mode === "teach"
@@ -863,6 +877,15 @@ $("reset-board").addEventListener("click", resetBoard);
 $("claim-draw").addEventListener("click", claimDraw);
 $("depth").addEventListener("change", () => {
   if (state.mode === "teach" && state.selected) analyzeSelected();
+});
+$("opponent-level").addEventListener("change", () => {
+  const level = Number($("opponent-level").value);
+  if (Number.isInteger(level) && level >= 1 && level <= 5) {
+    state.opponentLevel = level;
+    persistGameState();
+    const levelNames = {1: "المبتدئ", 2: "السهل", 3: "المتوسط", 4: "المتقدم", 5: "الخبير"};
+    $("status").textContent = "تم اختيار المنافس " + levelNames[level] + "؛ سيطبق على ردود الأسود التالية.";
+  }
 });
 
 

@@ -141,6 +141,36 @@ class TestHttpHandler(unittest.TestCase):
         status, _, _ = self.request("POST", "/api/cancel", {})
         self.assertEqual(status, 400)
 
+    def test_play_uses_opponent_level_instead_of_analysis_depth(self):
+        after_white = Position(app.START_FEN)
+        after_white.make_move(uci_to_move(after_white, "e2e4"))
+        with patch.object(app.ENGINE, "best_move_for_level", return_value="e7e5") as search:
+            status, _, body = self.request(
+                "POST", "/api/play",
+                {
+                    "fen": app.START_FEN,
+                    "move": "e2e4",
+                    "depth": 2,
+                    "opponentLevel": 4,
+                },
+            )
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["engineMove"], "e7e5")
+        self.assertEqual(result["opponentLevel"], 4)
+        self.assertEqual(search.call_args.args[0], after_white.to_fen())
+        self.assertEqual(search.call_args.kwargs["level"], 4)
+        self.assertIsNone(search.call_args.kwargs["history"])
+
+    def test_play_rejects_invalid_opponent_level_without_search(self):
+        with patch.object(app.ENGINE, "best_move_for_level", side_effect=AssertionError("must not search")):
+            status, _, body = self.request(
+                "POST", "/api/play",
+                {"fen": app.START_FEN, "move": "e2e4", "opponentLevel": 6},
+            )
+        self.assertEqual(status, 400)
+        self.assertIn("opponentLevel", json.loads(body)["error"])
+
 
     def test_http_game_status_and_claim_endpoints_use_complete_repetition_history(self):
         history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 2
