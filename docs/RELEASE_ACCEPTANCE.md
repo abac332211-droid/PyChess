@@ -112,18 +112,24 @@ events and active-search reference are still finalized. The actual text
 
 ## Graph History Interaction and TT context
 
-The TT key now combines the board hash and rule-50 clock with a deterministic
-fingerprint of the reversible-position multiset, including occurrence counts
-and respecting the repetition floor. This prevents reuse of an exact TT score
-between two positions with identical FEN/board hash/halfmove clock but
-different reversible repetition histories.
+The TT key combines the board hash and rule-50 clock with an order-sensitive
+fingerprint of the reversible history. The signature retains each prior
+position hash at its exact distance, respects the repetition floor (including
+the synthetic-null boundary), and includes the search-root-relative repetition
+boundary. This is necessary because `is_search_repetition(ply)` distinguishes a
+prior occurrence inside the current search line from an earlier game-history
+occurrence; two histories with the same multiset can therefore have different
+search values when the matching position occurs at a different distance.
 
-This is a conservative history-sensitive key and can reduce TT hit rate.
-It is not a formal proof that every possible graph-history interaction is
-eliminated throughout all search heuristics, extensions, null moves and
-history-dependent pruning. The explicit regression test covers the
-same-position / same-clock / different-repetition-context cache collision
-reported in this gate. Continue treating deeper GHI analysis as a review item.
+The regression suite now constructs same-board, same-clock histories with the
+same multiset but different order, verifies that their search-repetition
+classification differs at the tested ply, and confirms that their TT keys do
+not alias. A separate test checks the same-position / same-clock / different
+repetition-count context. The order-sensitive signature is conservative and
+can reduce TT hit rate. It is not a formal proof that every possible
+graph-history interaction is eliminated throughout all search heuristics,
+extensions, null moves and history-dependent pruning. Continue treating deeper
+GHI analysis as a review item.
 
 ## Required validation
 
