@@ -51,11 +51,9 @@ OPENING_LINES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
-def fastchess_quote(value: str | Path) -> str:
-    """Quote one Fastchess key=value field using its documented syntax."""
-    text = str(value)
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
+def fastchess_arg_value(value: str | Path) -> str:
+    """Return one raw Fastchess argv value; subprocess does not invoke a shell."""
+    return str(value)
 
 def default_epd_lines() -> list[str]:
     lines: list[str] = []
@@ -185,10 +183,10 @@ def build_fastchess_command(
     ):
         command.extend([
             "-engine",
-            f"cmd={fastchess_quote(python)}",
-            f"name={fastchess_quote(name)}",
-            f"args={fastchess_quote('engine.py')}",
-            f"dir={fastchess_quote(directory.resolve())}",
+            f"cmd={fastchess_arg_value(python)}",
+            f"name={fastchess_arg_value(name)}",
+            f"args={fastchess_arg_value('engine.py')}",
+            f"dir={fastchess_arg_value(directory.resolve())}",
             f"nodes={nodes_per_move}",
         ])
     command.extend([
@@ -197,7 +195,7 @@ def build_fastchess_command(
         "option.Threads=1",
         "option.OwnBook=false",
         "option.Deterministic=true",
-        "-openings", f"file={fastchess_quote(epd_path.resolve())}",
+        "-openings", f"file={fastchess_arg_value(epd_path.resolve())}",
         "format=epd", "order=sequential",
         "-rounds", str(rounds), "-repeat",
         "-concurrency", str(concurrency),
@@ -205,7 +203,7 @@ def build_fastchess_command(
         "-srand", str(seed),
         "-maxmoves", "200",
         "-pgnout",
-        f"file={fastchess_quote(pgn_path.resolve())}",
+        f"file={fastchess_arg_value(pgn_path.resolve())}",
         "notation=uci", "append=false", "nodes=true", "nps=true", "pv=true",
         "-event", event,
         "-output", "format=fastchess",
