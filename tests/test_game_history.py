@@ -126,6 +126,10 @@ class TestGameHistoryPropagation(unittest.TestCase):
         self.assertEqual(result["status"], None)
         self.assertIsNotNone(result["engineMove"])
 
+    def test_replay_rejects_more_than_2048_history_plies(self):
+        with self.assertRaisesRegex(ValueError, "Game history is too long"):
+            app.replay_game_history(["invalid"] * 2049)
+
     def test_declared_custom_start_fen_is_used_to_rebuild_and_analyse_history(self):
         start_fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 12 7"
         origin = Position(start_fen)
