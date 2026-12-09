@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
+from pychess_engine.tt import TT_EXACT
 from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, parse_position_command, stop_active_search, uci_loop
 
 
@@ -160,6 +161,21 @@ class TestUCIConcurrency(unittest.TestCase):
             stop_active_search(engine, superseded=False)
             self.assertTrue(s_inf.done_event.wait(timeout=2.0))
         self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 2)
+
+    def test_syzygypath_replacement_invalidates_tablebase_dependent_tt_scores_only_on_success(self):
+        engine = EngineState()
+        cached_key = 0xFEDCBA987654
+        engine.tt.store(cached_key, 1, 9876, TT_EXACT, None, 0)
+
+        with patch.object(engine.syzygy, "set_path", return_value=False) as set_path:
+            handle_setoption(engine, "setoption name SyzygyPath value /missing/tables".split())
+        set_path.assert_called_once_with("/missing/tables")
+        self.assertEqual(engine.tt.probe(cached_key, 1, -10000, 10000, 0)[0], 9876)
+
+        with patch.object(engine.syzygy, "set_path", return_value=True) as set_path:
+            handle_setoption(engine, "setoption name SyzygyPath value /replacement/tables".split())
+        set_path.assert_called_once_with("/replacement/tables")
+        self.assertIsNone(engine.tt.probe(cached_key, 1, -10000, 10000, 0)[0])
 
     def test_resource_mutations_and_syzygy_abort(self):
         engine = EngineState()
