@@ -158,6 +158,21 @@ No Elo or playing-strength improvement is claimed from these small fixed
 positions; SEE remains experimental until broader paired games demonstrate a
 repeatable benefit.
 
+### Paired benchmark results — commit `168fb7e`
+
+Five repeats at depth 5 compared default MVV-LVA with opt-in selective SEE:
+
+| Position | MVV-LVA time / nodes | Selective SEE time / nodes | Best move |
+|---|---:|---:|---|
+| Start | 0.123 s / 3,591 | 0.125 s / 3,555 | `b1c3` both |
+| Italian middlegame | 0.880 s / 18,585 | 1.166 s / 20,630 | `d6d5` both |
+| Scandinavian middlegame | 0.662 s / 15,260 | 0.735 s / 14,263 | `b8d7` both |
+
+Selective SEE had lower NPS in all three positions. The best move and score
+were unchanged in these samples. This is not enough data to infer Elo, but it
+is enough to reject SEE as the default ordering: it remains experimental and
+disabled unless broader tests demonstrate a repeatable wall-clock benefit.
+
 ## Required validation
 
 The CI workflow runs the current and new Python tests on both supported
