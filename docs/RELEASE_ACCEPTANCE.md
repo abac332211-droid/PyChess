@@ -135,19 +135,28 @@ Continue treating deeper GHI analysis as a review item.
 
 ## Static Exchange Evaluation (SEE)
 
-SEE is used for capture ordering only. It follows the least valuable legal
+SEE is implemented for capture ordering only and is disabled by default
+(`SearchConfig.use_see_ordering=False`). It follows the least valuable legal
 attacker on the contested square, recomputes x-rays after each recapture,
 rejects recaptures that expose the moving side's king, and accounts for
-en-passant and promotion material. It does not yet prune captures or claim a
+en-passant and promotion material. It does not prune captures or claim a
 complete minimax of all alternative exchange sequences.
 
 Reference tests cover undefended captures, losing exchanges, rook x-rays,
 pinned recapturers, en-passant discovered lines, capture promotions, caller
-position immutability, and the move-ordering band for losing captures. A paired
-CI benchmark compares the prior MVV-LVA ordering with SEE ordering on fixed
-start, Italian and Scandinavian positions at a fixed depth. Node count, NPS,
-elapsed time, best move and principal variation are measured separately. No
-Elo or playing-strength improvement is claimed from the benchmark alone.
+position immutability, the experimental ordering band, and the guarantee that
+normal search keeps MVV-LVA without invoking SEE.
+
+The paired CI benchmark compares default MVV-LVA with opt-in selective SEE on
+fixed start, Italian and Scandinavian positions at a fixed depth. The first
+full-SEE experiment reduced nodes in two middlegame positions but increased
+elapsed time; selective SEE also showed a material time regression in the
+Italian and Scandinavian samples despite fewer nodes in one position. The
+evidence therefore does not justify enabling SEE by default. Node count, NPS,
+elapsed time, best move and principal variation are measured separately.
+No Elo or playing-strength improvement is claimed from these small fixed
+positions; SEE remains experimental until broader paired games demonstrate a
+repeatable benefit.
 
 ## Required validation
 

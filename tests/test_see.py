@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from pychess_engine.position import Position, uci_to_move
-from pychess_engine.search import Searcher
+from pychess_engine.search import SearchConfig, Searcher
 from pychess_engine.see import static_exchange_eval
 from pychess_engine.tt import TranspositionTable
 
@@ -67,16 +67,28 @@ class TestStaticExchangeEvaluation(unittest.TestCase):
         pos = Position("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")
         move = uci_to_move(pos, "e4d5")
         self.assertIsNotNone(move)
-        searcher = Searcher(pos, TranspositionTable(1))
+        searcher = Searcher(pos, TranspositionTable(1), config=SearchConfig(use_see_ordering=True))
         with patch("pychess_engine.search.static_exchange_eval", side_effect=AssertionError("SEE should be skipped")):
             score = searcher._score_move(move, 0, None)
         self.assertEqual(score, 800000 + 100 * 100 - 100)
+
+    def test_default_search_keeps_mvv_lva_and_does_not_invoke_see(self):
+        pos = Position("4k3/8/2p1n3/3p4/4Q3/8/8/4K3 w - - 0 1")
+        move = uci_to_move(pos, "e4d5")
+        self.assertIsNotNone(move)
+        searcher = Searcher(pos, TranspositionTable(1))
+        self.assertFalse(searcher.config.use_see_ordering)
+        with patch("pychess_engine.search.static_exchange_eval", side_effect=AssertionError("SEE must be opt-in")):
+            score = searcher._score_move(move, 0, None)
+        self.assertEqual(score, 800000 + 100 * 100 - 900)
 
     def test_capture_ordering_moves_losing_exchanges_below_killers(self):
         pos = Position("4k3/8/2p1n3/3p4/4Q3/8/8/4K3 w - - 0 1")
         move = uci_to_move(pos, "e4d5")
         self.assertIsNotNone(move)
-        searcher = Searcher(pos, TranspositionTable(1))
+        searcher = Searcher(
+            pos, TranspositionTable(1), config=SearchConfig(use_see_ordering=True)
+        )
         self.assertLess(searcher._score_move(move, 0, None), 700000)
 
 

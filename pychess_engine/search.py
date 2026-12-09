@@ -31,6 +31,8 @@ class SearchConfig:
     use_pvs: bool = True
     use_aspiration: bool = True
     use_killers_history: bool = True
+    # Experimental only: benchmark did not establish a time benefit over MVV-LVA.
+    use_see_ordering: bool = False
 
 
 def minimax_reference(pos, depth, ply=0):
@@ -128,7 +130,7 @@ class Searcher:
             # MVV-LVA already puts equal- and favorable-value captures high.
             # Run the more expensive legal swap-list only when the attacker is
             # more valuable than the victim, where hanging captures are the risk.
-            if attacker_value <= victim_value:
+            if not self.config.use_see_ordering or attacker_value <= victim_value:
                 return legacy_score
             exchange = static_exchange_eval(self.pos, m, vals)
             return (800000 + exchange) if exchange >= 0 else (600000 + exchange)
