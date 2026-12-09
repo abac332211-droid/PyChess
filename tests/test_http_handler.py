@@ -245,6 +245,42 @@ class TestHttpHandler(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("does not match", json.loads(body)["error"])
 
+    def test_http_undo_restores_last_full_turn_from_validated_history(self):
+        history = ["e2e4", "e7e5"]
+        current = Position(app.START_FEN, strict_fen=True)
+        for token in history:
+            current.make_move(uci_to_move(current, token))
+        status, _, body = self.request(
+            "POST", "/api/undo", {"fen": current.to_fen(), "history": history},
+        )
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["fen"], app.START_FEN)
+        self.assertEqual(result["history"], [])
+        self.assertEqual(result["pliesUndone"], 2)
+
+    def test_http_undo_rewinds_one_ply_when_white_ended_the_game(self):
+        history = ["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"]
+        current = Position(app.START_FEN, strict_fen=True)
+        expected = Position(app.START_FEN, strict_fen=True)
+        for token in history:
+            current.make_move(uci_to_move(current, token))
+        for token in history[:-1]:
+            expected.make_move(uci_to_move(expected, token))
+        status, _, body = self.request(
+            "POST", "/api/undo", {"fen": current.to_fen(), "history": history},
+        )
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["fen"], expected.to_fen())
+        self.assertEqual(result["history"], history[:-1])
+        self.assertEqual(result["pliesUndone"], 1)
+
+    def test_http_undo_rejects_positions_without_recoverable_history(self):
+        status, _, body = self.request("POST", "/api/undo", {"fen": app.START_FEN, "history": None})
+        self.assertEqual(status, 400)
+        self.assertIn("history", json.loads(body)["error"])
+
     def test_http_play_checks_dead_position_before_asking_engine(self):
         payload = {
             "fen": "4k3/8/8/8/8/8/4p3/4K3 w - - 0 1",
