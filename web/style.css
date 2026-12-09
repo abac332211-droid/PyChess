@@ -172,3 +172,12 @@ button, select { font: inherit; }
   .arrow-label { font-size: 13px; }
   .move-list { max-height: 320px; }
 }
+
+
+/* Phone-first touch sizing for the Android application. */
+@media (max-width: 540px) {
+  .button, .mode, .settings-row select, .promotion-options button, .move-option {
+    min-height: 44px;
+  }
+  .button { padding-inline: 12px; }
+}
