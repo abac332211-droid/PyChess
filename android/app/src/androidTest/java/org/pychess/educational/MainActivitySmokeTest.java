@@ -61,16 +61,19 @@ public final class MainActivitySmokeTest {
             long deadline = System.nanoTime()
                 + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
             AtomicReference<Boolean> hostStarted = new AtomicReference<>(false);
+            AtomicReference<String> startupError = new AtomicReference<>(null);
             AtomicReference<Boolean> loaded = new AtomicReference<>(false);
+            AtomicReference<String> pageLoadError = new AtomicReference<>(null);
             AtomicReference<String> diagnostics =
                 new AtomicReference<>("Activity has not yet been inspected");
 
             while (System.nanoTime() < deadline && !hostStarted.get()) {
                 scenario.onActivity(activity -> {
                     hostStarted.set(activity.isHostStarted());
+                    startupError.set(activity.getStartupError());
                     diagnostics.set(describeActivity(activity));
                 });
-                if (!hostStarted.get() && diagnostics.get().contains("startupError=")) {
+                if (!hostStarted.get() && startupError.get() != null) {
                     break;
                 }
                 if (!hostStarted.get()) {
@@ -89,7 +92,8 @@ public final class MainActivitySmokeTest {
             while (System.nanoTime() < deadline && !loaded.get()) {
                 scenario.onActivity(activity -> {
                     WebView current = activity.getGameWebView();
-                    loaded.set(activity.isPageLoaded() && activity.getPageLoadError() == null);
+                    pageLoadError.set(activity.getPageLoadError());
+                    loaded.set(activity.isPageLoaded() && pageLoadError.get() == null);
                     diagnostics.set(describeActivity(activity)
                         + ", url=" + (current == null ? "<null>" : current.getUrl())
                         + ", progress=" + (current == null ? -1 : current.getProgress())
@@ -97,7 +101,7 @@ public final class MainActivitySmokeTest {
                 });
                 if (!loaded.get()) {
                     String current = diagnostics.get();
-                    if (current.contains("pageLoadError=")) {
+                    if (pageLoadError.get() != null) {
                         break;
                     }
                     Thread.sleep(250);
