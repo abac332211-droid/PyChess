@@ -119,9 +119,9 @@ public final class MainActivity extends Activity {
 
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
-                // WebChromeClient does not expose its WebView argument here.
-                // Keep this diagnostic-only callback free of active-view mutation.
-                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                // Capture the WebView instance: WebChromeClient doesn't pass it to this callback.
+                if (view == webView
+                        && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                     pageConsoleError = message.message()
                             + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
                 }
@@ -212,9 +212,9 @@ public final class MainActivity extends Activity {
     ) {
         String failure = "WebView renderer exited (didCrash=" + detail.didCrash() + ")";
 
-        // A stale renderer callback must never mutate the active WebView state.
+        // An obsolete WebView was already detached and destroyed by its first
+        // renderer-gone callback. Never destroy it twice or mutate active state.
         if (failedView != webView) {
-            detachAndDestroyWebView(failedView);
             return true;
         }
 
@@ -262,7 +262,15 @@ public final class MainActivity extends Activity {
                     // Navigate only after the replacement is attached and has a live UI queue.
                     replacement.post(() -> {
                         if (!activityDestroyed && webView == replacement) {
-                            replacement.loadUrl(APP_URL);
+                            try {
+                                replacement.loadUrl(APP_URL);
+                            } catch (Throwable error) {
+                                pageLoadError = failure + "; renderer reload failed: "
+                                        + error.getClass().getSimpleName() + ": "
+                                        + String.valueOf(error.getMessage());
+                                cancelRendererRecoveryTimeout();
+                                showWebViewFailure(pageLoadError);
+                            }
                         }
                     });
                 } catch (Throwable error) {
