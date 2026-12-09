@@ -91,7 +91,7 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(result["info"], info)
         args, kwargs = run.call_args
         self.assertEqual(args, (START, 2, None, 1, 1))
-        self.assertEqual(kwargs, {"history": None})
+        self.assertEqual(kwargs, {"history": None, "start_fen": None})
 
     def test_best_move_payload_returns_matching_legal_move_score_and_pv(self):
         info = {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},
@@ -107,7 +107,10 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(result["source"], "PyChess UCI")
         args, kwargs = engine.best_move_analysis.call_args
         self.assertEqual(args, (START,))
-        self.assertEqual(kwargs, {"depth": 2, "client_id": None, "request_id": None, "history": None})
+        self.assertEqual(kwargs, {
+            "depth": 2, "client_id": None, "request_id": None,
+            "history": None, "start_fen": START,
+        })
 
     def test_best_move_mate_text_uses_side_to_move_not_user_pronouns(self):
         self.assertIn("صاحب الدور", best_move_score_text({"kind": "mate", "value": 2}))
