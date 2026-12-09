@@ -274,7 +274,8 @@ class Searcher:
             )
             self.pos.turn = "b" if saved_t == "w" else "w"
             self.pos.ep = -1
-            self.pos.halfmove = saved_hm + 1
+            # Null move is synthetic: it must not consume a real halfmove-clock ply.
+            self.pos.halfmove = saved_hm
             self.pos.hash = flipped
             self.pos.rep_context = repetition_context_reset(flipped)
             self.pos.history.append(flipped)
