@@ -135,7 +135,19 @@ class GameHistoryTests(unittest.TestCase):
 
     def test_75_move_rule_ends_after_engine_reply(self):
         start = START_FEN.rsplit(" ", 2)[0] + " 148 75"
-        with patch("educational_arrows.server.ENGINE.best_move", return_value="g8f6"):
+        completed_search = {
+            "bestmove": "g8f6",
+            "info": {
+                "depth": 1,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 25},
+                "pv": ["g8f6"],
+            },
+        }
+        with patch(
+            "educational_arrows.server.ENGINE.best_move_analysis",
+            return_value=completed_search,
+        ):
             result = play_payload({
                 "fen": start,
                 "startFen": start,
@@ -149,8 +161,21 @@ class GameHistoryTests(unittest.TestCase):
     def test_fivefold_automatic_draw_is_checked_after_engine_reply(self):
         history = KNIGHT_LOOP * 3 + ["g1f3", "g8f6"]
         pos, _ = replay_game_history(history)
-        with patch("educational_arrows.server.ENGINE.best_move", return_value="f6g8"):
-            # The side to move is White here; the engine reply completes the loop.
+        completed_search = {
+            "bestmove": "f6g8",
+            "info": {
+                "depth": 1,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 25},
+                "pv": ["f6g8"],
+            },
+        }
+        with patch(
+            "educational_arrows.server.ENGINE.best_move_analysis",
+            return_value=completed_search,
+        ):
+            # Black declines the available optional claim with a completed
+            # positive score; the actual reply then completes the fifth repeat.
             result = play_payload({
                 "fen": pos.to_fen(),
                 "startFen": START_FEN,
