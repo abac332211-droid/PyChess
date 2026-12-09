@@ -1,7 +1,11 @@
 import unittest
+from unittest.mock import patch
 
 from educational_arrows.server import (
     EngineBridge,
+    OPPONENT_PROFILES,
+    parse_opponent_level,
+    select_opponent_move,
     classify_candidates,
     legal_moves_for_square,
     parse_info_line,
@@ -73,6 +77,72 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(parsed["multipv"], 2)
         self.assertEqual(parsed["score"], {"kind": "cp", "value": -32})
         self.assertEqual(parsed["pv"], ["e2e4", "e7e5"])
+
+    def test_opponent_profiles_increase_search_budget_and_reduce_move_freedom(self):
+        profiles = [OPPONENT_PROFILES[level] for level in range(1, 6)]
+        self.assertEqual([profile["depth"] for profile in profiles], [2, 3, 4, 5, 6])
+        self.assertEqual([profile["multipv"] for profile in profiles], [5, 4, 3, 2, 1])
+        self.assertEqual([profile["max_loss_cp"] for profile in profiles], [300, 160, 80, 30, 0])
+
+    def test_opponent_candidate_selection_is_stable_and_respects_cp_loss_window(self):
+        legal = ["e7e5", "c7c5", "e7e6", "d7d5"]
+        infos = {
+            1: {"pv": ["e7e5"], "score": {"kind": "cp", "value": 100}},
+            2: {"pv": ["c7c5"], "score": {"kind": "cp", "value": 0}},
+            3: {"pv": ["e7e6"], "score": {"kind": "cp", "value": -150}},
+            4: {"pv": ["d7d5"], "score": {"kind": "cp", "value": -900}},
+        }
+        first = select_opponent_move(infos, legal, 1, START, ["e2e4"])
+        second = select_opponent_move(infos, legal, 1, START, ["e2e4"])
+        self.assertEqual(first, second)
+        self.assertIn(first, {"e7e5", "c7c5", "e7e6"})
+        self.assertNotEqual(first, "d7d5")
+
+    def test_opponent_never_selects_a_forced_loss_when_a_non_mating_line_exists(self):
+        legal = ["e7e5", "c7c5", "e7e6"]
+        infos = {
+            1: {"pv": ["e7e5"], "score": {"kind": "cp", "value": 50}},
+            2: {"pv": ["c7c5"], "score": {"kind": "cp", "value": -50}},
+            3: {"pv": ["e7e6"], "score": {"kind": "mate", "value": -3}},
+        }
+        selected = select_opponent_move(infos, legal, 1, START, [])
+        self.assertIn(selected, {"e7e5", "c7c5"})
+        self.assertNotEqual(selected, "e7e6")
+
+    def test_opponent_level_parser_rejects_invalid_and_boolean_values(self):
+        for level in range(1, 6):
+            self.assertEqual(parse_opponent_level({"opponentLevel": level}), level)
+            self.assertEqual(parse_opponent_level({"opponentLevel": str(level)}), level)
+        self.assertEqual(parse_opponent_level({}), 3)
+        for value in (None, True, False, 0, 6, 1.5, [], {}, "2.5", "0", "6"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_opponent_level({"opponentLevel": value})
+
+    def test_level_search_uses_its_own_depth_and_multipv_budget(self):
+        bridge = EngineBridge()
+        info = {
+            1: {"pv": ["e2e4"], "score": {"kind": "cp", "value": 30}},
+            2: {"pv": ["d2d4"], "score": {"kind": "cp", "value": 0}},
+            3: {"pv": ["g1f3"], "score": {"kind": "cp", "value": -10}},
+            4: {"pv": ["c2c4"], "score": {"kind": "cp", "value": -20}},
+            5: {"pv": ["f2f4"], "score": {"kind": "cp", "value": -30}},
+        }
+        def fake_search(fen, depth, searchmoves, multipv, token, history=None):
+            self.assertEqual(fen, START)
+            self.assertEqual(len(searchmoves), 20)
+            return token, info, "e2e4"
+        with patch.object(bridge, "_run_search", side_effect=fake_search) as search:
+            selected = bridge.best_move_for_level(START, level=1)
+        self.assertIn(selected, {"e2e4", "d2d4", "g1f3", "c2c4", "f2f4"})
+        self.assertEqual(search.call_args.args[1], 2)
+        self.assertEqual(search.call_args.args[3], 5)
+
+        with patch.object(bridge, "_run_search", side_effect=fake_search) as search:
+            selected = bridge.best_move_for_level(START, level=5)
+        self.assertEqual(selected, "e2e4")
+        self.assertEqual(search.call_args.args[1], 6)
+        self.assertEqual(search.call_args.args[3], 1)
 
     def test_new_generation_invalidates_old_search_result(self):
         bridge = EngineBridge()

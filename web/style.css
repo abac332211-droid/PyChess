@@ -81,6 +81,7 @@ button, select { font: inherit; }
 .mode.active { background: #fff; color: #214f3d; box-shadow: 0 1px 5px rgba(26, 53, 38, .12); }
 .settings-row { display: flex; align-items: center; justify-content: space-between; padding: 13px 1px; color: #354943; font-size: 13px; }
 .settings-row select { min-width: 132px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; background: #fff; color: var(--ink); }
+.settings-row[hidden] { display: none; }
 .panel-block { border-top: 1px solid var(--line); padding: 14px 0; }
 .panel-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
 .panel-title h2, .play-help h2 { font-size: 15px; margin: 0; }
