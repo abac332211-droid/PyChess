@@ -583,7 +583,7 @@ def main():
             played = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert len(played["gameMoves"]) == 2, played
             assert played["gameStartFen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-            saved_game = page.evaluate("() => JSON.parse(localStorage.getItem('pychess-local-game-v1'))")
+            saved_game = page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v1'))")
             assert saved_game["moves"] == played["gameMoves"], saved_game
             saved_fen = played["fen"]
             page.reload(wait_until="networkidle")
@@ -607,6 +607,40 @@ def main():
                 "moves": restored["gameMoves"],
                 "fen_restored": restored["fen"] == saved_fen,
                 "server_revalidated": True,
+            }
+
+            # Migrate the older Android storage schema {fen, mode, lastMove}
+            # without discarding the saved board, and explicitly disclose that
+            # its pre-upgrade repetition history was never stored.
+            legacy_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+            page.evaluate(
+                """({fen}) => localStorage.setItem('pychess.game.v1', JSON.stringify({
+                  fen, mode:'play', lastMove:{from:'e2',to:'e4'}
+                }))""",
+                {"fen": legacy_fen},
+            )
+            page.reload(wait_until="networkidle")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                """(fen) => {
+                  const snapshot = window.__PYCHESS_TEST__.snapshot();
+                  return !snapshot.busy && snapshot.fen === fen &&
+                    snapshot.gameStartFen === fen && snapshot.gameMoves.length === 0 &&
+                    document.querySelector('#status').textContent.includes('سجل النقلات السابق غير متوفر');
+                }""",
+                arg=legacy_fen,
+                timeout=15000,
+            )
+            migrated = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('pychess.game.v1'))"
+            )
+            assert migrated["fen"] == legacy_fen, migrated
+            assert migrated["startFen"] == legacy_fen, migrated
+            assert migrated["moves"] == [], migrated
+            evidence["legacy_android_game_migrated"] = {
+                "fen_preserved": migrated["fen"] == legacy_fen,
+                "history_warning_shown": True,
+                "repetition_tracking_starts_at_saved_fen": True,
             }
 
             if errors:
