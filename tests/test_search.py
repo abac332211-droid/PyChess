@@ -742,6 +742,55 @@ class TestSearch(unittest.TestCase):
         )
 
 
+
+    def test_quiescence_exception_restores_position_after_capture(self):
+        class RaisingQuiescenceSearcher(Searcher):
+            def quiesce(self, alpha, beta, ply):
+                if ply == 1:
+                    raise RuntimeError("injected quiescence failure")
+                return super().quiesce(alpha, beta, ply)
+
+        pos = Position("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1")
+        searcher = RaisingQuiescenceSearcher(pos, TranspositionTable(1))
+        before = (
+            tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+            pos.rep_floor, pos.rep_context,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "injected quiescence failure"):
+            searcher.quiesce(-10**9, 10**9, 0)
+
+        self.assertEqual(
+            (
+                tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+                pos.rep_floor, pos.rep_context,
+            ),
+            before,
+        )
+
+    def test_pv_extraction_exception_restores_position_after_first_move(self):
+        pos = Position()
+        first_move = uci_to_move(pos, "e2e4")
+        self.assertIsNotNone(first_move)
+        searcher = Searcher(pos, TranspositionTable(1))
+        before = (
+            tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+            pos.rep_floor, pos.rep_context,
+        )
+
+        with patch.object(searcher.tt, "get_move", side_effect=RuntimeError("injected TT read failure")):
+            with self.assertRaisesRegex(RuntimeError, "injected TT read failure"):
+                searcher.extract_pv(first_move=first_move)
+
+        self.assertEqual(
+            (
+                tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+                pos.rep_floor, pos.rep_context,
+            ),
+            before,
+        )
+
+
     def test_root_syzygy_probe_flushes_stdout_without_custom_stream(self):
         class RootTablebase:
             def probe_root(self, pos, stop_check=None):
