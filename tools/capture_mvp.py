@@ -603,6 +603,7 @@ def main():
             }, separators=(",", ":"))
             for case_name, bad_active in (
                 ("malformed-json", "{broken-json"),
+                ("json-null", "null"),
                 ("illegal-history", illegal_history_raw),
             ):
                 fallback_context = browser.new_context()
