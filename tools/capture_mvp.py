@@ -86,9 +86,12 @@ def persistence_init_script(active_raw=None, recovery_raw=None, legacy_raw=None,
         if (activeFault === 'legacy-read' && key === 'pychess.game.v1') {{
           throw new DOMException('legacy storage unavailable', 'SecurityError');
         }}
-        if (activeFault === 'active-readback' &&
+        if ((activeFault === 'active-readback' || activeFault === 'active-readback-error') &&
             key === 'pychess.game.v2' &&
             nativeGet.call(sessionStorage, '__pychess_active_written') === '1') {{
+          if (activeFault === 'active-readback-error') {{
+            throw new DOMException('read-back denied', 'SecurityError');
+          }}
           return '{{"readback":"mismatch"}}';
         }}
         return nativeGet.call(this, key);
@@ -103,7 +106,7 @@ def persistence_init_script(active_raw=None, recovery_raw=None, legacy_raw=None,
           throw new DOMException('storage denied', 'SecurityError');
         }}
         const result = nativeSet.call(this, key, value);
-        if (activeFault === 'active-readback' && key === 'pychess.game.v2') {{
+        if ((activeFault === 'active-readback' || activeFault === 'active-readback-error') && key === 'pychess.game.v2') {{
           nativeSet.call(sessionStorage, '__pychess_active_written', '1');
         }}
         return result;
@@ -123,6 +126,9 @@ def persistence_init_script(active_raw=None, recovery_raw=None, legacy_raw=None,
             return new Response(JSON.stringify({{error:'status timeout'}}), {{
               status:504, headers:{{'Content-Type':'application/json'}}
             }});
+          }}
+          if (activeFault === 'status-timeout') {{
+            throw new DOMException('simulated request timeout', 'TimeoutError');
           }}
           if (activeFault === 'network-error') {{
             throw new TypeError('simulated network disconnect');
