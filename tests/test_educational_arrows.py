@@ -120,6 +120,27 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(parsed["score"], {"kind": "cp", "value": -32})
         self.assertEqual(parsed["pv"], ["e2e4", "e7e5"])
 
+    def test_selected_piece_analysis_rejects_illegal_later_pv_move(self):
+        position, moves = legal_moves_for_square(START, "e2")
+        info = {
+            "depth": 2,
+            "multipv": 1,
+            "score": {"kind": "cp", "value": 12},
+            "pv": ["e2e4", "e7e5", "e4e6"],
+        }
+        bridge = EngineBridge()
+
+        def completed_search(*args, **kwargs):
+            return args[4], {1: info}, "e2e4"
+
+        with patch.object(bridge, "_run_search", side_effect=completed_search):
+            result = bridge.analyze_moves(START, moves, depth=2)
+
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["moves"], [])
+        self.assertEqual(result["bestmove"], "e2e4")
+        self.assertIn("جزئية", result["warning"])
+
     def test_best_move_analysis_is_unrestricted_single_pv_and_keeps_info(self):
         bridge = EngineBridge()
         info = {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},

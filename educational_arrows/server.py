@@ -696,9 +696,16 @@ class EngineBridge:
         seen = set()
         for multipv in sorted(infos):
             info = infos[multipv]
-            if not info["pv"]:
+            raw_pv = info.get("pv")
+            if not isinstance(raw_pv, list) or not raw_pv:
                 continue
-            first = info["pv"][0]
+            validated_pv = _validated_pv(pos, raw_pv)
+            if len(validated_pv) != len(raw_pv):
+                # A partial legal prefix is not a complete engine line. Do not
+                # classify a candidate whose PV contains an illegal or
+                # post-terminal continuation.
+                continue
+            first = validated_pv[0]
             if first not in allowed or first in seen:
                 continue
             move = next((candidate for candidate in moves if move_to_uci(candidate) == first), None)
@@ -719,7 +726,7 @@ class EngineBridge:
                 "scoreText": score_text(score),
                 "scoreShort": score_short,
                 "depth": info["depth"],
-                "pv": info["pv"],
+                "pv": validated_pv,
                 "reason": move_facts(pos, move),
             })
         complete = (
