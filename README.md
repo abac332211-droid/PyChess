@@ -2,6 +2,8 @@
 
 This branch adds a small local educational interface on top of the repository's Python UCI engine.
 
+**الدليل العربي للمبتدئين:** [دليل PyChess التعليمي — البدء والاستخدام وفهم نتائج المحرك](docs/LEARNING_GUIDE_AR.md).
+
 ## Run
 
 CI-tested on Python 3.11 and 3.12. No support claim is made for versions outside this matrix. From the repository root:
@@ -46,10 +48,6 @@ The full engine and test source files were reconstructed from the repository's c
 The browser evidence workflow performs a real UCI analysis and a native pointer click on an SVG hit target without bypassing hit testing. The click is checked against the selected UCI move and its details. Each artifact includes the tested commit SHA in its evidence JSON and a SHA256SUMS manifest. A screenshot is not considered verified until the workflow for that exact commit succeeds.
 
 See docs/EDUCATIONAL_ARROWS_MVP.md for architecture, checks, and current limitations.
-
-## الدليل التعليمي باللغة العربية
-
-لشرح فكرة PyChess وطريقة تشغيل الواجهة وقراءة الأسهم والتقييم، والتمييز بين الخصائص الموجودة حالياً والتطوير التعليمي المقترح، راجع [دليل PyChess التعليمي — شرح الاستخدام والرؤية المستقبلية](docs/LEARNING_GUIDE_AR.md).
 
 ## Development roadmap
 
