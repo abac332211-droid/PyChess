@@ -27,6 +27,7 @@ MAX_REQUEST_BYTES = 32768
 MAX_GAME_HISTORY_PLY = 2048
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
+MAX_BEST_MOVE_COMPARISON_LINES = 2
 
 
 def build_uci_position_command(
@@ -785,19 +786,23 @@ class EngineBridge:
 
     def best_move_analysis(
         self, fen: str, depth: int = 4, client_id=None, request_id=None,
-        history=None, start_fen=None, moves=None,
+        history=None, start_fen=None, moves=None, multipv: int = 1,
     ) -> dict:
-        """Return one unrestricted root move and its matching single-PV UCI info."""
+        """Return a root move and complete same-depth MultiPV lines when requested."""
         if history is not None and moves is not None and history != moves:
             raise ValueError("history and moves aliases must contain the same move list")
         if history is None:
             history = moves
+        if isinstance(multipv, bool) or not isinstance(multipv, int) or not 1 <= multipv <= MAX_BEST_MOVE_COMPARISON_LINES:
+            raise ValueError(
+                f"multipv must be an integer between 1 and {MAX_BEST_MOVE_COMPARISON_LINES}"
+            )
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
         try:
             search_token, infos, bestmove = self._run_search(
-                fen, depth, None, 1, token,
+                fen, depth, None, multipv, token,
                 history=history, start_fen=start_fen,
             )
         finally:
@@ -810,6 +815,8 @@ class EngineBridge:
         return {
             "bestmove": None if bestmove in ("0000", "(none)") else bestmove,
             "info": infos.get(1),
+            "infos": infos,
+            "multipv": multipv,
             "generation": token,
         }
 
@@ -1109,6 +1116,194 @@ def _validated_pv(position: Position, pv: list[str]) -> list[str]:
     return validated
 
 
+def _comparison_score_difference(best_score: dict, alternative_score: dict) -> dict | None:
+    """Describe a score gap only when both MultiPV scores are directly comparable."""
+    best_kind = best_score.get("kind")
+    alternative_kind = alternative_score.get("kind")
+    best_value = best_score.get("value")
+    alternative_value = alternative_score.get("value")
+
+    if best_kind == alternative_kind == "cp":
+        gap = best_value - alternative_value
+        if gap < 0:
+            return None
+        text = (
+            "لا يظهر فرق تقييمي بين الخطين عند هذا العمق."
+            if gap == 0 else
+            f"تقييم البديل أقل من تقييم النقلة المختارة بمقدار {gap} سنتيبيدق "
+            f"({gap / 100:.2f} بيدق) في هذا البحث."
+        )
+        return {"kind": "cp", "value": gap, "text": text}
+
+    if best_kind == alternative_kind == "mate":
+        if best_value > 0 and alternative_value > 0:
+            gap = alternative_value - best_value
+            if gap < 0:
+                return None
+            text = (
+                "يعرض الخطان مسافة مات متساوية لصالح صاحب الدور."
+                if gap == 0 else
+                f"يؤخر خط البديل المات لصالح صاحب الدور بنحو {gap} نقلة مقارنة بالخط الأول."
+            )
+            return {"kind": "mate_distance", "value": gap, "text": text}
+        if best_value < 0 and alternative_value < 0:
+            gap = abs(best_value) - abs(alternative_value)
+            if gap < 0:
+                return None
+            text = (
+                "يعرض الخطان مسافة مات متساوية ضد صاحب الدور."
+                if gap == 0 else
+                f"يسمح خط البديل بمات ضد صاحب الدور أسرع بنحو {gap} نقلة؛ "
+                "والخط الأول يطيل المقاومة وفق هذا البحث."
+            )
+            return {"kind": "mate_distance", "value": gap, "text": text}
+
+    return {
+        "kind": "incomparable",
+        "value": None,
+        "text": (
+            "اختلف نوع التقييم بين الخطين؛ لذلك لا نحسب فرقاً رقمياً بين CP ونتيجة المات. "
+            "تُعرض كل نتيجة بنوعها فقط."
+        ),
+    }
+
+
+def _build_best_move_comparison(
+    position: Position,
+    infos: dict,
+    bestmove: str,
+    requested_depth: int,
+    requested_lines: int,
+) -> dict:
+    """Expose only two distinct, legal, same-depth, correctly ranked MultiPV lines."""
+    if requested_lines < 2:
+        return {
+            "available": False,
+            "status": "no_competitor",
+            "note": "لا توجد نقلة قانونية ثانية للمقارنة في هذه الوضعية.",
+        }
+    if not isinstance(infos, dict):
+        infos = {}
+
+    first = infos.get(1)
+    second = infos.get(2)
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return {
+            "available": False,
+            "status": "incomplete",
+            "note": "لم يكتمل خطان من MultiPV؛ لذلك لم نعرض مقارنة تخمينية.",
+        }
+
+    common_depth = first.get("depth")
+    if (
+        type(common_depth) is not int
+        or not 0 < common_depth <= requested_depth
+        or second.get("depth") != common_depth
+    ):
+        return {
+            "available": False,
+            "status": "depth_mismatch",
+            "note": "لم تتوفر نتيجتا بحث مكتملتان بالعمق نفسه؛ أُخفيت المقارنة.",
+        }
+
+    candidates = []
+    for rank, info in ((1, first), (2, second)):
+        if info.get("multipv") != rank:
+            return {
+                "available": False,
+                "status": "rank_mismatch",
+                "note": "ترتيب خطوط MultiPV غير متسق؛ أُخفيت المقارنة.",
+            }
+        raw_pv = info.get("pv")
+        score = info.get("score")
+        if (
+            not isinstance(raw_pv, list)
+            or not raw_pv
+            or not isinstance(raw_pv[0], str)
+            or not isinstance(score, dict)
+            or score.get("kind") not in ("cp", "mate")
+            or not isinstance(score.get("value"), int)
+            or isinstance(score.get("value"), bool)
+            or (score.get("kind") == "mate" and score.get("value") == 0)
+        ):
+            return {
+                "available": False,
+                "status": "invalid_line",
+                "note": "بيانات أحد الخطين ناقصة أو ملتبسة؛ أُخفيت المقارنة.",
+            }
+
+        token = raw_pv[0]
+        move = uci_to_move(position, token)
+        validated_pv = _validated_pv(position, raw_pv)
+        if (
+            move is None
+            or len(validated_pv) != len(raw_pv)
+            or validated_pv[0] != token
+        ):
+            return {
+                "available": False,
+                "status": "illegal_line",
+                "note": "لم يجتز أحد الخطين التحقق القانوني الكامل؛ أُخفيت المقارنة.",
+            }
+
+        try:
+            score_order_key(score)
+        except ValueError:
+            return {
+                "available": False,
+                "status": "invalid_score",
+                "note": "تعذر ترتيب نتيجة أحد الخطين بثقة؛ أُخفيت المقارنة.",
+            }
+
+        candidates.append({
+            "rank": rank,
+            "uci": token,
+            "score": dict(score),
+            "scoreText": best_move_score_text(score),
+            "depth": common_depth,
+            "pv": validated_pv,
+            "reply": validated_pv[1] if len(validated_pv) > 1 else None,
+            "facts": move_facts(position, move),
+        })
+
+    if candidates[0]["uci"] != bestmove:
+        return {
+            "available": False,
+            "status": "bestmove_mismatch",
+            "note": "لم يطابق أفضل خط MultiPV النقلة النهائية التي أعادها المحرك؛ أُخفيت المقارنة.",
+        }
+    if score_order_key(candidates[0]["score"]) < score_order_key(candidates[1]["score"]):
+        return {
+            "available": False,
+            "status": "score_order_mismatch",
+            "note": "ترتيب الخطين لا يطابق ترتيب التقييم؛ أُخفيت المقارنة.",
+        }
+
+    difference = _comparison_score_difference(
+        candidates[0]["score"], candidates[1]["score"]
+    )
+    if difference is None:
+        return {
+            "available": False,
+            "status": "score_order_mismatch",
+            "note": "تعذر إثبات اتساق الفارق بين الخطين؛ أُخفيت المقارنة.",
+        }
+
+    return {
+        "available": True,
+        "status": "complete",
+        "method": "MultiPV",
+        "depth": common_depth,
+        "alternative": candidates[1],
+        "difference": difference,
+        "note": (
+            "هذه مقارنة بين أفضل خطين أعادهما المحرك في بحث واحد وبالعمق نفسه. "
+            "فرق التقييم يثبت تفضيل المحرك في هذا البحث، ولا يثبت وحده سبباً تكتيكياً "
+            "أو خطة استراتيجية."
+        ),
+    }
+
+
 def best_move_payload(payload: dict) -> dict:
     """Analyse every legal root move and return only a legal, internally matched result."""
     fen = payload.get("fen", START_FEN)
@@ -1136,12 +1331,14 @@ def best_move_payload(payload: dict) -> dict:
             "terminalText": terminal_text, "requestedDepth": depth, "depth": 0,
             "bestMove": None, "uci": None, "from": None, "to": None,
             "promotion": None, "score": None, "scoreText": None, "pv": [],
-            "reason": None, "source": "PyChess UCI", "warning": None,
+            "reason": None, "comparison": None, "source": "PyChess UCI", "warning": None,
         }
 
+    requested_lines = min(MAX_BEST_MOVE_COMPARISON_LINES, len(legal_moves))
     search = ENGINE.best_move_analysis(
         pos.to_fen(), depth=depth, client_id=client_id,
         request_id=request_id, history=history, start_fen=start_fen,
+        multipv=requested_lines,
     )
     bestmove = search.get("bestmove")
     if not bestmove:
@@ -1195,6 +1392,9 @@ def best_move_payload(payload: dict) -> dict:
     explanation = build_move_explanation(pos, move, validated_pv, score, actual_depth)
     if ambiguous_mate_zero:
         explanation["scoreWarning"] = warning
+    comparison = _build_best_move_comparison(
+        pos, search.get("infos"), bestmove, depth, requested_lines
+    )
 
     return {
         "stale": False,
@@ -1213,6 +1413,7 @@ def best_move_payload(payload: dict) -> dict:
         "pv": validated_pv,
         "reason": move_facts(pos, move),
         "explanation": explanation,
+        "comparison": comparison,
         "source": "PyChess UCI",
         "warning": warning,
     }
