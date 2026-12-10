@@ -83,6 +83,8 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIsNone(ordered[1]["gapCp"])
         self.assertIsNone(ordered[2]["gapCp"])
         self.assertIn("لا يثبت المات", ordered[2]["relativeText"])
+        self.assertIn("ماتًا لصالح صاحب الدور", ordered[2]["relativeText"])
+        self.assertNotIn("لصالحك", ordered[2]["relativeText"])
         self.assertEqual(ordered[3]["color"], "red")
 
     def test_mate_loss_lines_prefer_longer_resistance_without_cp_gap(self):
@@ -95,6 +97,17 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(ordered[1]["gapMate"], 6)
         self.assertIsNone(ordered[1]["gapCp"])
         self.assertIn("قبل أفضل خط مقاومة", ordered[1]["relativeText"])
+        self.assertIn("ضد صاحب الدور", ordered[1]["relativeText"])
+        self.assertNotIn("ضدك", ordered[1]["relativeText"])
+
+    def test_mate_loss_against_side_to_move_is_not_labelled_against_viewer(self):
+        candidates = [
+            {"uci": "a2a3", "score": {"kind": "cp", "value": 100}},
+            {"uci": "a2a4", "score": {"kind": "mate", "value": -2}},
+        ]
+        ordered = classify_candidates(candidates)
+        self.assertEqual(ordered[0]["uci"], "a2a3")
+        self.assertEqual(ordered[1]["relativeLabel"], "مات ضد صاحب الدور")
         self.assertIn("ضد صاحب الدور", ordered[1]["relativeText"])
         self.assertNotIn("ضدك", ordered[1]["relativeText"])
 

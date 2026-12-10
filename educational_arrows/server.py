@@ -176,10 +176,10 @@ def classify_candidates(candidates: list[dict]) -> list[dict]:
             )
         elif kind == "mate" and value < 0:
             item["color"] = "red"
-            item["relativeLabel"] = "مات ضدك"
+            item["relativeLabel"] = "مات ضد صاحب الدور"
             item["relativeText"] = (
                 "هذا الخط يؤدي إلى مات ضد صاحب الدور، بينما أفضل نتيجة لهذه القطعة لا تُظهر "
-                "ماتًا ضدك. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
+                "ماتًا ضد صاحب الدور. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
             )
         else:
             item["color"] = "yellow"
