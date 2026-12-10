@@ -2,6 +2,7 @@ import http.client
 import json
 import queue
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -31,8 +32,25 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         worker.join(timeout=2)
         self.assertEqual(outcomes, ["closed"])
 
-    def test_embedded_process_kill_requests_stop_then_quit(self):
+    def test_embedded_process_kill_stops_an_active_search_before_quit(self):
         process = _InProcessUCIProcess()
+        process.stdin.write("uci\\nisready\\nposition startpos\\ngo infinite\\n")
+        process.stdin.flush()
+
+        saw_search_info = False
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                item = process._output_items.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if item is _OUTPUT_END:
+                break
+            if isinstance(item, str) and item.startswith("info depth "):
+                saw_search_info = True
+                break
+
+        self.assertTrue(saw_search_info, "The embedded UCI engine did not start searching")
         process.kill()
         self.assertEqual(process.wait(timeout=10), 0)
 

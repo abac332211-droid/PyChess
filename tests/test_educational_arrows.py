@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from educational_arrows.server import (
     EngineBridge,
+    _build_best_move_comparison,
     best_move_payload,
     best_move_score_text,
     classify_candidates,
@@ -876,6 +877,120 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(difference["kind"], "incomparable")
         self.assertIsNone(difference["value"])
         self.assertIn("لا نحسب فرقاً رقمياً", difference["text"])
+
+
+    def test_best_move_comparison_compares_two_positive_mate_distances(self):
+        pos = Position(START, strict_fen=True)
+        infos = {
+            1: {
+                "depth": 2, "multipv": 1,
+                "score": {"kind": "mate", "value": 2},
+                "pv": ["e2e4", "e7e5"],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "mate", "value": 5},
+                "pv": ["d2d4", "d7d5"],
+            },
+        }
+        comparison = _build_best_move_comparison(pos, infos, "e2e4", 2, 2)
+        self.assertTrue(comparison["available"])
+        self.assertEqual(comparison["difference"]["kind"], "mate_distance")
+        self.assertEqual(comparison["difference"]["value"], 3)
+
+    def test_best_move_comparison_compares_two_negative_mate_distances(self):
+        pos = Position(START, strict_fen=True)
+        infos = {
+            1: {
+                "depth": 2, "multipv": 1,
+                "score": {"kind": "mate", "value": -8},
+                "pv": ["e2e4", "e7e5"],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "mate", "value": -4},
+                "pv": ["d2d4", "d7d5"],
+            },
+        }
+        comparison = _build_best_move_comparison(pos, infos, "e2e4", 2, 2)
+        self.assertTrue(comparison["available"])
+        self.assertEqual(comparison["difference"]["kind"], "mate_distance")
+        self.assertEqual(comparison["difference"]["value"], 4)
+
+    def test_best_move_comparison_keeps_positive_mate_and_cp_incomparable(self):
+        pos = Position(START, strict_fen=True)
+        infos = {
+            1: {
+                "depth": 2, "multipv": 1,
+                "score": {"kind": "mate", "value": 3},
+                "pv": ["e2e4", "e7e5"],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "cp", "value": 550},
+                "pv": ["d2d4", "d7d5"],
+            },
+        }
+        comparison = _build_best_move_comparison(pos, infos, "e2e4", 2, 2)
+        self.assertTrue(comparison["available"])
+        self.assertEqual(comparison["difference"]["kind"], "incomparable")
+        self.assertIsNone(comparison["difference"]["value"])
+
+    def test_best_move_comparison_rejects_boolean_second_depth_and_rank(self):
+        pos = Position(START, strict_fen=True)
+        infos = {
+            1: {
+                "depth": 1, "multipv": 1,
+                "score": {"kind": "cp", "value": 20},
+                "pv": ["e2e4"],
+            },
+            2: {
+                "depth": True, "multipv": 2,
+                "score": {"kind": "cp", "value": 10},
+                "pv": ["d2d4"],
+            },
+        }
+        depth_result = _build_best_move_comparison(pos, infos, "e2e4", 2, 2)
+        self.assertEqual(depth_result["status"], "depth_mismatch")
+
+        infos[2]["depth"] = 1
+        infos[1]["multipv"] = True
+        rank_result = _build_best_move_comparison(pos, infos, "e2e4", 2, 2)
+        self.assertEqual(rank_result["status"], "rank_mismatch")
+
+    def test_best_move_payload_does_not_label_a_draw_fallback_as_a_recommendation(self):
+        fen = "5r1k/8/5n2/8/4K3/2B5/8/8 w - - 99 1"
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "c3f6",
+                "info": {
+                    "depth": 2, "multipv": 1,
+                    "score": {"kind": "cp", "value": 0},
+                    "pv": ["c3f6"],
+                },
+            }
+            result = best_move_payload({"fen": fen, "depth": 2})
+
+        self.assertTrue(result["noRecommendation"])
+        self.assertEqual(result["decision"], "draw_claim_available")
+        self.assertIsNone(result["uci"])
+        self.assertIsNone(result["bestMove"])
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["pv"], [])
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves" and option["move"] is not None
+            for option in result["claimOptions"]
+        ))
+        self.assertIn("لم نعرض النقلة الاحتياطية", result["message"])
+
+    def test_real_best_move_endpoint_does_not_publish_a_fallback_when_draw_is_claimable(self):
+        fen = "5r1k/8/5n2/8/4K3/2B5/8/8 w - - 99 1"
+        result = best_move_payload({"fen": fen, "depth": 2})
+        self.assertTrue(result["noRecommendation"], result)
+        self.assertIsNone(result["uci"])
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["decision"], "draw_claim_available")
+        self.assertTrue(result["claimOptions"])
 
 if __name__ == "__main__":
     unittest.main()

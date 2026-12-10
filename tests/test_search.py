@@ -316,10 +316,46 @@ class TestSearch(unittest.TestCase):
                 use_killers_history=False,
             ),
         )
-        searcher.root_excluded = set(pos.legal_moves()) - {capture}
+        full_legal_moves = pos.legal_moves()
+        searcher.root_excluded = set(full_legal_moves) - {capture}
+        # The draw claim remains available from the complete position even
+        # though the current MultiPV line is restricted to the capture.
+        self.assertEqual(searcher._draw_claim_state(0, full_legal_moves), (True, False))
         score = searcher.negamax(2, -10**9, 10**9, 0)
         self.assertEqual(searcher.best, capture)
         self.assertLess(score, 0)
+
+    def test_claim_fallback_prefers_a_quiet_move_that_preserves_the_announced_draw(self):
+        fen = "5r1k/8/5n2/8/4K3/2B5/8/8 w - - 99 1"
+        pos = Position(fen, strict_fen=True)
+        losing_capture = uci_to_move(pos, "c3f6")
+        self.assertIsNotNone(losing_capture)
+        self.assertTrue(pos.in_check())
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves" and option["move"] is not None
+            for option in pos.draw_claim_options()
+        ))
+        searcher = Searcher(
+            pos, TranspositionTable(1),
+            config=SearchConfig(
+                use_tt=False, use_quiesce=False, use_null_move=False,
+                use_lmr=False, use_pvs=False, use_aspiration=False,
+                use_killers_history=False,
+            ),
+            multipv=2,
+        )
+        best, pv = searcher.search_with_pv(max_depth=2, silent=True)
+        self.assertIsNotNone(best)
+        self.assertNotEqual(best, losing_capture)
+        self.assertEqual(pv[0], best)
+        undo = pos.make_move(best)
+        try:
+            self.assertEqual(pos.halfmove, 100)
+            self.assertIsNone(pos.automatic_draw_status())
+            self.assertTrue(pos.has_legal_move())
+            self.assertTrue(pos.draw_claim_options())
+        finally:
+            pos.unmake_move(best, undo)
 
     def test_root_search_accepts_announced_fifty_move_draw_when_no_better_result(self):
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 99 60")

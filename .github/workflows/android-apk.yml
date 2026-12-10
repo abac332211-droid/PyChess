@@ -73,6 +73,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Add ADB input-service readiness guard
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
       - name: Run instrumentation test on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+if [[ -z "$sdk_root" ]]; then
+  echo "ANDROID_SDK_ROOT/ANDROID_HOME is not set; cannot guard emulator ADB startup." >&2
+  exit 1
+fi
+real_adb="$sdk_root/platform-tools/adb"
+if [[ ! -x "$real_adb" ]]; then
+  echo "Android platform-tools adb was not found at: $real_adb" >&2
+  exit 1
+fi
+
+args=("$@")
+serial=""
+for ((index = 0; index + 1 < ${#args[@]}; index++)); do
+  if [[ "${args[$index]}" == "-s" ]]; then
+    serial="${args[$((index + 1))]}"
+    break
+  fi
+done
+
+# android-emulator-runner currently sends KEYCODE_MENU immediately after
+# sys.boot_completed=1. The property can flip before InputManagerService is
+# registered, so wait for the actual Binder service before forwarding it.
+if [[ -n "$serial" && " ${args[*]} " == *" shell input keyevent 82 "* ]]; then
+  ready=0
+  for attempt in $(seq 1 60); do
+    service_state="$("$real_adb" -s "$serial" shell service check input 2>/dev/null || true)"
+    if [[ "$service_state" =~ Service[[:space:]]input:[[:space:]]found ]]; then
+      echo "Android input service is registered; forwarding emulator activation."
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$ready" -ne 1 ]]; then
+    echo "Timed out waiting for Android InputManagerService on $serial." >&2
+    echo "Last service check: ${service_state:-<no response>}" >&2
+    exit 1
+  fi
+fi
+
+exec "$real_adb" "${args[@]}"

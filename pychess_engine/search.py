@@ -243,10 +243,33 @@ class Searcher:
                 alpha = score
         return alpha
 
+    def _fallback_claim_move(self, moves):
+        """Prefer a legal quiet move that preserves an announced draw claim."""
+        if not moves:
+            return None
+        if self.pos.is_threefold() or self.pos.halfmove >= 100:
+            return moves[0]
+        for move in moves:
+            frm, to, _promotion = move
+            piece = self.pos.board[frm]
+            if piece.upper() == "P" or self.pos.board[to] != ".":
+                continue
+            undo = self.pos.make_move(move)
+            try:
+                if (
+                    self.pos.automatic_draw_status() is None
+                    and self.pos.has_legal_move()
+                    and (self.pos.is_threefold() or self.pos.halfmove >= 100)
+                ):
+                    return move
+            finally:
+                self.pos.unmake_move(move, undo)
+        return moves[0]
+
     def _set_root_fallback_best(self, moves):
         cands = [m for m in moves if (self.searchmoves is None or m in self.searchmoves) and m not in self.root_excluded]
         if cands:
-            self.best = cands[0]
+            self.best = self._fallback_claim_move(cands)
 
     def negamax(self, depth, alpha, beta, ply, can_null=True):
         self._tick()
@@ -288,10 +311,12 @@ class Searcher:
             if ply == 0:
                 self._set_root_fallback_best(moves)
             return 0
-        # Root MultiPV lines are independent searches over the remaining root
-        # candidates. A claim announced by an excluded move must not donate a
-        # zero floor to the next line. A claim already available in the current
-        # position remains available irrespective of the root candidate list.
+        # Determine draw rights from the complete legal move set before
+        # restricting root candidates. In MultiPV, each later line is an
+        # independent candidate evaluation: it must not inherit the root
+        # claim's zero floor, but the claim itself remains available to the
+        # game controller and is still checked against all legal moves.
+        claim_available, search_repetition = self._draw_claim_state(ply, moves)
         if ply == 0:
             if self.searchmoves is not None:
                 moves = [move for move in moves if move in self.searchmoves]
@@ -299,7 +324,8 @@ class Searcher:
                 moves = [move for move in moves if move not in self.root_excluded]
             if not moves:
                 return 0
-        claim_available, search_repetition = self._draw_claim_state(ply, moves)
+            if self.searchmoves is not None or self.root_excluded:
+                claim_available = False
         if search_repetition and not claim_available:
             return 0
         # A claim is an available score floor. Apply it before shortcuts such
@@ -405,7 +431,7 @@ class Searcher:
         # the completed neutral-depth info reaches the game controller. The
         # controller, not UCI, decides whether to accept the available claim.
         if ply == 0 and claim_available and best_move is None and moves:
-            best_move = moves[0]
+            best_move = self._fallback_claim_move(moves)
             self.best = best_move
 
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):

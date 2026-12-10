@@ -1083,7 +1083,10 @@ def game_state_payload(payload: dict) -> dict:
             "draw_claimed_by_engine" if engine_claim_status else
             ("threefold_claim" if translated == "threefold_repetition" else "fifty_moves_claim")
         )
-    legacy_claims = draw_claim_options(pos)
+    legacy_claims = draw_claim_options(pos) if status is None else {
+        "claimable": {"threefold": False, "fiftyMove": False},
+        "claimMoves": {"threefold": [], "fiftyMove": []},
+    }
     messages = {
         "checkmate": "انتهت المباراة بكش مات",
         "stalemate": "وصلت المباراة إلى جمود",
@@ -1092,6 +1095,7 @@ def game_state_payload(payload: dict) -> dict:
         "seventyfive_moves": "تعادل تلقائي: اكتملت خمس وسبعون نقلة لكل لاعب دون أخذ أو تحريك بيدق",
         "threefold_claim": "تم قبول مطالبة التعادل بالتكرار الثلاثي",
         "fifty_moves_claim": "تم قبول مطالبة التعادل بقاعدة الخمسين نقلة",
+        "draw_claimed_by_engine": "طالب المحرك بالتعادل وفق قواعد المباراة",
     }
     return {
         "fen": pos.to_fen(),
@@ -1218,6 +1222,7 @@ def _build_best_move_comparison(
     if (
         type(common_depth) is not int
         or not 0 < common_depth <= requested_depth
+        or type(second.get("depth")) is not int
         or second.get("depth") != common_depth
     ):
         return {
@@ -1228,7 +1233,7 @@ def _build_best_move_comparison(
 
     candidates = []
     for rank, info in ((1, first), (2, second)):
-        if info.get("multipv") != rank:
+        if type(info.get("multipv")) is not int or info.get("multipv") != rank:
             return {
                 "available": False,
                 "status": "rank_mismatch",
@@ -1354,6 +1359,7 @@ def best_move_payload(payload: dict) -> dict:
             "reason": None, "comparison": None, "source": "PyChess UCI", "warning": None,
         }
 
+    claim_options = pos.draw_claim_options()
     requested_lines = min(MAX_BEST_MOVE_COMPARISON_LINES, len(legal_moves))
     search = ENGINE.best_move_analysis(
         pos.to_fen(), depth=depth, client_id=client_id,
@@ -1409,6 +1415,49 @@ def best_move_payload(payload: dict) -> dict:
         actual_depth = info["depth"]
         score_label = best_move_score_text(score)
         warning = None
+
+    claim_preferred_or_unverified = bool(claim_options) and (
+        not line_matches
+        or (score["kind"] == "cp" and score["value"] <= 0)
+        or (score["kind"] == "mate" and score["value"] < 0)
+    )
+    if claim_preferred_or_unverified:
+        message = (
+            "تتوفر مطالبة قانونية بالتعادل، ولم يثبت البحث المكتمل نقلة تتفوق على قبولها. "
+            "لذلك لم نعرض النقلة الاحتياطية التي قد يعيدها بروتوكول UCI على أنها أفضل نقلة."
+            if line_matches else
+            "تتوفر مطالبة قانونية بالتعادل، لكن بيانات البحث لم تجتز شروط التحقق؛ "
+            "لذلك امتنعنا عن عرض نقلة احتياطية بوصفها أفضل نقلة."
+        )
+        return {
+            "stale": False,
+            "fen": pos.to_fen(),
+            "startFen": start_fen,
+            "terminal": None,
+            "noRecommendation": True,
+            "decision": "draw_claim_available" if line_matches else "insufficient_search_evidence",
+            "requestedDepth": depth,
+            "depth": actual_depth,
+            "bestMove": None,
+            "uci": None,
+            "from": None,
+            "to": None,
+            "promotion": None,
+            "score": None,
+            "scoreText": None,
+            "pv": [],
+            "reason": None,
+            "explanation": None,
+            "comparison": {
+                "available": False,
+                "status": "draw_claim_preferred" if line_matches else "search_unverified",
+                "note": message,
+            },
+            "claimOptions": claim_options,
+            "message": message,
+            "source": "PyChess UCI",
+            "warning": message,
+        }
 
     explanation = build_move_explanation(pos, move, validated_pv, score, actual_depth)
     if ambiguous_mate_zero:

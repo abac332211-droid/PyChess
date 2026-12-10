@@ -113,6 +113,15 @@ class TestGameHistoryPropagation(unittest.TestCase):
         result = app.game_state_payload(payload)
         self.assertEqual(result["status"], "draw_claimed_by_engine")
         self.assertEqual(result["drawClaimedByEngine"], payload["drawClaimedByEngine"])
+        self.assertEqual(
+            result["claimable"],
+            {"threefold": False, "fiftyMove": False},
+        )
+        self.assertEqual(
+            result["claimMoves"],
+            {"threefold": [], "fiftyMove": []},
+        )
+        self.assertIn("طالب المحرك", result["message"])
 
         invalid = dict(payload)
         invalid["drawClaimedByEngine"] = {"claim": "fifty_moves", "move": "e8e8"}

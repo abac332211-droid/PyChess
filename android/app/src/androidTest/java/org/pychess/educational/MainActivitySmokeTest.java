@@ -197,6 +197,76 @@ public final class MainActivitySmokeTest {
             assertTrue("Expected comparison at depth 1: " + output, output.contains("\"comparisonDepth\":1"));
             assertTrue("Expected best-move depth 1: " + output, output.contains("\"bestMoveDepth\":1"));
 
+            // Exercise the real Arabic WebView UI, not only direct HTTP fetches.
+            CountDownLatch uiClickCompleted = new CountDownLatch(1);
+            AtomicReference<String> uiClickResult = new AtomicReference<>("");
+            activity.runOnUiThread(() -> {
+                WebView activeView = activity.getGameWebView();
+                if (activeView == null) {
+                    uiClickResult.set("webView=null");
+                    uiClickCompleted.countDown();
+                    return;
+                }
+                activeView.evaluateJavascript(
+                    "(() => {" +
+                    " const depth = document.getElementById('depth');" +
+                    " if (depth) { depth.value = '1'; depth.dispatchEvent(new Event('change', {bubbles:true})); }" +
+                    " const button = document.getElementById('best-move-button');" +
+                    " if (!button || button.disabled) return 'button-unavailable';" +
+                    " button.click();" +
+                    " return 'clicked';" +
+                    "})()",
+                    value -> {
+                        uiClickResult.set(value == null ? "" : value);
+                        uiClickCompleted.countDown();
+                    }
+                );
+            });
+            assertTrue("Best-move button click was not dispatched",
+                uiClickCompleted.await(5, TimeUnit.SECONDS));
+            assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
+                uiClickResult.get().contains("clicked"));
+
+            long uiDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+            AtomicReference<String> uiState = new AtomicReference<>("not inspected");
+            while (System.nanoTime() < uiDeadline) {
+                CountDownLatch uiProbeCompleted = new CountDownLatch(1);
+                activity.runOnUiThread(() -> {
+                    WebView activeView = activity.getGameWebView();
+                    if (activeView == null) {
+                        uiState.set("webView=null");
+                        uiProbeCompleted.countDown();
+                        return;
+                    }
+                    activeView.evaluateJavascript(
+                        "(() => {" +
+                        " const panel = document.getElementById('best-move-result');" +
+                        " const selected = !!(panel && panel.querySelector('.best-move-uci'));" +
+                        " const comparison = !!(panel && panel.querySelector('.best-move-comparison'));" +
+                        " const explanation = !!(panel && panel.querySelector('.best-move-explanation'));" +
+                        " const arrow = !!document.querySelector('#best-move-layer .best-move-path');" +
+                        " const arabic = !!(panel && panel.innerText.includes('النقلة المختارة'));" +
+                        " const flags = [selected, comparison, explanation, arrow, arabic]" +
+                        "   .map(value => value ? '1' : '0').join('');" +
+                        " return flags === '11111' ? 'READY:' + flags : 'PENDING:' + flags;" +
+                        "})()",
+                        value -> {
+                            uiState.set(value == null ? "" : value);
+                            uiProbeCompleted.countDown();
+                        }
+                    );
+                });
+                assertTrue("WebView UI probe did not complete",
+                    uiProbeCompleted.await(5, TimeUnit.SECONDS));
+                if (uiState.get().contains("READY:11111")) break;
+                Thread.sleep(250);
+            }
+            assertTrue(
+                "The real Android UI did not render the move, Arabic explanation, " +
+                    "MultiPV comparison, and best-move arrow: " + uiState.get(),
+                uiState.get().contains("READY:11111")
+            );
+
             // Exercise the actual renderer-death callback, rather than assuming
             // that the smoke-load path proves crash recovery.
             org.junit.Assume.assumeTrue(

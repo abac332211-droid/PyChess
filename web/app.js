@@ -642,6 +642,12 @@ function clearBestMove(message) {
 }
 function renderBestMoveResult(result) {
   const element = $("best-move-result");
+  if (result.noRecommendation) {
+    element.className = "best-move-result empty";
+    element.textContent = result.message ||
+      "تتوفر مطالبة قانونية بالتعادل؛ لم تُثبت نتيجة البحث نقلة أفضل منها.";
+    return;
+  }
   if (result.terminal) {
     element.className = "best-move-result empty";
     element.textContent = result.terminalText || "الوضعية منتهية؛ لا توجد نقلة للبحث.";
@@ -788,6 +794,14 @@ async function analyzeBestMove() {
     }, controller.signal);
     if (!isCurrentRequest(request, fenAtStart, modeAtStart)) return;
     if (result.stale) return;
+    if (result.noRecommendation) {
+      state.bestMoveResult = null;
+      renderBestMoveResult(result);
+      updateArrowToggle();
+      $("status").textContent = result.message ||
+        "تتوفر مطالبة قانونية بالتعادل؛ لم تُثبت نتيجة البحث نقلة أفضل منها.";
+      return;
+    }
     if (result.terminal) {
       state.bestMoveResult = null;
       renderBestMoveResult(result);
