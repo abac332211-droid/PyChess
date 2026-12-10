@@ -1,0 +1,294 @@
+"""Evidence-based Arabic explanations for PyChess move analysis.
+
+This module deliberately avoids generic strategic claims. It only states tactical
+facts that can be checked by replaying legal moves from the supplied position.
+"""
+from __future__ import annotations
+
+from pychess_engine.position import Position, move_to_uci, uci_to_move
+
+
+PIECE_NAMES = {
+    "P": "البيدق", "N": "الحصان", "B": "الفيل",
+    "R": "القلعة", "Q": "الوزير", "K": "الملك",
+    "p": "البيدق", "n": "الحصان", "b": "الفيل",
+    "r": "القلعة", "q": "الوزير", "k": "الملك",
+}
+PIECE_VALUES = {"P": 1, "N": 3, "B": 3, "R": 5, "Q": 9, "K": 100}
+
+
+def square_name(index: int) -> str:
+    """Convert a 0..63 board index to algebraic coordinates."""
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < 64:
+        raise ValueError("Invalid board square")
+    return chr(ord("a") + index % 8) + str(8 - index // 8)
+
+
+def _position_with_turn(position: Position, turn: str) -> Position:
+    """Clone a board with a requested side to move for threat inspection.
+
+    strict_fen=False is intentional: this is a tactical probe of the hypothetical
+    opponent turn, not a claim that the original side has already moved.
+    """
+    if turn not in ("w", "b"):
+        raise ValueError("Invalid side to move")
+    fields = position.to_fen().split()
+    fields[1] = turn
+    return Position(" ".join(fields), strict_fen=False)
+
+
+def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[dict]]:
+    """List legal captures and whether the captured square can be recaptured.
+
+    En-passant is omitted because the captured pawn is not on the destination
+    square. Kings are never described as material targets.
+    """
+    cursor = _position_with_turn(position, attacker_turn)
+    profiles: dict[str, list[dict]] = {}
+    attacker_is_white = attacker_turn == "w"
+
+    for move in cursor.legal_moves():
+        frm, to, _promotion = move
+        victim = cursor.board[to]
+        if victim == "." or victim.upper() == "K":
+            continue
+        if victim.isupper() == attacker_is_white:
+            continue
+
+        attacker = cursor.board[frm]
+        undo = cursor.make_move(move)
+        try:
+            recaptures = [
+                reply for reply in cursor.legal_moves()
+                if reply[1] == to
+            ]
+        finally:
+            cursor.unmake_move(move, undo)
+
+        profiles.setdefault(square_name(to), []).append({
+            "victim": victim,
+            "attacker": attacker,
+            "capture": move_to_uci(move),
+            "recapturable": bool(recaptures),
+        })
+    return profiles
+
+
+def _protection_reasons(position: Position, move: tuple, after: Position) -> list[dict]:
+    """Explain only pieces that change from freely capturable to defended/safe."""
+    # If the moving side starts in check, hypothetical enemy captures before
+    # the move are not meaningful; the move must first answer that check.
+    if position.in_check():
+        return []
+
+    enemy_turn = "b" if position.turn == "w" else "w"
+    before = _capture_profiles(position, enemy_turn)
+    after_profiles = _capture_profiles(after, after.turn)
+
+    frm, to, _promotion = move
+    reasons = []
+    seen = set()
+
+    for origin, piece in enumerate(position.board):
+        if piece == "." or piece.upper() == "K":
+            continue
+        if piece.isupper() != (position.turn == "w"):
+            continue
+
+        origin_square = square_name(origin)
+        before_options = before.get(origin_square, [])
+        if not before_options or not any(not option["recapturable"] for option in before_options):
+            continue
+
+        # Track the selected piece to its destination; all other pieces stay
+        # on their original square. The rook moved by castling is handled by
+        # the ordinary unchanged-square pass only when it remains in place.
+        result_square = square_name(to) if origin == frm else origin_square
+        expected_piece = piece
+        if after.board[(8 - int(result_square[1])) * 8 + ord(result_square[0]) - ord("a")] != expected_piece:
+            continue
+        if result_square in seen:
+            continue
+
+        after_options = after_profiles.get(result_square, [])
+        if any(not option["recapturable"] for option in after_options):
+            continue
+
+        name = PIECE_NAMES[piece]
+        if origin == frm:
+            lead = (
+                f"تنقذ {name} من أخذ مباشر كان يتيح للخصم التقاطها دون رد؛ "
+                f"نُقلت من {origin_square} إلى {result_square}."
+            )
+        else:
+            lead = f"تحمي {name} على المربع {result_square} من الأخذ المجاني."
+
+        if not after_options:
+            detail = "بعد النقلة لم تعد هناك نقلة أخذ قانونية مباشرة على هذه القطعة."
+        else:
+            detail = (
+                "وإذا أخذها الخصم، فهناك رد قانوني مباشر يسترد القطعة المهاجمة؛ "
+                "لذلك لا يكون الأخذ كسبًا مجانيًا."
+            )
+
+        reasons.append({
+            "code": "piece_saved" if origin == frm else "piece_defended",
+            "text": lead + " " + detail,
+            "piece": piece,
+            "square": result_square,
+        })
+        seen.add(result_square)
+
+    # Prefer the most valuable rescued piece, then keep the explanation concise.
+    reasons.sort(
+        key=lambda item: PIECE_VALUES.get(item["piece"].upper(), 0),
+        reverse=True,
+    )
+    return reasons[:3]
+
+
+def _move_description(position: Position, move: tuple) -> tuple[str, bool, bool]:
+    """Return an Arabic move description plus check/mate flags."""
+    frm, to, promotion = move
+    moving = position.board[frm]
+    captured = position.board[to]
+    if moving.upper() == "P" and to == position.ep and captured == ".":
+        captured = "p" if moving.isupper() else "P"
+
+    side = "الأبيض" if position.turn == "w" else "الأسود"
+    piece_name = PIECE_NAMES[moving]
+    from_square, to_square = square_name(frm), square_name(to)
+
+    if captured != ".":
+        action = f"يأخذ {PIECE_NAMES[captured]} على {to_square}"
+    elif promotion:
+        action = f"يرقّي البيدق إلى {PIECE_NAMES[promotion]} على {to_square}"
+    else:
+        action = f"ينقل {piece_name} من {from_square} إلى {to_square}"
+
+    undo = position.make_move(move)
+    try:
+        gives_check = position.in_check()
+        has_reply = position.has_legal_move()
+        is_mate = gives_check and not has_reply
+        is_stalemate = not gives_check and not has_reply
+    finally:
+        position.unmake_move(move, undo)
+
+    if is_mate:
+        action += " ويحقق كش مات"
+    elif gives_check:
+        action += " مع إعطاء كش"
+    elif is_stalemate:
+        action += " ويؤدي إلى جمود"
+    return f"{side}: {action}.", gives_check, is_mate
+
+
+def _describe_pv(position: Position, pv: list[str], max_plies: int = 6) -> str | None:
+    """Translate a validated principal variation into plain Arabic move text."""
+    if not pv:
+        return None
+    cursor = Position(position.to_fen(), strict_fen=False)
+    descriptions = []
+    for token in pv[:max_plies]:
+        move = uci_to_move(cursor, token)
+        if move is None:
+            break
+        description, _check, _mate = _move_description(cursor, move)
+        descriptions.append(description)
+        cursor.make_move(move)
+    if not descriptions:
+        return None
+    return "في الخط الرئيسي الذي أعاده المحرك: " + " ثم ".join(descriptions)
+
+
+def build_move_explanation(
+    position: Position,
+    move: tuple,
+    pv: list[str] | None = None,
+    score: dict | None = None,
+    depth: int = 0,
+) -> dict:
+    """Build concise, evidence-linked Arabic explanations for one legal move."""
+    cursor = Position(position.to_fen(), strict_fen=False)
+    move_uci = move_to_uci(move)
+    description, gives_check, is_mate = _move_description(cursor, move)
+    after = Position(position.to_fen(), strict_fen=False)
+    after.make_move(move)
+
+    reasons: list[dict] = []
+    if is_mate:
+        reasons.append({
+            "code": "checkmate",
+            "text": "هذه النقلة تنهي المباراة بكش مات؛ لا يملك الخصم أي رد قانوني.",
+        })
+    elif gives_check:
+        reasons.append({
+            "code": "check",
+            "text": "تعطي هذه النقلة كش؛ لذلك يجب على الخصم معالجة تهديد الملك قبل تنفيذ خطته.",
+        })
+
+    frm, to, promotion = move
+    captured = position.board[to]
+    if position.board[frm].upper() == "P" and to == position.ep and captured == ".":
+        captured = "p" if position.board[frm].isupper() else "P"
+    if captured != ".":
+        reasons.append({
+            "code": "capture",
+            "text": f"تلتقط {PIECE_NAMES[captured]} مباشرة على {square_name(to)}.",
+        })
+    if promotion:
+        reasons.append({
+            "code": "promotion",
+            "text": f"ترقّي البيدق إلى {PIECE_NAMES[promotion]}؛ فتتحول قيمته وحركته إلى قطعة أقوى.",
+        })
+    if position.board[frm].upper() == "K" and abs(to - frm) == 2:
+        reasons.append({
+            "code": "castling",
+            "text": "تنفّذ التبييت: تنقل الملك وتُخرج القلعة من زاوية الرقعة في النقلة نفسها.",
+        })
+
+    reasons.extend(_protection_reasons(position, move, after))
+
+    if isinstance(score, dict) and score.get("kind") == "mate":
+        value = score.get("value")
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value > 0:
+                text = (
+                    f"يشير تقييم البحث الحالي إلى مات لصالح صاحب الدور خلال "
+                    f"{value} نقلة، عند عمق {depth}."
+                )
+            elif value < 0:
+                text = (
+                    f"رغم أن هذه أفضل نقلة أعادها البحث، ما زال التقييم يشير إلى "
+                    f"مات ضد صاحب الدور خلال {abs(value)} نقلة، عند عمق {depth}."
+                )
+            else:
+                text = "يشير تقييم البحث الحالي إلى مات ضد صاحب الدور في الوضعية الناتجة."
+            reasons.append({"code": "mate_evaluation", "text": text})
+
+    if not reasons:
+        fallback = (
+            "لم تكشف الحسابات التكتيكية المباشرة عن سبب محدد يمكن الجزم به. "
+            "اختيار المحرك هنا مبني على تقييم الوضعية والخط الرئيسي، "
+            "ولا يصح اختراع مبرر استراتيجي غير مثبت."
+        )
+    else:
+        fallback = None
+
+    return {
+        "move": move_uci,
+        "description": description,
+        "summary": (
+            "أسباب الشرح مستخرجة من النقلات القانونية والوقائع المحسوبة في هذه الوضعية."
+        ),
+        "reasons": reasons,
+        "fallback": fallback,
+        "line": _describe_pv(position, pv or []),
+        "note": (
+            f"هذا شرح لنتيجة البحث عند عمق {depth}؛ الخط الرئيسي توقعٌ من المحرك "
+            "وليس ضمانًا أن الخصم سيلعبه، وقد يتغير الحكم بزيادة عمق البحث."
+        ) if depth else (
+            "الخط الرئيسي توقعٌ من المحرك، وليس ضمانًا أن الخصم سيلعبه."
+        ),
+    }
