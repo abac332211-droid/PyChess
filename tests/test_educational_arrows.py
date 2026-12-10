@@ -283,5 +283,51 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertTrue(any("البيدق" in item["text"] for item in explanation["reasons"]))
 
 
+    def test_white_en_passant_explanation_names_captured_and_landing_squares(self):
+        position = Position(
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            strict_fen=True,
+        )
+        before = position.to_fen()
+        move = uci_to_move(position, "e5d6")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(
+            position, move, pv=["e5d6"], depth=2
+        )
+        capture = next(
+            item for item in explanation["reasons"] if item["code"] == "capture"
+        )
+
+        self.assertIn("بالتجاوز من d5 إلى d6", explanation["description"])
+        self.assertIn("من المربع d5", capture["text"])
+        self.assertIn("تهبط على المربع d6", capture["text"])
+        self.assertIn("الأبيض:", explanation["line"])
+        self.assertEqual(position.to_fen(), before)
+
+    def test_black_en_passant_explanation_names_captured_and_landing_squares(self):
+        position = Position(
+            "4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1",
+            strict_fen=True,
+        )
+        before = position.to_fen()
+        move = uci_to_move(position, "e4d3")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(
+            position, move, pv=["e4d3"], depth=2
+        )
+        capture = next(
+            item for item in explanation["reasons"] if item["code"] == "capture"
+        )
+
+        self.assertIn("بالتجاوز من d4 إلى d3", explanation["description"])
+        self.assertIn("من المربع d4", capture["text"])
+        self.assertIn("تهبط على المربع d3", capture["text"])
+        self.assertIn("الأسود:", explanation["line"])
+        self.assertEqual(position.to_fen(), before)
+
+
+
 if __name__ == "__main__":
     unittest.main()

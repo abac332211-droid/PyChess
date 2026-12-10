@@ -180,15 +180,28 @@ def _move_description(position: Position, move: tuple) -> tuple[str, bool, bool]
     frm, to, promotion = move
     moving = position.board[frm]
     captured = position.board[to]
-    if moving.upper() == "P" and to == position.ep and captured == ".":
-        captured = "p" if moving.isupper() else "P"
+    capture_square = to
+    is_en_passant = (
+        moving.upper() == "P" and to == position.ep and captured == "."
+    )
+    if is_en_passant:
+        # The pawn lands on the en-passant target, but the captured pawn
+        # remains on the adjacent square until this move removes it.
+        capture_square = to + (8 if moving.isupper() else -8)
+        captured = position.board[capture_square]
 
     side = "الأبيض" if position.turn == "w" else "الأسود"
     piece_name = PIECE_NAMES[moving]
     from_square, to_square = square_name(frm), square_name(to)
 
     if captured != ".":
-        action = f"يأخذ {PIECE_NAMES[captured]} على {to_square}"
+        if is_en_passant:
+            action = (
+                f"يأخذ {PIECE_NAMES[captured]} بالتجاوز من "
+                f"{square_name(capture_square)} إلى {to_square}"
+            )
+        else:
+            action = f"يأخذ {PIECE_NAMES[captured]} على {to_square}"
     elif promotion:
         action = f"يرقّي البيدق إلى {PIECE_NAMES[promotion]} على {to_square}"
     else:
@@ -257,14 +270,27 @@ def build_move_explanation(
         })
 
     frm, to, promotion = move
+    moving_piece = position.board[frm]
     captured = position.board[to]
-    if position.board[frm].upper() == "P" and to == position.ep and captured == ".":
-        captured = "p" if position.board[frm].isupper() else "P"
+    capture_square = to
+    is_en_passant = (
+        moving_piece.upper() == "P" and to == position.ep and captured == "."
+    )
+    if is_en_passant:
+        capture_square = to + (8 if moving_piece.isupper() else -8)
+        captured = position.board[capture_square]
+
     if captured != ".":
-        reasons.append({
-            "code": "capture",
-            "text": f"تلتقط {PIECE_NAMES[captured]} مباشرة على {square_name(to)}.",
-        })
+        if is_en_passant:
+            capture_text = (
+                f"تلتقط {PIECE_NAMES[captured]} بالتجاوز من المربع "
+                f"{square_name(capture_square)}، وتهبط على المربع {square_name(to)}."
+            )
+        else:
+            capture_text = (
+                f"تلتقط {PIECE_NAMES[captured]} مباشرة على {square_name(to)}."
+            )
+        reasons.append({"code": "capture", "text": capture_text})
     if promotion:
         reasons.append({
             "code": "promotion",
