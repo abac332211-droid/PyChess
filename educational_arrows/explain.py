@@ -102,7 +102,12 @@ def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[
 
 def _protection_reasons(position: Position, move: tuple, after: Position) -> list[dict]:
     """Explain only pieces that change from freely capturable to defended/safe."""
-    if position.automatic_draw_status() is not None:
+    if (
+        position.automatic_draw_status() is not None
+        or after.automatic_draw_status() is not None
+    ):
+        # Once the game has ended, threats/recaptures cannot justify a tactical
+        # claim that a piece was saved or defended by the move.
         return []
     # If the moving side starts in check, hypothetical enemy captures before
     # the move are not meaningful; the move must first answer that check.

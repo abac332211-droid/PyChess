@@ -11,10 +11,11 @@ from educational_arrows.server import (
     score_text,
     move_facts,
 )
-from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.position import Position, clone_position, move_to_uci, uci_to_move
 from educational_arrows.explain import (
     _capture_profiles,
     _position_with_turn,
+    _protection_reasons,
     build_move_explanation,
 )
 
@@ -495,6 +496,24 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIn("تهبط على المربع d6", capture["text"])
         self.assertIn("الأبيض:", explanation["line"])
         self.assertEqual(position.to_fen(), before)
+
+    def test_automatic_draw_does_not_masquerade_as_a_piece_becoming_defended(self):
+        position = Position(
+            "1r2k3/8/8/8/8/8/8/1N2K2R w - - 149 75",
+            strict_fen=True,
+        )
+        before = _capture_profiles(position, "b")
+        self.assertTrue(any(
+            item["victim"] == "N" and not item["recapturable"]
+            for item in before["b1"]
+        ))
+        move = uci_to_move(position, "h1h2")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+        self.assertEqual(after.automatic_draw_status(), "seventyfive_moves")
+        reasons = _protection_reasons(position, move, after)
+        self.assertEqual(reasons, [])
 
     def test_builder_rejects_move_from_fivefold_finished_root(self):
         position = Position(START, strict_fen=True)
