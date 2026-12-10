@@ -361,6 +361,27 @@ def main():
             }
             page.evaluate("(fen) => window.__PYCHESS_TEST__.setPosition(fen)", START_FEN)
 
+            # A selected-piece request must stop on a fivefold automatic draw,
+            # even though the root board still has legal knight moves.
+            repetition_history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 4
+            page.evaluate(
+                "({fen, history, startFen}) => window.__PYCHESS_TEST__.setGameHistory("
+                "fen, history, 'teach', startFen)",
+                {"fen": START_FEN, "history": repetition_history, "startFen": START_FEN},
+            )
+            page.locator("#sq-g1").click()
+            wait_analysis(page)
+            ended_analysis_text = page.locator("#move-list").inner_text()
+            assert "التكرار الخماسي" in ended_analysis_text, ended_analysis_text
+            assert page.locator("#move-list .move-option").count() == 0
+            assert "لا يوجد بحث" in page.locator("#analysis-depth").inner_text()
+            evidence["selected_piece_analysis_stops_after_fivefold_draw"] = {
+                "terminal_text_visible": True,
+                "no_moves_ranked": True,
+                "no_engine_depth_claimed": True
+            }
+            page.evaluate("(fen) => window.__PYCHESS_TEST__.setPosition(fen)", START_FEN)
+
             # A user can cancel the full-position request; a delayed request
             # must not publish a stale move, PV, score, or arrow after cancellation.
             page.evaluate("""() => {

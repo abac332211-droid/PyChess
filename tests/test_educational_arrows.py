@@ -6,6 +6,7 @@ from educational_arrows.server import (
     best_move_payload,
     best_move_score_text,
     classify_candidates,
+    analyze_payload,
     legal_moves_for_square,
     parse_info_line,
     score_text,
@@ -162,6 +163,40 @@ class EducationalArrowsTests(unittest.TestCase):
 
         self.assertTrue(result["complete"])
         self.assertIn("التكرار الخماسي", result["moves"][0]["reason"])
+
+    def test_selected_piece_analysis_stops_after_fivefold_repetition(self):
+        history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 4
+        position = Position(START, strict_fen=True)
+        for token in history:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+        self.assertEqual(position.automatic_draw_status(), "fivefold_repetition")
+        with patch("educational_arrows.server.ENGINE") as engine:
+            result = analyze_payload({
+                "fen": position.to_fen(),
+                "from": "g1",
+                "startFen": START,
+                "history": history,
+                "depth": 2,
+            })
+        engine.analyze_moves.assert_not_called()
+        self.assertEqual(result["terminal"], "fivefold_repetition")
+        self.assertIn("التكرار الخماسي", result["terminalText"])
+        self.assertEqual(result["moves"], [])
+        self.assertEqual(result["depth"], 0)
+        self.assertTrue(result["complete"])
+
+    def test_selected_piece_analysis_stops_after_seventyfive_move_draw(self):
+        fen = "4k3/8/8/8/8/8/8/R3K3 w - - 150 75"
+        position = Position(fen, strict_fen=True)
+        self.assertEqual(position.automatic_draw_status(), "seventyfive_moves")
+        with patch("educational_arrows.server.ENGINE") as engine:
+            result = analyze_payload({"fen": fen, "from": "a1", "depth": 2})
+        engine.analyze_moves.assert_not_called()
+        self.assertEqual(result["terminal"], "seventyfive_moves")
+        self.assertIn("الخمس والسبعين نقلة", result["terminalText"])
+        self.assertEqual(result["moves"], [])
 
     def test_best_move_payload_returns_matching_legal_move_score_and_pv(self):
         info = {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},

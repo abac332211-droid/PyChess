@@ -880,6 +880,29 @@ def analyze_payload(payload: dict) -> dict:
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    terminal = pos.automatic_draw_status()
+    if terminal is not None:
+        terminal_text = {
+            "checkmate": "كش مات: انتهت المباراة ولا توجد نقلة قانونية.",
+            "stalemate": "جمود: انتهت المباراة ولا توجد نقلة قانونية.",
+            "dead_position": "تعادل تلقائي: الوضعية ميتة بحسب كاشف المحرك.",
+            "fivefold_repetition": "تعادل تلقائي: انتهت المباراة بسبب التكرار الخماسي.",
+            "seventyfive_moves": "تعادل تلقائي: انتهت المباراة بقاعدة الخمس والسبعين نقلة.",
+        }.get(terminal, "انتهت المباراة؛ لا يمكن تحليل نقلات إضافية.")
+        return {
+            "stale": False,
+            "fen": pos.to_fen(),
+            "startFen": start_fen,
+            "from": square,
+            "terminal": terminal,
+            "terminalText": terminal_text,
+            "requestedDepth": depth,
+            "depth": 0,
+            "complete": True,
+            "legalMoveCount": 0,
+            "moves": [],
+            "warning": terminal_text,
+        }
     origin = square_index(square)
     piece = pos.board[origin]
     if piece == ".":
