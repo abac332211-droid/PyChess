@@ -1280,25 +1280,23 @@ $("depth").addEventListener("change", () => {
 if (new URLSearchParams(window.location.search).get("test") === "1") {
   window.__PYCHESS_TEST__ = Object.freeze({
     setPosition(fen, mode = "teach") {
-      setMode(mode);
-      clearBestMove();
+      // Prime a self-contained test position before setMode(). The play-mode
+      // guard requires a verified history array, even when this is a fresh
+      // synthetic test position with no prior plies.
       state.fen = fen;
-      state.history = null;
+      state.gameStartFen = fen;
+      state.history = mode === "play" ? [] : null;
       state.gameStatus = null;
       state.gameClaim = null;
       state.playHistoryUnavailable = false;
       state.restoreNotice = null;
       state.claimOptions = [];
-      state.selected = null;
-      state.moves = [];
-      state.legalMoves = [];
-      state.selectedMove = null;
       state.lastMove = null;
-      renderBoard();
-      if (mode === "play") refreshGameStatus();
+      setMode(mode);
     },
     setGameHistory(fen, history, mode = "play", startFen = START_FEN) {
-      setMode(mode);
+      // Seed the requested history before setMode() applies the same play
+      // eligibility guard used by the real UI.
       state.fen = fen;
       state.gameStartFen = startFen;
       state.history = history.slice();
@@ -1307,8 +1305,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.playHistoryUnavailable = false;
       state.restoreNotice = null;
       state.claimOptions = [];
-      renderBoard();
-      if (mode === "play") refreshGameStatus();
+      setMode(mode);
     },
     renderMoves(fen, from, moves) {
       setMode("teach");
