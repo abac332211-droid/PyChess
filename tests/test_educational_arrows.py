@@ -11,7 +11,11 @@ from educational_arrows.server import (
     score_text,
 )
 from pychess_engine.position import Position, move_to_uci, uci_to_move
-from educational_arrows.explain import build_move_explanation
+from educational_arrows.explain import (
+    _capture_profiles,
+    _position_with_turn,
+    build_move_explanation,
+)
 
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 BLACK_TO_MOVE = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"
@@ -205,8 +209,10 @@ class EducationalArrowsTests(unittest.TestCase):
         ]
         self.assertTrue(protected)
         self.assertIn("الحصان", protected[0]["text"])
+        self.assertIn("قابلاً لرد قانوني مباشر", protected[0]["text"])
         self.assertIn("يتيح أخذ القطعة المهاجمة", protected[0]["text"])
         self.assertIn("لا يثبت أن التبادل رابح", protected[0]["text"])
+        self.assertNotIn("تحمي الحصان", protected[0]["text"])
         self.assertNotIn("كسبًا مجانيًا", protected[0]["text"])
 
     def test_arabic_explanation_does_not_invent_a_tactical_reason(self):
@@ -220,6 +226,30 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIn("لم تكشف الحسابات التكتيكية", explanation["fallback"])
         self.assertIn("الأبيض:", explanation["line"])
         self.assertIn("الأسود:", explanation["line"])
+
+
+    def test_en_passant_is_attributed_to_the_captured_pawn_square_for_both_sides(self):
+        white_ep = Position(
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            strict_fen=True,
+        )
+        white_profiles = _capture_profiles(white_ep, "w")
+        self.assertTrue(any(item["victim"] == "p" for item in white_profiles["d5"]))
+
+        black_ep = Position(
+            "4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1",
+            strict_fen=True,
+        )
+        black_profiles = _capture_profiles(black_ep, "b")
+        self.assertTrue(any(item["victim"] == "P" for item in black_profiles["d4"]))
+
+    def test_hypothetical_opponent_probe_expires_current_en_passant_right(self):
+        position = Position(
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            strict_fen=True,
+        )
+        probe = _position_with_turn(position, "b")
+        self.assertEqual(probe.to_fen().split()[3], "-")
 
     def test_arabic_explanation_reports_a_direct_capture_as_a_fact(self):
         fen = "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1"

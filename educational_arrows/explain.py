@@ -33,6 +33,11 @@ def _position_with_turn(position: Position, turn: str) -> Position:
     if turn not in ("w", "b"):
         raise ValueError("Invalid side to move")
     fields = position.to_fen().split()
+    if turn != position.turn:
+        # En-passant belongs only to the side currently to move. A hypothetical
+        # opponent-turn probe happens after this player has moved, so that right
+        # will have expired and must not be carried into the probe.
+        fields[3] = "-"
     fields[1] = turn
     return Position(" ".join(fields), strict_fen=False)
 
@@ -49,7 +54,22 @@ def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[
 
     for move in cursor.legal_moves():
         frm, to, _promotion = move
-        victim = cursor.board[to]
+        victim_square = to
+        victim = cursor.board[victim_square]
+
+        # En-passant captures land on an empty target square. Attribute the
+        # attack to the pawn's actual square, while checking recaptures on the
+        # attacker's landing square after the move.
+        if (
+            victim == "."
+            and cursor.board[frm].upper() == "P"
+            and cursor.ep == to
+        ):
+            victim_square = to + (8 if attacker_is_white else -8)
+            if not 0 <= victim_square < 64:
+                continue
+            victim = cursor.board[victim_square]
+
         if victim == "." or victim.upper() == "K":
             continue
         if victim.isupper() == attacker_is_white:
@@ -65,7 +85,7 @@ def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[
         finally:
             cursor.unmake_move(move, undo)
 
-        profiles.setdefault(square_name(to), []).append({
+        profiles.setdefault(square_name(victim_square), []).append({
             "victim": victim,
             "attacker": attacker,
             "capture": move_to_uci(move),
@@ -117,11 +137,17 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
         name = PIECE_NAMES[piece]
         if origin == frm:
             lead = (
-                f"تنقذ {name} من أخذ مباشر كان يتيح للخصم التقاطها دون رد؛ "
+                f"تُبعد {name} عن أخذ مباشر كان متاحاً للخصم من دون رد قانوني مباشر؛ "
                 f"نُقلت من {origin_square} إلى {result_square}."
             )
+        elif not after_options:
+            lead = (
+                f"تزيل النقلة تهديد أخذ مباشر كان يستهدف {name} على المربع {result_square}."
+            )
         else:
-            lead = f"تحمي {name} على المربع {result_square} من الأخذ المجاني."
+            lead = (
+                f"تجعل الأخذ المباشر على {name} في المربع {result_square} قابلاً لرد قانوني مباشر."
+            )
 
         if not after_options:
             detail = (
