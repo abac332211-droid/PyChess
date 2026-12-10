@@ -35,6 +35,8 @@ const state = {
   gameStatus: null,
   gameClaim: null,
   playHistoryUnavailable: false,
+  gameVerified: false,
+  storageNotice: null,
   restoreNotice: null,
   claimOptions: [],
   statusRequestId: 0
@@ -49,8 +51,22 @@ const promotionDialog = $("promotion-picker");
 
 const GAME_STORAGE_KEY = "pychess.game.v2";
 const LEGACY_GAME_STORAGE_KEY = "pychess.game.v1";
+const RECOVERY_STORAGE_KEY = "pychess.game.recovery.v1";
+const CORRUPT_STORAGE_KEY = "pychess.game.corrupt.v1";
+const RECOVERY_CORRUPT_STORAGE_KEY = "pychess.game.recovery.corrupt.v1";
 const MAX_GAME_HISTORY_PLY = 2048;
 const UCI_MOVE_PATTERN = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+const VALID_GAME_STATUSES = new Set([
+  "checkmate", "stalemate", "dead_position", "fivefold_repetition",
+  "seventyfive_moves", "threefold_repetition", "fifty_moves",
+  "draw_claimed_by_engine", "threefold_claim", "fifty_moves_claim"
+]);
+let lastVerifiedGameJSON = null;
+let restoreSource = "none";
+let restoreRawJSON = null;
+let activeStorageWritable = true;
+let recoveryStorageWritable = true;
+let savedGameNeedsValidation = false;
 
 function normalizeSavedClaim(claim) {
   if (!claim || typeof claim !== "object") return null;
@@ -76,132 +92,386 @@ function applySavedGameUi() {
   $("play-help").hidden = state.mode !== "play";
 }
 
-function lockUntrustedSavedPlay(message) {
-  // Preserve the saved FEN/history for recovery, but never resume a game
-  // whose history or terminal result cannot be confirmed by the server.
-  state.playHistoryUnavailable = true;
-  state.mode = "teach";
-  state.gameClaim = null;
-  state.gameStatus = null;
-  state.claimOptions = [];
-  state.restoreNotice = message;
-  applySavedGameUi();
-  persistGameState();
-  renderBoard();
+function isDisplayableFen(fen) {
+  if (typeof fen !== "string" || !fen || fen.length > 160) return false;
+  const fields = fen.trim().split(/\s+/);
+  if (fields.length !== 6 || !/^[wb]$/.test(fields[1])) return false;
+  const ranks = fields[0].split("/");
+  if (ranks.length !== 8) return false;
+  for (const rank of ranks) {
+    let squares = 0;
+    for (const token of rank) {
+      if (/[1-8]/.test(token)) squares += Number(token);
+      else if (/[prnbqkPRNBQK]/.test(token)) squares += 1;
+      else return false;
+    }
+    if (squares !== 8) return false;
+  }
+  if (!/^(?:-|K?Q?k?q?)$/.test(fields[2])) return false;
+  if (!(fields[3] === "-" || /^[a-h][36]$/.test(fields[3]))) return false;
+  if (!/^\d+$/.test(fields[4]) || !/^[1-9]\d*$/.test(fields[5])) return false;
+  return true;
+}
+
+function readStorageItem(key) {
+  try {
+    return {ok: true, value: localStorage.getItem(key), error: null};
+  } catch (error) {
+    return {ok: false, value: null, error};
+  }
+}
+
+function writeStorageItem(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (error) {
+    return {ok: false, error, stage: "write"};
+  }
+  const readBack = readStorageItem(key);
+  if (!readBack.ok) return {ok: false, error: readBack.error, stage: "read-back"};
+  if (readBack.value !== value) {
+    return {ok: false, error: new Error("Storage read-back did not match the written value"), stage: "read-back-mismatch"};
+  }
+  return {ok: true, error: null};
+}
+
+function inspectSavedGameRecord(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) {
+    return {displayable: false, structurallyValid: false, error: "saved game must be an object"};
+  }
+  const fenValid = isDisplayableFen(record.fen);
+  const modeValid = record.mode === "teach" || record.mode === "play";
+  const hasHistory = Object.prototype.hasOwnProperty.call(record, "history");
+  const history = hasHistory ? record.history : null;
+  const historyValid = history === null || (
+    Array.isArray(history) &&
+    history.length <= MAX_GAME_HISTORY_PLY &&
+    history.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move))
+  );
+  const savedStartFen = record.startFen === undefined
+    ? (history === null ? record.fen : START_FEN)
+    : record.startFen;
+  const startFenValid = isDisplayableFen(savedStartFen);
+  const rawClaim = record.gameClaim === undefined ? null : record.gameClaim;
+  const normalizedClaim = normalizeSavedClaim(rawClaim);
+  const claimValid = rawClaim === null || (
+    normalizedClaim !== null &&
+    (normalizedClaim.move === null || UCI_MOVE_PATTERN.test(normalizedClaim.move))
+  );
+  const status = record.gameStatus === undefined ? null : record.gameStatus;
+  const statusValid = status === null || (
+    typeof status === "string" && VALID_GAME_STATUSES.has(status)
+  );
+  const lastMove = record.lastMove === undefined ? null : record.lastMove;
+  const lastMoveValid = lastMove === null || (
+    lastMove && typeof lastMove === "object" &&
+    /^[a-h][1-8]$/.test(lastMove.from || "") &&
+    /^[a-h][1-8]$/.test(lastMove.to || "")
+  );
+  const unavailableValid = record.playHistoryUnavailable === undefined ||
+    typeof record.playHistoryUnavailable === "boolean";
+  const noticeValid = record.restoreNotice === undefined ||
+    record.restoreNotice === null ||
+    (typeof record.restoreNotice === "string" && record.restoreNotice.length <= 1200);
+  const structurallyValid = fenValid && modeValid && historyValid &&
+    startFenValid && claimValid && statusValid && lastMoveValid &&
+    unavailableValid && noticeValid;
+  return {
+    displayable: fenValid,
+    structurallyValid,
+    history,
+    historyValid,
+    startFen: savedStartFen,
+    startFenValid,
+    modeValid,
+    claimValid,
+    statusValid,
+    lastMoveValid,
+    normalizedClaim,
+    error: structurallyValid ? null : "saved game fields failed structural validation"
+  };
+}
+
+function preserveCorruptRecord(key, raw) {
+  const archiveKey = key === RECOVERY_STORAGE_KEY
+    ? RECOVERY_CORRUPT_STORAGE_KEY
+    : CORRUPT_STORAGE_KEY;
+  const existing = readStorageItem(archiveKey);
+  if (!existing.ok) return {ok: false, error: existing.error};
+  if (existing.value === raw) return {ok: true};
+  if (existing.value !== null) {
+    return {ok: false, error: new Error("The bounded corruption archive already contains another record")};
+  }
+  return writeStorageItem(archiveKey, raw);
+}
+
+function snapshotGameState() {
+  return {
+    fen: state.fen,
+    mode: state.mode,
+    lastMove: state.lastMove ? {from: state.lastMove.from, to: state.lastMove.to} : null,
+    history: Array.isArray(state.history) ? state.history.slice() : state.history,
+    startFen: state.gameStartFen,
+    gameStatus: state.gameStatus,
+    gameClaim: state.gameClaim && typeof state.gameClaim === "object"
+      ? JSON.parse(JSON.stringify(state.gameClaim))
+      : state.gameClaim,
+    playHistoryUnavailable: Boolean(state.playHistoryUnavailable),
+    restoreNotice: state.restoreNotice
+  };
+}
+
+function persistenceFailure(stage, error) {
+  return {ok: false, stage, error: error || new Error("Storage operation failed")};
 }
 
 function persistGameState() {
-  try {
-    localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
-      fen: state.fen,
-      mode: state.mode,
-      lastMove: state.lastMove,
-      history: state.history,
-      startFen: state.gameStartFen,
-      gameStatus: state.gameStatus,
-      gameClaim: state.gameClaim,
-      playHistoryUnavailable: state.playHistoryUnavailable,
-      restoreNotice: state.restoreNotice
-    }));
-  } catch (_) {
-    // Keep the live game usable when private browsing/WebView storage is unavailable.
+  if (!state.gameVerified) {
+    return persistenceFailure("verification", new Error("The current game has not been verified by the server"));
   }
+  if (!activeStorageWritable) {
+    return persistenceFailure("preserve-active", new Error("The original active record could not be safely preserved"));
+  }
+  if (!recoveryStorageWritable) {
+    return persistenceFailure("preserve-recovery", new Error("The recovery record could not be safely read or preserved"));
+  }
+
+  let snapshot;
+  let serialized;
+  try {
+    snapshot = snapshotGameState();
+    const inspection = inspectSavedGameRecord(snapshot);
+    if (!inspection.structurallyValid) {
+      return persistenceFailure("validate", new Error(inspection.error || "Invalid game snapshot"));
+    }
+    serialized = JSON.stringify(snapshot);
+    if (typeof serialized !== "string" || serialized.length > 32 * 1024) {
+      return persistenceFailure("serialize", new Error("The saved game exceeds the 32 KiB storage safety limit"));
+    }
+  } catch (error) {
+    return persistenceFailure("serialize", error);
+  }
+
+  // Seed both slots on the first verified save. Later saves write the
+  // previously verified record to recovery before replacing the active slot.
+  const recoveryJSON = lastVerifiedGameJSON || serialized;
+  const recoveryRead = readStorageItem(RECOVERY_STORAGE_KEY);
+  if (!recoveryRead.ok) return persistenceFailure("read-recovery", recoveryRead.error);
+
+  if (recoveryRead.value !== recoveryJSON) {
+    if (recoveryRead.value !== null) {
+      let existingRecovery = null;
+      try { existingRecovery = JSON.parse(recoveryRead.value); }
+      catch (_) { existingRecovery = null; }
+      if (!inspectSavedGameRecord(existingRecovery).structurallyValid) {
+        const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
+        if (!archived.ok) {
+          recoveryStorageWritable = false;
+          return persistenceFailure("preserve-recovery", archived.error);
+        }
+      }
+    }
+    const recoveryWrite = writeStorageItem(RECOVERY_STORAGE_KEY, recoveryJSON);
+    if (!recoveryWrite.ok) return persistenceFailure("write-recovery", recoveryWrite.error);
+    let verifiedRecovery = null;
+    try { verifiedRecovery = JSON.parse(recoveryJSON); }
+    catch (error) { return persistenceFailure("validate-recovery", error); }
+    if (!inspectSavedGameRecord(verifiedRecovery).structurallyValid) {
+      return persistenceFailure("validate-recovery", new Error("The recovery snapshot is not structurally valid"));
+    }
+  }
+
+  const activeWrite = writeStorageItem(GAME_STORAGE_KEY, serialized);
+  if (!activeWrite.ok) return persistenceFailure("write-active", activeWrite.error);
+  let activeRecord = null;
+  try { activeRecord = JSON.parse(serialized); }
+  catch (error) { return persistenceFailure("validate-active", error); }
+  if (!inspectSavedGameRecord(activeRecord).structurallyValid) {
+    return persistenceFailure("validate-active", new Error("The active record failed validation"));
+  }
+
+  lastVerifiedGameJSON = serialized;
+  restoreSource = "active";
+  restoreRawJSON = serialized;
+  savedGameNeedsValidation = false;
+  state.storageNotice = null;
+  return {ok: true, stage: "committed", error: null};
+}
+
+function reportPersistenceResult(result) {
+  if (result && result.ok) {
+    state.storageNotice = null;
+    return;
+  }
+  if (!result || result.stage === "verification") return;
+  const cause = result.error && (result.error.name || result.error.message)
+    ? (result.error.name || result.error.message)
+    : "خطأ تخزين غير محدد";
+  state.storageNotice = "تعذر تأكيد حفظ المباراة محليًا (" + result.stage + "). بقيت المباراة في الذاكرة ولم نستبدل نسخة الاسترداد السليمة. السبب: " + cause;
+  const status = $("status");
+  if (status) status.textContent = state.storageNotice;
+}
+
+function lockUntrustedSavedPlay(message) {
+  // Preserve the exact saved FEN, history, accepted claim and result. This is
+  // a study-only lock, not a migration or a save operation.
+  state.gameVerified = false;
+  state.playHistoryUnavailable = true;
+  state.mode = "teach";
+  state.claimOptions = [];
+  state.restoreNotice = message;
+  if (restoreSource === "active" && restoreRawJSON !== null) {
+    const archived = preserveCorruptRecord(GAME_STORAGE_KEY, restoreRawJSON);
+    if (!archived.ok) activeStorageWritable = false;
+  }
+  applySavedGameUi();
+  renderBoard();
+}
+
+function loadV2Record(record, raw, source, warning) {
+  const check = inspectSavedGameRecord(record);
+  if (!check.displayable) return false;
+  if (!check.structurallyValid && raw !== null && source !== "legacy") {
+    const key = source === "recovery" ? RECOVERY_STORAGE_KEY : GAME_STORAGE_KEY;
+    const archived = preserveCorruptRecord(key, raw);
+    if (!archived.ok) {
+      if (key === GAME_STORAGE_KEY) activeStorageWritable = false;
+      else recoveryStorageWritable = false;
+    }
+  }
+
+  state.fen = record.fen;
+  state.mode = check.modeValid ? record.mode : "teach";
+  state.gameStartFen = check.startFenValid ? check.startFen : record.fen;
+  state.history = Array.isArray(check.history) ? check.history.slice() : check.history;
+  state.gameClaim = check.claimValid
+    ? check.normalizedClaim
+    : (record.gameClaim === undefined ? null : record.gameClaim);
+  state.gameStatus = typeof record.gameStatus === "string" ? record.gameStatus : null;
+  state.playHistoryUnavailable = Boolean(record.playHistoryUnavailable) ||
+    !check.structurallyValid || !Array.isArray(state.history);
+  state.lastMove = check.lastMoveValid && record.lastMove
+    ? {from: record.lastMove.from, to: record.lastMove.to}
+    : (Array.isArray(state.history) && state.history.length
+      ? {from: state.history[state.history.length - 1].slice(0, 2), to: state.history[state.history.length - 1].slice(2, 4)}
+      : null);
+  state.restoreNotice = warning ||
+    (typeof record.restoreNotice === "string" ? record.restoreNotice : null);
+  state.gameVerified = false;
+  restoreSource = source;
+  restoreRawJSON = raw;
+  savedGameNeedsValidation = check.structurallyValid &&
+    (Array.isArray(state.history) || state.history === null);
+  if (state.playHistoryUnavailable && !state.restoreNotice) {
+    state.restoreNotice = "استُعيدت الوضعية للدراسة، لكن سجل النقلات أو بيانات المباراة غير مكتملة؛ لن نسمح بمتابعة مباراة غير موثوقة.";
+  }
+  if (state.mode === "play" && state.playHistoryUnavailable) state.mode = "teach";
+  applySavedGameUi();
+  return true;
 }
 
 function restoreGameState() {
-  let savedV2 = null;
-  try {
-    const rawV2 = localStorage.getItem(GAME_STORAGE_KEY);
-    if (rawV2) savedV2 = JSON.parse(rawV2);
-  } catch (_) {
-    // Fall back to the retained v1 recovery copy if v2 is unreadable.
-  }
+  lastVerifiedGameJSON = null;
+  restoreSource = "none";
+  restoreRawJSON = null;
+  activeStorageWritable = true;
+  recoveryStorageWritable = true;
+  savedGameNeedsValidation = false;
+  state.gameVerified = false;
+  state.storageNotice = null;
 
-  if (savedV2 && typeof savedV2.fen === "string" && savedV2.fen.length <= 160) {
-    const validMode = savedV2.mode === "teach" || savedV2.mode === "play";
-    const historyValid = savedV2.history === null ||
-      (Array.isArray(savedV2.history) &&
-       savedV2.history.length <= MAX_GAME_HISTORY_PLY &&
-       savedV2.history.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move)));
-    const savedStartFen = savedV2.startFen === undefined ? START_FEN : savedV2.startFen;
-    const startFenValid = typeof savedStartFen === "string" &&
-      savedStartFen.length > 0 && savedStartFen.length <= 160;
-    state.gameStartFen = startFenValid ? savedStartFen : START_FEN;
-    state.fen = savedV2.fen;
-    state.mode = validMode ? savedV2.mode : "teach";
-    // Keep malformed history as a recovery copy. The play lock below prevents
-    // unverified data from reaching the engine or repetition adjudication.
-    state.history = Object.prototype.hasOwnProperty.call(savedV2, "history")
-      ? savedV2.history
-      : null;
-    state.playHistoryUnavailable =
-      Boolean(savedV2.playHistoryUnavailable) || !historyValid ||
-      !startFenValid || !Array.isArray(state.history);
-    state.restoreNotice = typeof savedV2.restoreNotice === "string" ? savedV2.restoreNotice : null;
-    if (state.playHistoryUnavailable) {
-      state.mode = "teach";
-      state.restoreNotice = state.restoreNotice ||
-        "حُفظت الوضعية، لكن سجل النقلات غير مكتمل أو غير متوفر؛ استُعيدت للدراسة ولا يمكن متابعة المباراة السابقة بأمان.";
+  const activeRead = readStorageItem(GAME_STORAGE_KEY);
+  let activeUnavailableNotice = null;
+  if (!activeRead.ok) {
+    activeStorageWritable = false;
+    activeUnavailableNotice = "تعذر الوصول إلى سجل المباراة النشط؛ لم نحذف أو نستبدل أي بيانات.";
+  } else if (activeRead.value !== null) {
+    let activeRecord = null;
+    try { activeRecord = JSON.parse(activeRead.value); }
+    catch (_) {
+      const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
+      if (!archived.ok) activeStorageWritable = false;
+      activeUnavailableNotice = "تعذر تحليل سجل المباراة النشط؛ احتُفظ بالنص الأصلي وحاولنا الاسترداد من النسخة الاحتياطية.";
     }
-    state.gameClaim = normalizeSavedClaim(savedV2.gameClaim);
-    state.gameStatus = typeof savedV2.gameStatus === "string" ? savedV2.gameStatus : null;
-    if (!state.gameStatus && state.gameClaim) state.gameStatus = state.gameClaim.claim;
-    if (savedV2.lastMove && /^[a-h][1-8]$/.test(savedV2.lastMove.from) &&
-        /^[a-h][1-8]$/.test(savedV2.lastMove.to)) {
-      state.lastMove = savedV2.lastMove;
-    } else if (Array.isArray(state.history) && state.history.length) {
-      const last = state.history[state.history.length - 1];
-      state.lastMove = {from: last.slice(0, 2), to: last.slice(2, 4)};
+    if (activeRecord && loadV2Record(activeRecord, activeRead.value, "active", null)) {
+      if (state.playHistoryUnavailable && state.restoreNotice) {
+        const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
+        if (!archived.ok) activeStorageWritable = false;
+      }
+      return;
     }
-    applySavedGameUi();
+    if (activeRecord) {
+      const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
+      if (!archived.ok) activeStorageWritable = false;
+      activeUnavailableNotice = "تعذر عرض سجل المباراة النشط أو التحقق من بنيته؛ احتُفظ بالبيانات الأصلية.";
+    }
+  }
+
+  const recoveryRead = readStorageItem(RECOVERY_STORAGE_KEY);
+  if (!recoveryRead.ok) {
+    recoveryStorageWritable = false;
+  } else if (recoveryRead.value !== null) {
+    let recoveryRecord = null;
+    try { recoveryRecord = JSON.parse(recoveryRead.value); }
+    catch (_) {
+      const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
+      if (!archived.ok) recoveryStorageWritable = false;
+    }
+    if (recoveryRecord) {
+      const warning = activeUnavailableNotice
+        ? activeUnavailableNotice + " استُعيدت نسخة الاسترداد الأقدم؛ لن تُعتمد إلا بعد إعادة التحقق من الخادم."
+        : "استُعيدت نسخة الاسترداد الأقدم؛ تعذر اعتماد السجل النشط، والنسخة المستعادة تحتاج إعادة تحقق.";
+      if (loadV2Record(recoveryRecord, recoveryRead.value, "recovery", warning)) return;
+      const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
+      if (!archived.ok) recoveryStorageWritable = false;
+    }
+  }
+
+  const legacyRead = readStorageItem(LEGACY_GAME_STORAGE_KEY);
+  if (!legacyRead.ok) {
+    state.restoreNotice = (activeUnavailableNotice ? activeUnavailableNotice + " " : "") +
+      "تعذر الوصول إلى سجل الإصدار القديم؛ بقيت بياناته دون تغيير.";
+    return;
+  }
+  if (legacyRead.value === null) {
+    state.restoreNotice = activeUnavailableNotice;
     return;
   }
 
-  let legacy = null;
-  try {
-    const rawV1 = localStorage.getItem(LEGACY_GAME_STORAGE_KEY);
-    if (!rawV1) return;
-    legacy = JSON.parse(rawV1);
-  } catch (_) {
-    state.restoreNotice = "تعذر قراءة النسخة المحفوظة القديمة؛ لم تُحذف بياناتها.";
+  let legacy;
+  try { legacy = JSON.parse(legacyRead.value); }
+  catch (_) {
+    state.restoreNotice = (activeUnavailableNotice ? activeUnavailableNotice + " " : "") +
+      "تعذر تحليل سجل الإصدار القديم؛ لم نحذف بياناته.";
     return;
   }
-  if (!legacy || typeof legacy.fen !== "string" || legacy.fen.length > 160) {
-    state.restoreNotice = "تعذر التحقق من الوضعية القديمة؛ لم تُحذف نسخة التخزين الأصلية.";
+  if (!legacy || typeof legacy !== "object" || !isDisplayableFen(legacy.fen)) {
+    state.restoreNotice = (activeUnavailableNotice ? activeUnavailableNotice + " " : "") +
+      "تعذر التحقق من وضعية الإصدار القديم؛ احتُفظ بالنص الأصلي.";
     return;
   }
 
-  const startFen = typeof legacy.startFen === "string" ? legacy.startFen : START_FEN;
-  const startFenValid = startFen.length > 0 && startFen.length <= 160;
-  const moves = Array.isArray(legacy.moves) ? legacy.moves : null;
-  const replayable = startFenValid &&
-    moves !== null &&
-    moves.length <= MAX_GAME_HISTORY_PLY &&
-    moves.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move));
-
-  state.fen = legacy.fen;
-  state.gameStartFen = startFen;
-  state.mode = replayable && legacy.mode === "play" ? "play" : "teach";
-  state.history = replayable ? moves.slice() : null;
-  state.playHistoryUnavailable = !replayable;
-  state.restoreNotice = replayable
-    ? "تم ترحيل المباراة القديمة مع سجل نقلاتها؛ احتُفظ بنسخة v1 الأصلية للاسترداد."
-    : "استُعيدت الوضعية القديمة للدراسة فقط؛ سجل النقلات أو نقطة بدايته غير صالحين أو غير مكتملين، ولذلك لم تُستكمل المباراة.";
-
+  const hasFullHistory = Array.isArray(legacy.moves);
+  const moves = hasFullHistory ? legacy.moves.slice() : null;
+  const startFen = typeof legacy.startFen === "string"
+    ? legacy.startFen
+    : (hasFullHistory ? START_FEN : legacy.fen);
   const oldClaim = normalizeSavedClaim(legacy.claim);
-  if (oldClaim) {
-    state.gameClaim = oldClaim;
-    state.gameStatus = oldClaim.claim;
-  }
-  if (replayable && moves.length) {
-    const last = moves[moves.length - 1];
-    state.lastMove = {from: last.slice(0, 2), to: last.slice(2, 4)};
-  } else if (legacy.lastMove && /^[a-h][1-8]$/.test(legacy.lastMove.from) &&
-      /^[a-h][1-8]$/.test(legacy.lastMove.to)) {
-    state.lastMove = legacy.lastMove;
-  }
-  applySavedGameUi();
-  persistGameState();
+  const legacyRecord = {
+    fen: legacy.fen,
+    mode: legacy.mode === "play" && hasFullHistory ? "play" : "teach",
+    lastMove: legacy.lastMove || null,
+    history: moves,
+    startFen,
+    gameStatus: oldClaim ? oldClaim.claim : null,
+    gameClaim: oldClaim,
+    playHistoryUnavailable: !hasFullHistory,
+    restoreNotice: hasFullHistory
+      ? "تم العثور على مباراة v1 كاملة؛ يجري التحقق منها قبل ترحيلها إلى v2، مع الاحتفاظ بنسخة v1 الأصلية."
+      : "استُعيدت وضعية v1 للدراسة فقط؛ لم يتوفر سجل نقلات كامل، ولذلك لا يمكن استكمال المباراة."
+  };
+  const warning = activeUnavailableNotice || null;
+  loadV2Record(legacyRecord, legacyRead.value, "legacy", warning || legacyRecord.restoreNotice);
 }
 
 function renderGameHistory() {
