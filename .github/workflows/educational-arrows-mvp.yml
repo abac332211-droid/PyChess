@@ -7,6 +7,7 @@ on:
       - fix/engineering-remediation
       - hardening/tt-uci-atomic-2026-12-08
       - hardening/release-acceptance-gates-2026-12-08
+      - hardening/game-persistence-recovery-2026-12-10
   pull_request:
     branches:
       - main
@@ -96,6 +97,11 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::notice::Android release acceptance is evaluated separately from Python CI."
           fi
+      - name: Verify embedded Android web assets match the PWA
+        run: |
+          cmp web/index.html android/app/src/main/assets/www/index.html
+          cmp web/app.js android/app/src/main/assets/www/app.js
+          cmp web/style.css android/app/src/main/assets/www/style.css
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}

@@ -253,3 +253,42 @@ workflow succeed. Any stable release remains blocked until:
 
 No human review approval is implied by branch creation, PR creation or CI
 success.
+
+
+## Game persistence and recovery hardening
+
+The persistence follow-up is isolated on hardening/game-persistence-recovery-2026-12-10, based on the then-current integration head of PR #19. It does not modify main or the PR #19 branch.
+
+### Storage keys
+
+| Key | Purpose | Retention policy |
+|---|---|---|
+| pychess.game.v2 | Active saved game | Current validated game only |
+| pychess.game.recovery.v1 | Last independently verified recovery snapshot | One bounded snapshot, replaced only as part of a verified save |
+| pychess.game.v1 | Older Android/Web save format | Read-compatible; never deleted by migration |
+| pychess.game.corrupt.v1 | Original active raw value that could not be verified | One bounded archive slot; never silently overwritten |
+| pychess.game.recovery.corrupt.v1 | Original recovery raw value that could not be verified | One bounded archive slot; never silently overwritten |
+
+The recovery copy is not a JSON copy of arbitrary current memory. It is the previous snapshot that passed server validation and structural checks. A save first verifies the snapshot and its 32 KiB UTF-8 bound, then writes and reads back the recovery value, then writes and reads back the active value. Only full success updates the in-memory last-verified marker. A failed write or read-back never deletes either slot; if the active write reached storage but could not be read back, the previous verified recovery snapshot remains available.
+
+### Restore and trust decisions
+
+1. Read the active v2 value. A storage exception is not treated as an empty key.
+2. Parse and structurally inspect it. Keep malformed or structurally invalid raw values; do not remove them.
+3. If the active record cannot be trusted, inspect the recovery slot independently. A recovery candidate is not promoted until the server validates its FEN/history/claim/result.
+4. If neither game history nor a trustworthy recovery record is available but the FEN is displayable, keep the board available for study and lock play. Do not invent a move history.
+5. Read v1 only when no usable v2/recovery record is selected. Full histories are revalidated before migration; position-only legacy saves remain study-only. The v1 key is retained.
+6. A recovered older copy is identified to the user. The active raw data is retained in the bounded corruption archive before the recovered copy can replace the active key.
+
+The app distinguishes integrity failures (illegal UCI history, FEN/history mismatch, invalid claim/result, malformed fields) from temporary failures (network disconnect, HTTP 5xx/504, timeout, unavailable engine, or request cancellation). Temporary failures leave FEN, start FEN, move history, claim, result and storage values untouched. A stale request cannot update the current game after a newer request or cancellation.
+
+### Limits and evidence policy
+
+- localStorage remains local to the browser/WebView profile; there is no cloud sync or cross-device copy.
+- Browser storage can be cleared externally, and a storage quota/security policy can prevent a write. In that case the game can remain in memory where safe, but the UI must not claim it was saved.
+- Corruption archives are deliberately bounded to one raw value per slot. If a slot is occupied by a different corrupt value, or the raw record is too large for the bounded archive, the original active/recovery key is left untouched and automatic overwrite is blocked.
+- This mechanism is not an absolute guarantee against browser/device data removal, filesystem damage, or application uninstall.
+- Playwright assertions inspect the actual localStorage keys after injected read/write failures and service failures. Android instrumentation separately checks v1 migration, v2/recovery creation, v1 retention, and persistence across WebView reload/renderer recreation.
+- CI must retain the tested commit SHA, browser evidence JSON, screenshots, SHA-256 manifest, APK checksum and Android instrumentation reports. A green Python/browser job is not Android evidence; APK assembly is not instrumentation evidence; emulator success is not physical-device acceptance.
+
+The test outcomes for a given revision are recorded by the workflow run and its artifacts. No check is treated as passed merely because it was added to the source.

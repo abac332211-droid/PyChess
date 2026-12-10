@@ -1,6 +1,9 @@
 name: Android APK and emulator validation
 
 on:
+  push:
+    branches:
+      - hardening/game-persistence-recovery-2026-12-10
   pull_request:
     branches:
       - main
@@ -91,6 +94,36 @@ jobs:
           working-directory: android
           script: |
             echo "=== Waiting for Android package manager ==="; package_ready=0; for attempt in $(seq 1 60); do booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"; if [ "$booted" = "1" ] && adb shell cmd package list packages >/dev/null 2>&1; then package_ready=1; break; fi; echo "Android package manager is not ready (attempt ${attempt}/60)"; sleep 5; done; if [ "$package_ready" -ne 1 ]; then echo "Android package manager did not become ready; refusing to report zero tests as acceptance."; adb shell service list || true; adb shell getprop sys.boot_completed || true; exit 1; fi; echo "=== Android WebView provider ==="; adb shell dumpsys webviewupdate || true; adb shell dumpsys package com.google.android.webview | grep -m 1 -E 'versionName|versionCode' || true; echo "=== Running Android instrumentation ==="; gradle --no-daemon --stacktrace :app:connectedDebugAndroidTest
+
+      - name: Assert Android instrumentation executed at least one test
+        working-directory: android
+        run: |
+          python - <<'PY'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          reports = glob.glob("app/build/outputs/androidTest-results/**/*.xml", recursive=True)
+          if not reports:
+              print("No Android instrumentation XML report was generated.")
+              sys.exit(1)
+          total = failures = errors = skipped = 0
+          for path in reports:
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError as exc:
+                  print(f"Invalid instrumentation report {path}: {exc}")
+                  sys.exit(1)
+              suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+              for suite in suites:
+                  total += int(suite.attrib.get("tests", "0"))
+                  failures += int(suite.attrib.get("failures", "0"))
+                  errors += int(suite.attrib.get("errors", "0"))
+                  skipped += int(suite.attrib.get("skipped", "0"))
+          print(f"Android instrumentation: tests={total}, failures={failures}, errors={errors}, skipped={skipped}")
+          if total < 1 or failures or errors:
+              sys.exit(1)
+          PY
 
       - name: Upload Android instrumentation reports
         if: always()
