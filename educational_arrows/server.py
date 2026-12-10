@@ -108,7 +108,7 @@ def score_text(score: dict) -> str:
         if value > 0:
             return f"مات لصالحك خلال {value} نقلة"
         if value == 0:
-            return "مات ضدك الآن"
+            return "نتيجة مات غير حاسمة (0)"
         return f"مات ضدك خلال {abs(value)} نقلة"
     cp = int(score.get("value", 0))
     return f"{cp / 100:+.2f}"
@@ -190,8 +190,14 @@ def move_facts(pos: Position, move: tuple) -> str:
     frm, to, promo = move
     moving_piece = pos.board[frm]
     captured = pos.board[to]
-    if moving_piece.upper() == "P" and to == pos.ep and captured == ".":
-        captured = "p" if moving_piece.isupper() else "P"
+    capture_square = to
+    is_en_passant = (
+        moving_piece.upper() == "P" and to == pos.ep and captured == "."
+    )
+    if is_en_passant:
+        capture_square = to + (8 if moving_piece.isupper() else -8)
+        captured = pos.board[capture_square]
+
     castle = moving_piece.upper() == "K" and abs(to - frm) == 2
     undo = pos.make_move(move)
     try:
@@ -202,7 +208,14 @@ def move_facts(pos: Position, move: tuple) -> str:
 
     facts = []
     if captured != ".":
-        facts.append("تلتقط " + PIECE_AR.get(captured, "قطعة"))
+        if is_en_passant:
+            facts.append(
+                "تلتقط " + PIECE_AR.get(captured, "بيدق")
+                + " بالتجاوز من " + move_square_name(capture_square)
+                + " إلى " + move_square_name(to)
+            )
+        else:
+            facts.append("تلتقط " + PIECE_AR.get(captured, "قطعة"))
     if promo:
         facts.append("ترقية البيدق إلى " + PIECE_AR.get(promo, "قطعة"))
     if castle:
@@ -212,6 +225,13 @@ def move_facts(pos: Position, move: tuple) -> str:
     elif not has_legal_reply:
         facts.append("التسبب في جمود")
     return "؛ ".join(facts) if facts else "لا توجد سمة تكتيكية مباشرة ضمن هذه الوقائع؛ الأفضلية هنا مستندة إلى تقييم المحرك وخطّه الرئيسي."
+
+
+def move_square_name(square: int) -> str:
+    """Return algebraic notation for an engine-square index."""
+    if isinstance(square, bool) or not isinstance(square, int) or not 0 <= square < 64:
+        raise ValueError("Invalid board square")
+    return chr(ord("a") + square % 8) + str(8 - square // 8)
 
 def parse_info_line(line: str) -> dict | None:
     tokens = line.strip().split()
@@ -640,6 +660,12 @@ class EngineBridge:
                         self.request_search_ids.pop(request_key, None)
         if search_token != token or not self.token_is_current(token):
             return {"stale": True, "generation": token}
+        ambiguous_mate_zero = any(
+            isinstance(info.get("score"), dict)
+            and info["score"].get("kind") == "mate"
+            and info["score"].get("value") == 0
+            for info in infos.values()
+        )
         allowed = set(uci_moves)
         candidates = []
         pos = Position(fen, strict_fen=True)
@@ -681,6 +707,7 @@ class EngineBridge:
         # Never color/rank an incomplete or duplicate-root subset as a final
         # MultiPV comparison. The independent UCI bestmove remains available
         # to play mode when it is legal.
+        complete = complete and not ambiguous_mate_zero
         candidates = classify_candidates(candidates) if complete else []
         selected_best = bestmove if bestmove in allowed else (candidates[0]["uci"] if candidates else None)
         return {
@@ -692,7 +719,12 @@ class EngineBridge:
             "bestmove": selected_best,
             "legalMoveCount": len(moves),
             "moves": candidates,
-            "warning": None if complete else "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا.",
+            "warning": (
+                "أعاد المحرك نتيجة mate=0 ملتبسة لأحد البدائل؛ أُخفيت مقارنة النقلات منعًا لتفسير غير موثوق."
+                if ambiguous_mate_zero else
+                None if complete else
+                "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا."
+            ),
         }
 
     def best_move(
@@ -1001,7 +1033,7 @@ def best_move_score_text(score: dict) -> str:
         if value > 0:
             return f"مات لصالح صاحب الدور خلال {value} نقلة"
         if value == 0:
-            return "مات ضد صاحب الدور الآن"
+            return "نتيجة مات غير حاسمة (0)"
         return f"مات ضد صاحب الدور خلال {abs(value)} نقلة"
     return f"{int(score['value']) / 100:+.2f}"
 
@@ -1066,11 +1098,17 @@ def best_move_payload(payload: dict) -> dict:
     raw_pv = info.get("pv") if isinstance(info, dict) else None
     score = info.get("score") if isinstance(info, dict) else None
     validated_pv = _validated_pv(pos, raw_pv) if isinstance(raw_pv, list) else []
+    ambiguous_mate_zero = (
+        isinstance(score, dict)
+        and score.get("kind") == "mate"
+        and score.get("value") == 0
+    )
     score_valid = (
         isinstance(score, dict)
         and score.get("kind") in ("cp", "mate")
         and isinstance(score.get("value"), int)
         and not isinstance(score.get("value"), bool)
+        and not ambiguous_mate_zero
     )
     line_matches = (
         bool(raw_pv)
@@ -1087,6 +1125,9 @@ def best_move_payload(payload: dict) -> dict:
         actual_depth = 0
         score_label = None
         warning = (
+            "أعاد المحرك نتيجة mate=0 ملتبسة من الوضعية الجذرية؛ أُخفي التقييم والخط الرئيسي "
+            "لأن الصفر لا يحدد مسافة مات صالحة لهذا الشرح."
+            if ambiguous_mate_zero else
             "أعاد المحرك نقلة قانونية، لكن بيانات التقييم والخط الرئيسي لم تتطابق "
             "معها أو لم تجتز التحقق؛ أُخفيت هذه البيانات منعًا لعرض نتيجة مضللة."
         )
@@ -1094,6 +1135,10 @@ def best_move_payload(payload: dict) -> dict:
         actual_depth = info["depth"]
         score_label = best_move_score_text(score)
         warning = None
+
+    explanation = build_move_explanation(pos, move, validated_pv, score, actual_depth)
+    if ambiguous_mate_zero:
+        explanation["scoreWarning"] = warning
 
     return {
         "stale": False,
@@ -1111,7 +1156,7 @@ def best_move_payload(payload: dict) -> dict:
         "scoreText": score_label,
         "pv": validated_pv,
         "reason": move_facts(pos, move),
-        "explanation": build_move_explanation(pos, move, validated_pv, score, actual_depth),
+        "explanation": explanation,
         "source": "PyChess UCI",
         "warning": warning,
     }
