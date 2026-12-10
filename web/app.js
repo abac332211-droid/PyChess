@@ -320,9 +320,14 @@ function lockUntrustedSavedPlay(message) {
   state.mode = "teach";
   state.claimOptions = [];
   state.restoreNotice = message;
-  if (restoreSource === "active" && restoreRawJSON !== null) {
-    const archived = preserveCorruptRecord(GAME_STORAGE_KEY, restoreRawJSON);
-    if (!archived.ok) activeStorageWritable = false;
+  savedGameNeedsValidation = false;
+  if (restoreRawJSON !== null && (restoreSource === "active" || restoreSource === "recovery")) {
+    const key = restoreSource === "recovery" ? RECOVERY_STORAGE_KEY : GAME_STORAGE_KEY;
+    const archived = preserveCorruptRecord(key, restoreRawJSON);
+    if (!archived.ok) {
+      if (key === GAME_STORAGE_KEY) activeStorageWritable = false;
+      else recoveryStorageWritable = false;
+    }
   }
   applySavedGameUi();
   renderBoard();
@@ -559,7 +564,7 @@ async function postJson(url, payload, signal) {
   if (!response.ok) {
     const error = new Error(data.error || "تعذر إكمال الطلب");
     error.status = response.status;
-    error.stale = data.stale === true;
+    error.stale = response.status === 409 || data.stale === true;
     throw error;
   }
   return data;
@@ -573,6 +578,7 @@ function cancelActiveRequest() {
     state.requestController = null;
   }
   state.requestId += 1;
+  state.statusRequestId += 1;
   state.busy = false;
   $("busy").hidden = true;
   const cancelledBestMove = state.bestMoveBusy;
@@ -592,12 +598,13 @@ function isCurrentRequest(request, fen, mode, square) {
 }
 
 function renderBoard() {
-  persistGameState();
   renderGameHistory();
   const resultPanel = $("game-result");
   if (resultPanel) {
     resultPanel.hidden = !state.gameStatus;
-    resultPanel.textContent = state.gameStatus ? terminalStatusText(state.gameStatus) : "";
+    resultPanel.textContent = state.gameStatus
+      ? (state.gameVerified ? terminalStatusText(state.gameStatus) : "نتيجة محفوظة غير متحقق منها: " + terminalStatusText(state.gameStatus))
+      : "";
   }
   const restoreNotice = state.restoreNotice;
   if (restoreNotice && !state.gameStatus) $("status").textContent = restoreNotice;
@@ -1256,15 +1263,19 @@ async function selectPlayPiece(square) {
 async function onSquareClick(square) {
   if (state.busy) return;
   if (state.mode === "play" &&
-      (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
+      (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history) || !state.gameVerified)) return;
   if (state.mode === "teach") await selectEducationalPiece(square);
   else await selectPlayPiece(square);
 }
 
 async function playMove(uci) {
-  if (state.playHistoryUnavailable || !Array.isArray(state.history) || state.gameStatus !== null) {
+  if (
+    !state.gameVerified || state.playHistoryUnavailable ||
+    !Array.isArray(state.history) || state.history.length >= MAX_GAME_HISTORY_PLY ||
+    state.gameStatus !== null
+  ) {
     $("status").textContent = state.restoreNotice ||
-      "انتهت المباراة أو أن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
+      "لا يمكن متابعة المباراة قبل التحقق من سجلها وحفظ حالتها؛ أعد التحقق أو ابدأ مباراة جديدة.";
     return;
   }
   cancelActiveRequest();
@@ -1272,6 +1283,8 @@ async function playMove(uci) {
   const request = ++state.requestId;
   const oldFen = state.fen;
   const modeAtStart = state.mode;
+  const historyAtStart = state.history.slice();
+  const startFenAtStart = state.gameStartFen;
   const controller = new AbortController();
   state.requestController = controller;
   state.activeRequestId = request;
@@ -1290,18 +1303,54 @@ async function playMove(uci) {
       depth: Number($("depth").value),
       clientId: CLIENT_ID,
       requestId: request,
-      history: state.history,
-      startFen: state.gameStartFen
+      history: historyAtStart,
+      startFen: startFenAtStart
     }, controller.signal);
-    if (!isCurrentRequest(request, oldFen, modeAtStart)) return;
+    if (!isCurrentRequest(request, oldFen, modeAtStart) ||
+        JSON.stringify(state.history) !== JSON.stringify(historyAtStart) ||
+        state.gameStartFen !== startFenAtStart) return;
+
+    const expectedPrefix = historyAtStart.concat([uci]);
+    const responseHistory = result && result.history;
+    const historyValid = Array.isArray(responseHistory) &&
+      responseHistory.length <= MAX_GAME_HISTORY_PLY &&
+      responseHistory.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move)) &&
+      responseHistory.length >= expectedPrefix.length &&
+      expectedPrefix.every((move, index) => responseHistory[index] === move);
+    const engineMoveValid = result && result.engineMove === null ||
+      (result && typeof result.engineMove === "string" && UCI_MOVE_PATTERN.test(result.engineMove));
+    const statusValid = result && (result.status === null ||
+      (typeof result.status === "string" && VALID_GAME_STATUSES.has(result.status)));
+    const claimOptionsValid = result && (result.claimOptions === undefined ||
+      (Array.isArray(result.claimOptions) && result.claimOptions.every(option =>
+        option && typeof option.claim === "string" &&
+        ["threefold_repetition", "fifty_moves"].includes(option.claim) &&
+        (option.move === null || option.move === undefined ||
+          (typeof option.move === "string" && UCI_MOVE_PATTERN.test(option.move)))
+      )));
+    const fenValid = result && isDisplayableFen(result.fen);
+    const startFenValid = result && (result.startFen === undefined || result.startFen === startFenAtStart);
+    const finalHistoryValid = historyValid && engineMoveValid && (
+      result.engineMove
+        ? responseHistory[responseHistory.length - 1] === result.engineMove
+        : responseHistory.length === expectedPrefix.length && result.status !== null
+    );
+    if (!fenValid || !startFenValid || !finalHistoryValid || !statusValid || !claimOptionsValid) {
+      throw new Error("رفضنا استجابة اللعب لأنها لا تطابق عقد المباراة؛ احتُفظ بالوضعية والسجل السابقين دون تغيير.");
+    }
+
     state.fen = result.fen;
-    state.gameStartFen = result.startFen || state.gameStartFen;
-    state.history = result.history;
+    state.gameStartFen = startFenAtStart;
+    state.history = responseHistory.slice();
     state.gameStatus = result.status;
     state.gameClaim = result.drawClaimedByEngine
       ? {claim: result.drawClaimedByEngine.claim, move: result.drawClaimedByEngine.move || null}
       : null;
     state.claimOptions = result.claimOptions || [];
+    state.playHistoryUnavailable = false;
+    state.gameVerified = true;
+    savedGameNeedsValidation = false;
+    state.restoreNotice = null;
     state.lastMove = {from: uci.slice(0, 2), to: uci.slice(2, 4)};
     if (result.engineMove) {
       state.lastMove = {from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4)};
@@ -1312,11 +1361,10 @@ async function playMove(uci) {
       $("status").textContent = "نقلتك " + uci + "؛ رد المحرك " + result.engineMove;
     } else if (result.status) {
       $("status").textContent = terminalStatusText(result.status);
-    } else {
-      $("status").textContent = "لم يقدم المحرك ردًا؛ لم تُعتمد النقلة";
-      throw new Error("لم يقدم المحرك ردًا قانونيًا؛ لم تُعتمد حالة اللعب.");
     }
     renderClaimOptions(state.claimOptions);
+    const saveResult = persistGameState();
+    reportPersistenceResult(saveResult);
     renderBoard();
   } catch (error) {
     if (request === state.requestId && !error.stale && error.name !== "AbortError") {
@@ -1371,74 +1419,134 @@ function renderClaimOptions(options) {
 }
 
 async function refreshGameStatus() {
-  if (
-    state.mode !== "play" ||
-    state.playHistoryUnavailable ||
-    !Array.isArray(state.history)
-  ) return;
+  if (!isDisplayableFen(state.fen)) {
+    lockUntrustedSavedPlay("الوضعية المحفوظة ليست FEN صالحًا؛ احتُفظ بالبيانات الأصلية ومنعنا متابعة المباراة.");
+    return;
+  }
+  if (state.history !== null && (
+    !Array.isArray(state.history) ||
+    state.history.length > MAX_GAME_HISTORY_PLY ||
+    !state.history.every(move => typeof move === "string" && UCI_MOVE_PATTERN.test(move))
+  )) {
+    lockUntrustedSavedPlay("تاريخ النقلات غير مكتمل أو غير صالح؛ احتُفظ بالوضعية والسجل كما هما ومنعنا متابعة المباراة.");
+    return;
+  }
+  if (!savedGameNeedsValidation && state.gameVerified && !state.restoreNotice) return;
+
   const request = ++state.statusRequestId;
   const fen = state.fen;
-  const history = state.history;
+  const history = Array.isArray(state.history) ? state.history.slice() : null;
+  const startFen = state.gameStartFen;
+  const mode = state.mode;
+  const savedClaim = state.gameClaim && typeof state.gameClaim === "object"
+    ? JSON.parse(JSON.stringify(state.gameClaim))
+    : state.gameClaim;
+  const savedStatus = state.gameStatus;
   try {
-    const result = await postJson("/api/status", {
-      fen, history, startFen: state.gameStartFen
-    });
-    if (request !== state.statusRequestId || state.mode !== "play" || state.fen !== fen) return;
-    // Revalidate accepted claims and automatic terminal outcomes against the
-    // server before trusting a localStorage terminal record.
-    const savedClaim = state.gameClaim;
-    const savedStatus = state.gameStatus;
+    const result = await postJson("/api/status", {fen, history, startFen});
+    if (
+      request !== state.statusRequestId ||
+      state.mode !== mode ||
+      state.fen !== fen ||
+      state.gameStartFen !== startFen ||
+      JSON.stringify(state.history) !== JSON.stringify(history) ||
+      JSON.stringify(state.gameClaim) !== JSON.stringify(savedClaim) ||
+      state.gameStatus !== savedStatus
+    ) return;
+
+    const responseHistory = result.history;
+    const historyMatches = history === null
+      ? responseHistory === null
+      : Array.isArray(responseHistory) &&
+        responseHistory.length === history.length &&
+        history.every((move, index) => responseHistory[index] === move);
+    const responseStatusValid = result.status === null ||
+      (typeof result.status === "string" && VALID_GAME_STATUSES.has(result.status));
+    const responseClaimsValid = Array.isArray(result.claimOptions) &&
+      result.claimOptions.every(option =>
+        option && typeof option.claim === "string" &&
+        ["threefold_repetition", "fifty_moves"].includes(option.claim) &&
+        (option.move === null || option.move === undefined ||
+          (typeof option.move === "string" && UCI_MOVE_PATTERN.test(option.move)))
+      );
+    if (
+      result.fen !== fen ||
+      result.startFen !== startFen ||
+      !historyMatches ||
+      !responseStatusValid ||
+      !responseClaimsValid
+    ) {
+      lockUntrustedSavedPlay("استجابة التحقق لا تطابق الوضعية أو تاريخ النقلات المحفوظ؛ احتُفظ بالبيانات الأصلية ومنعنا استئناف المباراة.");
+      return;
+    }
+
     if (savedClaim) {
-      const claimStillAvailable = (result.claimOptions || []).some(option =>
+      const claimStillAvailable = result.claimOptions.some(option =>
         option.claim === savedClaim.claim &&
         (option.move || null) === (savedClaim.move || null)
       );
       if (!claimStillAvailable) {
         lockUntrustedSavedPlay(
-          "المطالبة المحفوظة لا تتطابق مع قواعد المحرك في هذه الوضعية؛ احتُفظ بالوضعية والسجل للدراسة ومنعنا استئناف المباراة."
+          "المطالبة المحفوظة لا تتطابق مع قواعد المحرك في هذه الوضعية؛ احتُفظ بالوضعية والسجل والنتيجة ومنعنا استئناف المباراة."
         );
         return;
       }
-      state.gameStatus = savedStatus || savedClaim.claim;
-      state.claimOptions = [];
-    } else if (savedStatus !== null) {
-      if (result.status !== savedStatus) {
-        lockUntrustedSavedPlay(
-          "نتيجة المباراة المحفوظة لا تطابق نتيجة إعادة التحقق من المحرك؛ احتُفظ بالوضعية والسجل للدراسة فقط."
-        );
-        return;
-      }
-      state.gameStatus = result.status;
-      state.claimOptions = [];
-    } else {
-      state.gameStatus = result.status;
-      state.claimOptions = result.claimOptions || [];
     }
+    if (savedStatus !== null && result.status !== savedStatus) {
+      lockUntrustedSavedPlay(
+        "نتيجة المباراة المحفوظة لا تطابق نتيجة إعادة التحقق من المحرك؛ احتُفظ بالوضعية والسجل والنتيجة الأصلية للدراسة فقط."
+      );
+      return;
+    }
+
+    // Only a successful server response changes the trust state. Keep
+    // accepted claims/results from the save; never overwrite them from a
+    // transport failure or from an untrusted client-side guess.
+    state.gameVerified = true;
+    savedGameNeedsValidation = false;
+    state.playHistoryUnavailable = state.playHistoryUnavailable ||
+      !Array.isArray(state.history);
+    state.claimOptions = (state.mode === "play" && !state.playHistoryUnavailable && savedStatus === null && !savedClaim)
+      ? result.claimOptions
+      : [];
+    if (savedStatus === null && !savedClaim) state.gameStatus = result.status;
     renderClaimOptions(state.claimOptions);
+
     if (state.restoreNotice) {
-      state.restoreNotice = null;
-      persistGameState();
-      $("status").textContent = "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب.";
+      state.restoreNotice = history === null
+        ? "تم التحقق من صلاحية الوضعية؛ بقي سجل النقلات غير متوفر، لذا يمكن الدراسة فقط."
+        : "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب.";
+      $("status").textContent = state.restoreNotice;
     }
     if (state.gameStatus) $("status").textContent = terminalStatusText(state.gameStatus);
     else if (state.claimOptions.length) $("status").textContent = "تتوفر مطالبة قانونية بالتعادل؛ يمكنك المطالبة أو متابعة اللعب";
+
+    const saveResult = persistGameState();
+    reportPersistenceResult(saveResult);
   } catch (error) {
-    if (request === state.statusRequestId && !error.stale) {
+    if (request === state.statusRequestId && !error.stale && error.name !== "AbortError") {
       const message = String(error.message || "");
-      const historyMismatch =
+      const integrityFailure = error.status === 400 || error.status === 413 ||
         message.includes("FEN does not match the supplied game move history") ||
+        message.includes("FEN does not match the supplied") ||
         message.includes("Illegal move in history") ||
         message.includes("Illegal UCI move") ||
         message.includes("Invalid UCI move") ||
         message.includes("history must be") ||
-        message.includes("startFen") ||
-        message.includes("Invalid FEN");
-      if (historyMismatch) {
+        message.includes("startFen must") ||
+        message.includes("Invalid FEN") ||
+        message.includes("draw claim") ||
+        message.includes("draw claim is not available");
+      if (integrityFailure) {
         lockUntrustedSavedPlay(
-          "الوضعية والسجل المحفوظان لا يتطابقان؛ احتُفظ بالبيانات الخام للدراسة والاسترداد ومنعنا متابعة المباراة بسجل غير موثوق."
+          "رفض الخادم التحقق من سجل المباراة أو مطالبتها؛ احتُفظ بالبيانات الأصلية ومنعنا متابعة مباراة غير موثوقة. السبب: " + message
         );
       } else {
-        $("status").textContent = message;
+        // Network errors, timeouts, 5xx and engine-not-ready errors do not
+        // change game state or any storage key.
+        $("status").textContent =
+          "تعذر التحقق من المباراة مؤقتًا. لم تتغير الوضعية أو سجل النقلات أو المطالبة أو النتيجة المحفوظة؛ أعد المحاولة عند عودة الخادم. " +
+          message;
       }
     }
   }
@@ -1446,32 +1554,58 @@ async function refreshGameStatus() {
 
 async function claimDraw() {
   const picker = $("claim-option");
-  if (!picker || !picker.value) return;
+  if (!picker || !picker.value || !state.gameVerified || !Array.isArray(state.history)) return;
   const [claim, move] = picker.value.split("|");
   const request = ++state.statusRequestId;
+  const fen = state.fen;
+  const history = state.history.slice();
+  const startFen = state.gameStartFen;
+  const mode = state.mode;
   try {
     const result = await postJson("/api/claim", {
-      fen: state.fen,
-      history: state.history,
-      startFen: state.gameStartFen,
+      fen,
+      history,
+      startFen,
       claim,
       move: move || null
     });
-    if (request !== state.statusRequestId) return;
+    if (
+      request !== state.statusRequestId ||
+      state.fen !== fen ||
+      state.mode !== mode ||
+      state.gameStartFen !== startFen ||
+      JSON.stringify(state.history) !== JSON.stringify(history)
+    ) return;
+    if (
+      !result || !VALID_GAME_STATUSES.has(result.status) ||
+      result.fen !== fen || result.startFen !== startFen ||
+      !Array.isArray(result.history) ||
+      result.history.length !== history.length ||
+      !history.every((item, index) => result.history[index] === item)
+    ) {
+      lockUntrustedSavedPlay("استجابة مطالبة التعادل لا تطابق المباراة الحالية؛ احتُفظ بالسجل الأصلي ومنعنا متابعة اللعب.");
+      return;
+    }
     state.gameStatus = result.status;
-    state.gameStartFen = result.startFen || state.gameStartFen;
+    state.gameStartFen = startFen;
     state.gameClaim = {claim: result.claim || claim, move: result.announcedMove || (move || null)};
     state.claimOptions = [];
+    state.gameVerified = true;
     renderClaimOptions([]);
     $("status").textContent = result.message || terminalStatusText(result.status);
+    const saveResult = persistGameState();
+    reportPersistenceResult(saveResult);
     renderBoard();
   } catch (error) {
-    if (request === state.statusRequestId && !error.stale) $("status").textContent = error.message;
+    if (request === state.statusRequestId && !error.stale && error.name !== "AbortError") {
+      $("status").textContent =
+        "تعذر إتمام مطالبة التعادل مؤقتًا؛ بقيت المباراة المحفوظة كما هي. " + error.message;
+    }
   }
 }
 
 function setMode(mode) {
-  if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history))) {
+  if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history) || !state.gameVerified)) {
     $("status").textContent = state.restoreNotice ||
       "لا يمكن متابعة المباراة لأن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
     return;
@@ -1501,7 +1635,8 @@ function setMode(mode) {
   updateArrowToggle();
   updateBestMoveButton();
   renderBoard();
-  if (mode === "play") refreshGameStatus();
+  if (state.gameVerified) reportPersistenceResult(persistGameState());
+  else if (savedGameNeedsValidation || mode === "play") refreshGameStatus();
 }
 function resetBoard() {
   cancelActiveRequest();
@@ -1513,7 +1648,9 @@ function resetBoard() {
   state.gameStatus = null;
   state.gameClaim = null;
   state.playHistoryUnavailable = false;
-  state.restoreNotice = null;
+  state.gameVerified = false;
+  savedGameNeedsValidation = true;
+  state.restoreNotice = "مباراة جديدة في الذاكرة؛ يجري التحقق منها قبل حفظها.";
   state.claimOptions = [];
   state.selected = null;
   state.moves = [];
@@ -1528,7 +1665,7 @@ function resetBoard() {
   updateArrowToggle();
   renderClaimOptions([]);
   renderBoard();
-  if (state.mode === "play") refreshGameStatus();
+  refreshGameStatus();
 }
 
 $("mode-teach").addEventListener("click", () => setMode("teach"));
@@ -1556,6 +1693,8 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.fen = fen;
       state.gameStartFen = fen;
       state.history = mode === "play" ? [] : null;
+      state.gameVerified = false;
+      savedGameNeedsValidation = true;
       state.gameStatus = null;
       state.gameClaim = null;
       state.playHistoryUnavailable = false;
@@ -1570,6 +1709,8 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.fen = fen;
       state.gameStartFen = startFen;
       state.history = history.slice();
+      state.gameVerified = false;
+      savedGameNeedsValidation = true;
       state.gameStatus = null;
       state.gameClaim = null;
       state.playHistoryUnavailable = false;
@@ -1592,6 +1733,8 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     },
     choosePromotion,
     selectPiece(square) { return selectEducationalPiece(square); },
+    retryStatus() { savedGameNeedsValidation = true; return refreshGameStatus(); },
+    persistNow() { const result = persistGameState(); reportPersistenceResult(result); return result; },
     snapshot() {
       return {
         fen: state.fen,
@@ -1609,6 +1752,8 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         startFen: state.gameStartFen,
         gameStatus: state.gameStatus,
         gameClaim: state.gameClaim,
+        gameVerified: state.gameVerified,
+        storageNotice: state.storageNotice,
         playHistoryUnavailable: state.playHistoryUnavailable,
         restoreNotice: state.restoreNotice,
         claimOptions: state.claimOptions.map(option => ({claim: option.claim, move: option.move})),
@@ -1631,11 +1776,9 @@ restoreGameState();
 renderBoard();
 updateArrowToggle();
 updateBestMoveButton();
-if (
-  state.mode === "play" &&
-  !state.playHistoryUnavailable &&
-  Array.isArray(state.history)
-) refreshGameStatus();
+if (savedGameNeedsValidation || (state.mode === "play" && !state.playHistoryUnavailable && Array.isArray(state.history))) {
+  refreshGameStatus();
+}
 fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
 }).catch(() => {
