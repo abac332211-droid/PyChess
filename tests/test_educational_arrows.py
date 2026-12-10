@@ -28,6 +28,13 @@ PROMOTION = "7k/P7/8/8/8/8/8/7K w - - 0 1"
 
 
 class EducationalArrowsTests(unittest.TestCase):
+    def test_selected_piece_with_no_legal_moves_reports_zero_completed_depth(self):
+        result = analyze_payload({"fen": START, "from": "c1", "depth": 3})
+        self.assertEqual(result["requestedDepth"], 3)
+        self.assertEqual(result["depth"], 0)
+        self.assertEqual(result["legalMoveCount"], 0)
+        self.assertEqual(result["moves"], [])
+
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")
         self.assertEqual({move_to_uci(move) for move in moves}, {"e2e3", "e2e4"})
@@ -238,6 +245,38 @@ class EducationalArrowsTests(unittest.TestCase):
             "history": None, "start_fen": START, "multipv": 2,
         })
 
+    def test_best_move_payload_rejects_boolean_actual_depth(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4",
+                "info": {
+                    "depth": True,
+                    "multipv": 1,
+                    "score": {"kind": "cp", "value": 24},
+                    "pv": ["e2e4"],
+                },
+            }
+            result = best_move_payload({"fen": START, "depth": 1})
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["depth"], 0)
+        self.assertEqual(result["pv"], [])
+        self.assertTrue(result["warning"])
+
+    def test_best_move_payload_uses_real_uci_engine_and_two_line_comparison(self):
+        result = best_move_payload({"fen": START, "depth": 2})
+        legal = {
+            move_to_uci(move)
+            for move in Position(START, strict_fen=True).legal_moves()
+        }
+        self.assertIn(result["uci"], legal)
+        comparison = result["comparison"]
+        self.assertTrue(comparison["available"], result)
+        self.assertEqual(comparison["method"], "MultiPV")
+        self.assertEqual(comparison["status"], "complete")
+        self.assertEqual(comparison["depth"], result["depth"])
+        self.assertEqual(comparison["alternative"]["rank"], 2)
+        self.assertEqual(comparison["alternative"]["depth"], result["depth"])
+
     def test_best_move_mate_text_uses_side_to_move_not_user_pronouns(self):
         self.assertIn("صاحب الدور", best_move_score_text({"kind": "mate", "value": 2}))
         self.assertIn("صاحب الدور", best_move_score_text({"kind": "mate", "value": -3}))
@@ -433,6 +472,42 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertTrue(reasons)
         self.assertIn("لا يثبت أن التبادل رابح", reasons[0]["text"])
         self.assertNotIn("تربح التبادل", reasons[0]["text"])
+
+    def test_giving_check_does_not_claim_another_piece_is_permanently_saved(self):
+        position = Position(
+            "r7/7k/8/8/6N1/8/8/Q3K3 w - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "g4f6")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+        self.assertTrue(after.in_check())
+        reasons = _protection_reasons(position, move, after)
+        self.assertEqual(reasons, [])
+
+    def test_pinned_enemy_rook_is_not_reported_as_a_legal_attacker(self):
+        position = Position(
+            "k7/8/8/8/rQ6/8/8/R6K w - - 0 1",
+            strict_fen=True,
+        )
+        profiles = _capture_profiles(position, "b")
+        self.assertNotIn("b4", profiles)
+
+    def test_piece_saved_reason_is_emitted_for_a_real_legal_escape(self):
+        position = Position(
+            "r3k3/8/8/8/8/8/8/Q3K3 w - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "a1b1")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+        reasons = _protection_reasons(position, move, after)
+        self.assertTrue(any(
+            item["code"] == "piece_saved" and item["square"] == "b1"
+            for item in reasons
+        ))
 
     def test_arabic_explanation_does_not_invent_a_tactical_reason(self):
         position = Position(START, strict_fen=True)

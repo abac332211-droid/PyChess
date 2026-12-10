@@ -19,6 +19,10 @@ from .constants import (
 
 
 def _value(piece: str, values: dict[str, int]) -> int:
+    # The king is never a capturable material target. Keep it last in attacker
+    # ordering even if a custom EvalFile supplies an unusable K value such as 0.
+    if piece.upper() == "K":
+        return 1_000_000_000
     return int(values.get(piece.upper(), 0))
 
 

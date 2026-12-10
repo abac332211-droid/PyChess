@@ -94,6 +94,31 @@ class TestGameHistoryPropagation(unittest.TestCase):
         self.assertEqual(result["drawClaimedByEngine"]["claim"], "fifty_moves")
         self.assertFalse(engine.best_move_called)
 
+    def test_game_state_restores_a_modern_engine_draw_claim_only_when_legal(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 b - - 99 60"
+        pos = Position(fen, strict_fen=True)
+        option = next(
+            option for option in pos.draw_claim_options()
+            if option["claim"] == "fifty_moves"
+        )
+        payload = {
+            "fen": fen,
+            "history": None,
+            "status": "draw_claimed_by_engine",
+            "drawClaimedByEngine": {
+                "claim": option["claim"],
+                "move": option["move"],
+            },
+        }
+        result = app.game_state_payload(payload)
+        self.assertEqual(result["status"], "draw_claimed_by_engine")
+        self.assertEqual(result["drawClaimedByEngine"], payload["drawClaimedByEngine"])
+
+        invalid = dict(payload)
+        invalid["drawClaimedByEngine"] = {"claim": "fifty_moves", "move": "e8e8"}
+        with self.assertRaisesRegex(ValueError, "Invalid saved draw claim move"):
+            app.game_state_payload(invalid)
+
     def test_play_payload_does_not_accept_engine_draw_claim_without_completed_matching_depth(self):
         fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 98 60"
 

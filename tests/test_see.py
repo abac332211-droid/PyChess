@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from pychess_engine.position import Position, uci_to_move
 from pychess_engine.search import SearchConfig, Searcher
-from pychess_engine.see import static_exchange_eval
+from pychess_engine.see import _attackers_to, _value, static_exchange_eval
 from pychess_engine.tt import TranspositionTable
 
 
@@ -71,6 +71,14 @@ class TestStaticExchangeEvaluation(unittest.TestCase):
         with patch("pychess_engine.search.static_exchange_eval", side_effect=AssertionError("SEE should be skipped")):
             score = searcher._score_move(move, 0, None)
         self.assertEqual(score, 800000 + 100 * 100 - 100)
+
+    def test_king_remains_last_attacker_when_evalfile_sets_king_value_to_zero(self):
+        values = {"P": 100, "N": 320, "B": 330, "R": 500, "Q": 900, "K": 0}
+        board = ["."] * 64
+        board[43] = "P"  # d3 pawn attacks e4
+        board[44] = "K"  # e3 king also attacks e4
+        self.assertGreater(_value("K", values), _value("P", values))
+        self.assertEqual(_attackers_to(board, 36, True, values), [43, 44])
 
     def test_default_search_keeps_mvv_lva_and_does_not_invoke_see(self):
         pos = Position("4k3/8/2p1n3/3p4/4Q3/8/8/4K3 w - - 0 1")

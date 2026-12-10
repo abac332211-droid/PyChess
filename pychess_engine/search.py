@@ -288,6 +288,17 @@ class Searcher:
             if ply == 0:
                 self._set_root_fallback_best(moves)
             return 0
+        # Root MultiPV lines are independent searches over the remaining root
+        # candidates. A claim announced by an excluded move must not donate a
+        # zero floor to the next line. A claim already available in the current
+        # position remains available irrespective of the root candidate list.
+        if ply == 0:
+            if self.searchmoves is not None:
+                moves = [move for move in moves if move in self.searchmoves]
+            if self.root_excluded:
+                moves = [move for move in moves if move not in self.root_excluded]
+            if not moves:
+                return 0
         claim_available, search_repetition = self._draw_claim_state(ply, moves)
         if search_repetition and not claim_available:
             return 0
@@ -345,14 +356,6 @@ class Searcher:
                 return 0
             if s >= beta:
                 return beta
-
-        if ply == 0:
-            if self.searchmoves is not None:
-                moves = [m for m in moves if m in self.searchmoves]
-            if self.root_excluded:
-                moves = [m for m in moves if m not in self.root_excluded]
-            if not moves:
-                return 0
 
         moves.sort(key=lambda m: self._score_move(m, ply, tt_move), reverse=True)
         orig_alpha = alpha
@@ -420,6 +423,8 @@ class Searcher:
                 pv.append(first_move)
                 undos.append((first_move, self.pos.make_move(first_move)))
             while len(pv) < max_len:
+                if self.pos.automatic_draw_status() is not None:
+                    break
                 if self.pos.hash in seen:
                     break
                 seen.add(self.pos.hash)

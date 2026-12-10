@@ -926,7 +926,8 @@ def analyze_payload(payload: dict) -> dict:
     moves = [move for move in pos.legal_moves() if move[0] == origin]
     if not moves:
         return {
-            "stale": False, "fen": fen, "from": square, "depth": depth,
+            "stale": False, "fen": fen, "from": square,
+            "requestedDepth": depth, "depth": 0,
             "complete": True, "legalMoveCount": 0, "moves": [], "warning": None,
         }
     result = ENGINE.analyze_moves(
@@ -1043,12 +1044,21 @@ def game_state_payload(payload: dict) -> dict:
     history = _payload_history(payload)
     pos, normalized = _game_position(fen, history, start_fen)
     status = automatic_game_status(pos)
-    claim = payload.get("claim")
+    engine_claim_status = payload.get("status") == "draw_claimed_by_engine"
+    claim = (
+        payload.get("drawClaimedByEngine", payload.get("claim"))
+        if engine_claim_status else payload.get("claim")
+    )
+    validated_claim = None
+    if engine_claim_status and pos.turn != "b":
+        raise ValueError("An engine draw claim can only be restored on the engine's turn")
+    if engine_claim_status and claim is None:
+        raise ValueError("A saved engine draw claim record is required")
     if claim is not None:
         if not isinstance(claim, dict):
             raise ValueError("claim must be a claim record")
-        kind = claim.get("kind")
-        move = claim.get("intendedMove")
+        kind = claim.get("kind", claim.get("claim"))
+        move = claim.get("intendedMove", claim.get("move"))
         translated = {
             "threefold": "threefold_repetition",
             "threefold_repetition": "threefold_repetition",
@@ -1057,13 +1067,22 @@ def game_state_payload(payload: dict) -> dict:
         }.get(kind)
         if translated is None or (move is not None and not isinstance(move, str)):
             raise ValueError("Invalid saved draw claim")
+        if move is not None:
+            parsed_move = uci_to_move(pos, move)
+            if parsed_move is None:
+                raise ValueError("Invalid saved draw claim move")
+            move = move_to_uci(parsed_move)
         options = pos.draw_claim_options()
         if status is not None or not any(
             option["claim"] == translated and option["move"] == move
             for option in options
         ):
             raise ValueError("Saved claimed draw is not valid in this position")
-        status = "threefold_claim" if translated == "threefold_repetition" else "fifty_moves_claim"
+        validated_claim = {"claim": translated, "move": move}
+        status = (
+            "draw_claimed_by_engine" if engine_claim_status else
+            ("threefold_claim" if translated == "threefold_repetition" else "fifty_moves_claim")
+        )
     legacy_claims = draw_claim_options(pos)
     messages = {
         "checkmate": "انتهت المباراة بكش مات",
@@ -1084,6 +1103,7 @@ def game_state_payload(payload: dict) -> dict:
         "claimable": legacy_claims["claimable"],
         "claimMoves": legacy_claims["claimMoves"],
         "claim": claim,
+        "drawClaimedByEngine": validated_claim if engine_claim_status else None,
     }
 
 
@@ -1368,8 +1388,9 @@ def best_move_payload(payload: dict) -> dict:
         and raw_pv[0] == bestmove
         and len(validated_pv) == len(raw_pv)
         and score_valid
-        and isinstance(info.get("depth"), int)
+        and type(info.get("depth")) is int
         and 0 < info["depth"] <= depth
+        and type(info.get("multipv", 1)) is int
         and info.get("multipv", 1) == 1
     )
     if not line_matches:
@@ -1568,8 +1589,9 @@ def play_payload(payload: dict) -> dict:
     if move is None:
         raise ValueError("Illegal move")
 
+    canonical_human_move = move_to_uci(move)
     pos.make_move(move)
-    next_history = None if history is None else history + [uci]
+    next_history = None if history is None else history + [canonical_human_move]
     status = pos.automatic_draw_status()
     engine_move = None
     draw_claimed_by_engine = None
@@ -1592,10 +1614,11 @@ def play_payload(payload: dict) -> dict:
             score_is_valid = (
                 isinstance(score, dict)
                 and score.get("kind") in ("cp", "mate")
-                and isinstance(score.get("value"), int)
-                and not isinstance(score.get("value"), bool)
-                and isinstance(info.get("depth"), int)
+                and type(score.get("value")) is int
+                and not (score.get("kind") == "mate" and score.get("value") == 0)
+                and type(info.get("depth")) is int
                 and info["depth"] == depth
+                and type(info.get("multipv", 1)) is int
                 and info.get("multipv", 1) == 1
             )
             if score_is_valid and score["value"] <= 0:
@@ -1639,7 +1662,7 @@ def play_payload(payload: dict) -> dict:
         "startFen": start_fen,
         "history": next_history,
         "moves": next_history,
-        "humanMove": uci,
+        "humanMove": canonical_human_move,
         "engineMove": engine_move,
         "status": status,
         "message": messages.get(status),

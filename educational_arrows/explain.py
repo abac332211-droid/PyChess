@@ -109,6 +109,10 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
         # Once the game has ended, threats/recaptures cannot justify a tactical
         # claim that a piece was saved or defended by the move.
         return []
+    if after.in_check():
+        # Legal enemy replies are restricted to answering the check. An absent
+        # capture during that forced reply does not prove another threat gone.
+        return []
     # If the moving side starts in check, hypothetical enemy captures before
     # the move are not meaningful; the move must first answer that check.
     if position.in_check():

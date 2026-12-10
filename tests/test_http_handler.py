@@ -137,6 +137,20 @@ class TestHttpHandler(unittest.TestCase):
         self.assertEqual(status_502, 502)
         self.assertEqual(status_504, 504)
 
+    def test_http_best_move_uses_real_engine_and_returns_verified_multipv_comparison(self):
+        status, _, body = self.request(
+            "POST", "/api/best-move",
+            {"fen": app.START_FEN, "depth": 2},
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        result = json.loads(body)
+        self.assertTrue(result["uci"])
+        self.assertGreater(result["depth"], 0)
+        self.assertTrue(result["comparison"]["available"])
+        self.assertEqual(result["comparison"]["method"], "MultiPV")
+        self.assertEqual(result["comparison"]["depth"], result["depth"])
+        self.assertEqual(result["comparison"]["alternative"]["rank"], 2)
+
     def test_cancel_requires_request_identity(self):
         status, _, _ = self.request("POST", "/api/cancel", {})
         self.assertEqual(status, 400)
@@ -265,7 +279,7 @@ class TestHttpHandler(unittest.TestCase):
         self.assertTrue(json.loads(body).get("error"))
 
     def test_http_history_rejects_illegal_and_over_limit_move_lists(self):
-        for history in (["e2e5"], ["e2e4"] * 513):
+        for history in (["e2e5"], ["e2e4"] * (app.MAX_GAME_HISTORY_PLY + 1)):
             with self.subTest(history_length=len(history)):
                 status, _, body = self.request(
                     "POST",

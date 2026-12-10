@@ -30,6 +30,8 @@ class _QueueReader:
     def __init__(self, items: queue.Queue, sentinel: object):
         self._items = items
         self._sentinel = sentinel
+        self._close_lock = threading.Lock()
+        self._closed = False
 
     def __iter__(self):
         return self
@@ -41,7 +43,13 @@ class _QueueReader:
         return item
 
     def close(self):
-        return None
+        # Unblock a pump waiting in Queue.get(). The writer may also enqueue
+        # its own sentinel when it exits; duplicate sentinels are harmless.
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._items.put(self._sentinel)
 
 
 class _QueueWriter:
@@ -132,7 +140,7 @@ class _InProcessUCIProcess:
     def terminate(self):
         if self.poll() is None:
             try:
-                self.stdin.write("quit\n")
+                self.stdin.write("stop\nquit\n")
                 self.stdin.flush()
             except (BrokenPipeError, OSError):
                 self.stdin.close()

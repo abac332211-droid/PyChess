@@ -1,13 +1,41 @@
 import http.client
 import json
+import queue
+import threading
 import unittest
 from pathlib import Path
 
 from educational_arrows import android_host
 from educational_arrows import server as app
+from educational_arrows.android_host import _InProcessUCIProcess, _OUTPUT_END, _QueueReader
 
 
 class TestAndroidEmbeddedHost(unittest.TestCase):
+    def test_queue_reader_close_unblocks_a_waiting_consumer(self):
+        reader = _QueueReader(queue.Queue(), _OUTPUT_END)
+        finished = threading.Event()
+        outcomes = []
+
+        def consume():
+            try:
+                next(reader)
+            except StopIteration:
+                outcomes.append("closed")
+            finally:
+                finished.set()
+
+        worker = threading.Thread(target=consume, daemon=True)
+        worker.start()
+        reader.close()
+        self.assertTrue(finished.wait(2), "close must unblock Queue.get()")
+        worker.join(timeout=2)
+        self.assertEqual(outcomes, ["closed"])
+
+    def test_embedded_process_kill_requests_stop_then_quit(self):
+        process = _InProcessUCIProcess()
+        process.kill()
+        self.assertEqual(process.wait(timeout=10), 0)
+
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
         base_url = android_host.start(str(web_root), 0)

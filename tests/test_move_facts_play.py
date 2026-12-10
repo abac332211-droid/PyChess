@@ -144,6 +144,42 @@ class TestPlayPayload(unittest.TestCase):
         self.assertEqual(result["engineMove"], "a2b1q")
         self.assertIsNone(result["status"])
 
+    def test_play_normalizes_uppercase_promotion_before_persisting_history(self):
+        start_fen = "7k/P7/8/8/8/8/8/7K w - - 0 1"
+        payload = {
+            "fen": start_fen, "startFen": start_fen, "history": [],
+            "move": "a7a8Q", "depth": 1,
+        }
+        with patch.object(app.ENGINE, "best_move", return_value="h8g7"):
+            result = play_payload(payload)
+        self.assertEqual(result["humanMove"], "a7a8q")
+        self.assertEqual(result["history"][0], "a7a8q")
+        command = app.build_uci_position_command(
+            start_fen, result["history"], expected_fen=result["fen"]
+        )
+        self.assertIn("moves a7a8q h8g7", command)
+
+    def test_engine_does_not_accept_ambiguous_mate_zero_as_a_draw_claim(self):
+        payload = {
+            "fen": "7k/8/8/8/8/8/p7/1R5K w - - 99 60",
+            "move": "h1g1",
+            "depth": 2,
+        }
+        analysis = {
+            "bestmove": "a2b1q",
+            "info": {
+                "depth": 2,
+                "multipv": 1,
+                "score": {"kind": "mate", "value": 0},
+                "pv": ["a2b1q"],
+            },
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
+            result = play_payload(payload)
+        self.assertEqual(result["engineMove"], "a2b1q")
+        self.assertIsNone(result["drawClaimedByEngine"])
+        self.assertIsNone(result["status"])
+
     def test_engine_claims_available_draw_when_best_completed_score_is_not_positive(self):
         payload = {
             "fen": "7k/8/8/8/8/8/p7/1R5K w - - 99 60",

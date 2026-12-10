@@ -13,6 +13,7 @@ from pychess_engine.position import (
     repetition_context_reset, repetition_context_step,
 )
 from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key
+from pychess_engine.uci import parse_position_command
 from pychess_engine.tt import TT_EXACT, TranspositionTable
 
 
@@ -291,6 +292,34 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(actual, reference)
         # The capturing pawn promotes on b1; queen promotion is the winning line.
         self.assertEqual(move_to_uci(searcher.best), "a2b1q")
+
+    def test_multipv_excluded_root_move_does_not_donate_its_announced_draw_floor(self):
+        # White is in check from Nf6. Quiet king evasions can announce a draw,
+        # while Bxf6 is a losing capture because Rxf6 wins the bishop. Excluding
+        # the quiet moves for the next MultiPV line must remove their claim floor.
+        pos = Position("5r1k/8/5n2/8/4K3/2B5/8/8 w - - 99 1", strict_fen=True)
+        capture = uci_to_move(pos, "c3f6")
+        self.assertIsNotNone(capture)
+        self.assertTrue(pos.in_check())
+        claim_options = pos.draw_claim_options()
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves" and option["move"] is not None
+            for option in claim_options
+        ))
+        self.assertNotIn("c3f6", {option["move"] for option in claim_options})
+
+        searcher = Searcher(
+            pos, TranspositionTable(1),
+            config=SearchConfig(
+                use_tt=False, use_quiesce=False, use_null_move=False,
+                use_lmr=False, use_pvs=False, use_aspiration=False,
+                use_killers_history=False,
+            ),
+        )
+        searcher.root_excluded = set(pos.legal_moves()) - {capture}
+        score = searcher.negamax(2, -10**9, 10**9, 0)
+        self.assertEqual(searcher.best, capture)
+        self.assertLess(score, 0)
 
     def test_root_search_accepts_announced_fifty_move_draw_when_no_better_result(self):
         pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 99 60")
@@ -598,6 +627,27 @@ class TestSearch(unittest.TestCase):
             table.probe(transposition_key(interleaved), 6, -5000, 5000, 1),
             (None, None),
         )
+
+    def test_extract_pv_stops_at_automatic_draw_even_if_tt_has_a_legal_continuation(self):
+        pos = Position("4k3/8/8/8/8/8/8/R3K3 w - - 149 75", strict_fen=True)
+        first = uci_to_move(pos, "a1a8")
+        self.assertIsNotNone(first)
+        undo = pos.make_move(first)
+        try:
+            self.assertEqual(pos.automatic_draw_status(), "seventyfive_moves")
+            legal_reply = pos.legal_moves()[0]
+            tt = TranspositionTable(1)
+            tt.store(transposition_key(pos, 1), 1, 0, TT_EXACT, legal_reply, 1)
+        finally:
+            pos.unmake_move(first, undo)
+        self.assertEqual(Searcher(pos, tt).extract_pv(first_move=first), [first])
+
+    def test_uci_position_parser_rejects_moves_after_automatic_draw(self):
+        fen = "4k3/8/8/8/8/8/8/R3K3 w - - 149 75"
+        with self.assertRaisesRegex(ValueError, "automatic game-ending"):
+            parse_position_command([
+                "position", "fen", *fen.split(), "moves", "a1a8", "e8f7",
+            ])
 
     def test_search_returns_no_move_for_automatic_root_draws(self):
         fivefold = Position()

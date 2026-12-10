@@ -185,6 +185,8 @@ def parse_position_command(parts):
         raise ValueError("'moves' must be followed by at least one legal UCI move")
 
     for move_text in parts[next_index:]:
+        if position.automatic_draw_status() is not None:
+            raise ValueError("Moves cannot continue after an automatic game-ending result")
         move = uci_to_move(position, move_text)
         if move is None:
             raise ValueError(f"Illegal move in position command: {move_text}")
