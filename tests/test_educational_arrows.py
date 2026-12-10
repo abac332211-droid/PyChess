@@ -511,10 +511,13 @@ class EducationalArrowsTests(unittest.TestCase):
 
     def test_move_causing_seventyfive_move_draw_is_identified(self):
         position = Position("4k3/8/8/8/8/8/8/R3K3 w - - 149 75", strict_fen=True)
-        move = uci_to_move(position, "a1a2")
+        move = uci_to_move(position, "a1a8")
         self.assertIsNotNone(move)
-        explanation = build_move_explanation(position, move, pv=["a1a2"], depth=1)
-        self.assertIn("automatic_draw", [item["code"] for item in explanation["reasons"]])
+        explanation = build_move_explanation(position, move, pv=["a1a8"], depth=1)
+        reason_codes = [item["code"] for item in explanation["reasons"]]
+        self.assertIn("check", reason_codes)
+        self.assertIn("automatic_draw", reason_codes)
+        self.assertIn("مع إعطاء كش", explanation["description"])
         self.assertIn("الخمس والسبعين نقلة", explanation["description"])
 
     def test_builder_hides_entire_pv_when_a_later_ply_is_illegal(self):

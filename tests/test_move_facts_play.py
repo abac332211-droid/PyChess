@@ -65,6 +65,14 @@ class TestMoveFacts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "legal move"):
             move_facts(pos, (52, 28, None))
 
+    def test_move_facts_report_check_and_seventyfive_move_draw_together(self):
+        pos = Position("4k3/8/8/8/8/8/8/R3K3 w - - 149 75", strict_fen=True)
+        move = uci_to_move(pos, "a1a8")
+        self.assertIsNotNone(move)
+        facts = move_facts(pos, move)
+        self.assertIn("إعطاء كش", facts)
+        self.assertIn("تعادل تلقائي بقاعدة الخمس والسبعين نقلة", facts)
+
     def test_exception_during_facts_restores_position(self):
         pos = Position("4k3/8/8/8/8/8/p7/R3K3 w - - 0 1", strict_fen=True)
         move = uci_to_move(pos, "a1a2")

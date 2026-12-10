@@ -209,7 +209,7 @@ def move_facts(pos: Position, move: tuple) -> str:
     undo = pos.make_move(move)
     try:
         gives_check = pos.in_check()
-        has_legal_reply = pos.has_legal_move()
+        terminal_status = pos.automatic_draw_status()
     finally:
         pos.unmake_move(move, undo)
 
@@ -230,10 +230,19 @@ def move_facts(pos: Position, move: tuple) -> str:
         facts.append("ترقية البيدق إلى " + PIECE_AR.get(promo, "قطعة"))
     if castle:
         facts.append("تنفيذ التبييت")
-    if gives_check:
-        facts.append("كش مات" if not has_legal_reply else "إعطاء كش")
-    elif not has_legal_reply:
+    if terminal_status == "checkmate":
+        facts.append("كش مات")
+    elif gives_check:
+        facts.append("إعطاء كش")
+    if terminal_status == "stalemate":
         facts.append("التسبب في جمود")
+    elif terminal_status in ("dead_position", "fivefold_repetition", "seventyfive_moves"):
+        draw_facts = {
+            "dead_position": "تعادل تلقائي؛ وضعية ميتة بحسب كاشف المحرك",
+            "fivefold_repetition": "تعادل تلقائي بالتكرار الخماسي",
+            "seventyfive_moves": "تعادل تلقائي بقاعدة الخمس والسبعين نقلة",
+        }
+        facts.append(draw_facts[terminal_status])
     return "؛ ".join(facts) if facts else (
         "لم تثبت الوقائع القانونية المباشرة سمة تكتيكية محددة لهذه النقلة؛ "
         "ولا يكفي تقييم المحرك أو الخط الرئيسي وحدهما لإسناد سبب تكتيكي أو استراتيجي."
@@ -681,7 +690,9 @@ class EngineBridge:
         )
         allowed = set(uci_moves)
         candidates = []
-        pos = Position(fen, strict_fen=True)
+        pos, _normalized_history = _game_position(
+            fen, history, start_fen or START_FEN
+        )
         seen = set()
         for multipv in sorted(infos):
             info = infos[multipv]

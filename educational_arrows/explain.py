@@ -227,7 +227,7 @@ def _move_description(position: Position, move: tuple) -> tuple[str, bool, bool]
         action += " ويحقق كش مات"
     elif gives_check:
         action += " مع إعطاء كش"
-    elif is_stalemate:
+    if is_stalemate:
         action += " ويؤدي إلى جمود"
     elif automatic_draw:
         draw_text = {
@@ -290,7 +290,7 @@ def build_move_explanation(
             "code": "check",
             "text": "تعطي هذه النقلة كش؛ ويجب على الخصم إزالة الكش بنقلة قانونية قبل أي متابعة.",
         })
-    elif terminal_status == "stalemate":
+    if terminal_status == "stalemate":
         reasons.append({
             "code": "stalemate",
             "text": "تؤدي هذه النقلة إلى جمود؛ لا يوجد كش، ولا يملك الطرف التالي أي نقلة قانونية.",
