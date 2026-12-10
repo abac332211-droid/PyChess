@@ -162,24 +162,26 @@ class Searcher:
         best = -INF
         for move in evasions:
             undo = self.pos.make_move(move)
-            opp_in_check = self.pos.in_check()
-            if not self.pos.has_legal_move():
-                val = -(-MATE + ply + 1) if opp_in_check else 0
-            elif (
-                self.pos.is_insufficient_material()
-                or self.pos.is_fivefold_repetition()
-                or self.pos.halfmove >= 150
-                or self.pos.is_search_repetition(ply + 1)
-            ):
-                val = 0
-            elif self.pos.has_draw_claim_option(assume_nonterminal=True):
-                # The child may claim by announcing its own next legal move.
-                val = 0
-            elif opp_in_check:
-                val = 0
-            else:
-                val = -self.pos.evaluate()
-            self.pos.unmake_move(move, undo)
+            try:
+                opp_in_check = self.pos.in_check()
+                if not self.pos.has_legal_move():
+                    val = -(-MATE + ply + 1) if opp_in_check else 0
+                elif (
+                    self.pos.is_insufficient_material()
+                    or self.pos.is_fivefold_repetition()
+                    or self.pos.halfmove >= 150
+                    or self.pos.is_search_repetition(ply + 1)
+                ):
+                    val = 0
+                elif self.pos.has_draw_claim_option(assume_nonterminal=True):
+                    # The child may claim by announcing its own next legal move.
+                    val = 0
+                elif opp_in_check:
+                    val = 0
+                else:
+                    val = -self.pos.evaluate()
+            finally:
+                self.pos.unmake_move(move, undo)
             if val > best:
                 best = val
         return max(0, best) if claim_available else best
@@ -229,8 +231,10 @@ class Searcher:
         moves.sort(key=lambda m: self._score_move(m, ply, None), reverse=True)
         for move in moves:
             undo = self.pos.make_move(move)
-            score = -self.quiesce(-beta, -alpha, ply + 1)
-            self.pos.unmake_move(move, undo)
+            try:
+                score = -self.quiesce(-beta, -alpha, ply + 1)
+            finally:
+                self.pos.unmake_move(move, undo)
             if self.stop:
                 return 0
             if score >= beta:
@@ -321,11 +325,13 @@ class Searcher:
             self.pos.rep_context = repetition_context_reset(flipped)
             self.pos.history.append(flipped)
             self.pos.rep_floor = len(self.pos.history)
-            s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
-            self.pos.history.pop()
-            self.pos.rep_floor = saved_floor
-            self.pos.turn, self.pos.ep, self.pos.halfmove, self.pos.hash = saved_t, saved_ep, saved_hm, saved_h
-            self.pos.rep_context = saved_rep_context
+            try:
+                s = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, False)
+            finally:
+                self.pos.history.pop()
+                self.pos.rep_floor = saved_floor
+                self.pos.turn, self.pos.ep, self.pos.halfmove, self.pos.hash = saved_t, saved_ep, saved_hm, saved_h
+                self.pos.rep_context = saved_rep_context
             if self.stop:
                 return 0
             if s >= beta:
@@ -352,17 +358,19 @@ class Searcher:
             b = self.pos.board
             is_quiet = b[m[1]] == "." and m[2] is None and not (b[m[0]].upper() == "P" and m[1] == self.pos.ep)
             undo = self.pos.make_move(m)
-            R = 1 + (i >= 8) if (self.config.use_lmr and depth >= 3 and i >= 3 and is_quiet and not in_check and m != tt_move) else 0
-            first_root = ply == 0 and len(self.root_excluded) > 0 and best_move is None
-            if not self.config.use_pvs or i == 0 or first_root:
-                s = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
-            else:
-                s = -self.negamax(depth - 1 - R, -alpha - 1, -alpha, ply + 1)
-                if not self.stop and R > 0 and s > alpha:
-                    s = -self.negamax(depth - 1, -alpha - 1, -alpha, ply + 1)
-                if not self.stop and alpha < s < beta:
+            try:
+                R = 1 + (i >= 8) if (self.config.use_lmr and depth >= 3 and i >= 3 and is_quiet and not in_check and m != tt_move) else 0
+                first_root = ply == 0 and len(self.root_excluded) > 0 and best_move is None
+                if not self.config.use_pvs or i == 0 or first_root:
                     s = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
-            self.pos.unmake_move(m, undo)
+                else:
+                    s = -self.negamax(depth - 1 - R, -alpha - 1, -alpha, ply + 1)
+                    if not self.stop and R > 0 and s > alpha:
+                        s = -self.negamax(depth - 1, -alpha - 1, -alpha, ply + 1)
+                    if not self.stop and alpha < s < beta:
+                        s = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
+            finally:
+                self.pos.unmake_move(m, undo)
             if self.stop:
                 return 0
             if s > best_score:
@@ -399,24 +407,26 @@ class Searcher:
 
     def extract_pv(self, max_len=20, first_move=None):
         pv, undos, seen = [], [], set()
-        if first_move is not None:
-            if first_move not in self.pos.legal_moves():
-                return pv
-            seen.add(self.pos.hash)
-            pv.append(first_move)
-            undos.append((first_move, self.pos.make_move(first_move)))
-        while len(pv) < max_len:
-            if self.pos.hash in seen:
-                break
-            seen.add(self.pos.hash)
-            m = self.tt.get_move(transposition_key(self.pos, len(pv)))
-            if m is None or m not in self.pos.legal_moves():
-                break
-            pv.append(m)
-            undos.append((m, self.pos.make_move(m)))
-        while undos:
-            m, undo = undos.pop()
-            self.pos.unmake_move(m, undo)
+        try:
+            if first_move is not None:
+                if first_move not in self.pos.legal_moves():
+                    return pv
+                seen.add(self.pos.hash)
+                pv.append(first_move)
+                undos.append((first_move, self.pos.make_move(first_move)))
+            while len(pv) < max_len:
+                if self.pos.hash in seen:
+                    break
+                seen.add(self.pos.hash)
+                m = self.tt.get_move(transposition_key(self.pos, len(pv)))
+                if m is None or m not in self.pos.legal_moves():
+                    break
+                pv.append(m)
+                undos.append((m, self.pos.make_move(m)))
+        finally:
+            while undos:
+                move, undo = undos.pop()
+                self.pos.unmake_move(move, undo)
         return pv
 
     def _aspiration(self, d):
