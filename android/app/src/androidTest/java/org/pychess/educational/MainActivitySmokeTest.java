@@ -204,7 +204,7 @@ public final class MainActivitySmokeTest {
                         return;
                     }
                     activeWebView.evaluateJavascript(
-                        "typeof window.__PYCHESS_ANDROID_SMOKE_RESULT__ === 'string'" +
+                        "typeof window.__PYCHESS_ANDROID_SMOKE_RESULT__ === 'object'" +
                         " && window.__PYCHESS_ANDROID_SMOKE_RESULT__ !== null ? window.__PYCHESS_ANDROID_SMOKE_RESULT__ : null",
                         value -> {
                             if (value != null && !"null".equals(value)) {
