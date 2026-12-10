@@ -1431,7 +1431,8 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
           requestedDepth: state.bestMoveResult.requestedDepth,
           depth: state.bestMoveResult.depth,
           pv: state.bestMoveResult.pv,
-          promotion: state.bestMoveResult.promotion
+          promotion: state.bestMoveResult.promotion,
+          comparison: state.bestMoveResult.comparison
         } : null
       };
     }
