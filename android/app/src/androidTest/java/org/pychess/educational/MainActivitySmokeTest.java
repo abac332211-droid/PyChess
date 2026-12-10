@@ -175,7 +175,53 @@ public final class MainActivitySmokeTest {
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
-            assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
+            assertTrue("Expected a completed engine analysis: " + output, output.contains("\\"complete\\":true"));
+
+            // Seed a complete v1 game, reload the real WebView, and wait for
+            // the application to validate and migrate it into the active v2
+            // slot and its independently stored recovery copy. The v1 key is
+            // intentionally retained for backward-compatibility evidence.
+            String seedLegacyGame = evaluateJavascript(scenario,
+                "(function() {" +
+                " const fen='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';" +
+                " const legacy={fen,mode:'play',lastMove:null,startFen:fen,moves:[]};" +
+                " localStorage.removeItem('pychess.game.v2');" +
+                " localStorage.removeItem('pychess.game.recovery.v1');" +
+                " localStorage.setItem('pychess.game.v1',JSON.stringify(legacy));" +
+                " return localStorage.getItem('pychess.game.v1') !== null ? 'SEEDED' : 'MISSING';" +
+                "})()");
+            assertTrue("Could not seed the legacy game in WebView localStorage: " + seedLegacyGame,
+                seedLegacyGame.contains("SEEDED"));
+
+            int pageLoadsBeforeStorageReload = activity.getPageLoadCount();
+            activity.runOnUiThread(() -> {
+                WebView current = activity.getGameWebView();
+                if (current != null) current.reload();
+            });
+            assertTrue("WebView did not reload for the game migration test",
+                awaitPageLoadAfterReload(
+                    scenario, pageLoadsBeforeStorageReload, 60, TimeUnit.SECONDS
+                ));
+
+            String migratedStorage = "WAIT";
+            long migrationDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (System.nanoTime() < migrationDeadline) {
+                migratedStorage = evaluateJavascript(scenario,
+                    "(function() {" +
+                    " const active=localStorage.getItem('pychess.game.v2');" +
+                    " const recovery=localStorage.getItem('pychess.game.recovery.v1');" +
+                    " const legacy=localStorage.getItem('pychess.game.v1');" +
+                    " if(!active || !recovery || !legacy) return 'WAIT';" +
+                    " const a=JSON.parse(active), r=JSON.parse(recovery), v1=JSON.parse(legacy);" +
+                    " return a.fen===r.fen && a.fen===v1.fen &&" +
+                    " Array.isArray(a.history) && a.history.length===0 &&" +
+                    " Array.isArray(r.history) && r.history.length===0 ? 'MIGRATED' : 'WAIT';" +
+                    "})()");
+                if (migratedStorage.contains("MIGRATED")) break;
+                Thread.sleep(250);
+            }
+            assertTrue("v1 was not validated and migrated to both v2 slots: " + migratedStorage,
+                migratedStorage.contains("MIGRATED"));
 
             // Exercise the actual renderer-death callback, rather than assuming
             // that the smoke-load path proves crash recovery.
@@ -216,6 +262,52 @@ public final class MainActivitySmokeTest {
             "WebView must be detached from its parent before Activity teardown completes",
             retainedWebView.get().getParent()
         );
+    }
+
+
+    private static String evaluateJavascript(
+            ActivityScenario<MainActivity> scenario,
+            String script
+    ) throws InterruptedException {
+        CountDownLatch completed = new CountDownLatch(1);
+        AtomicReference<String> result = new AtomicReference<>("unavailable");
+        scenario.onActivity(activity -> {
+            WebView view = activity.getGameWebView();
+            if (view == null) {
+                result.set("webView=null");
+                completed.countDown();
+                return;
+            }
+            view.evaluateJavascript(script, value -> {
+                result.set(value == null ? "" : value);
+                completed.countDown();
+            });
+        });
+        assertTrue(
+            "WebView JavaScript evaluation did not finish",
+            completed.await(30, TimeUnit.SECONDS)
+        );
+        return result.get();
+    }
+
+    private static boolean awaitPageLoadAfterReload(
+            ActivityScenario<MainActivity> scenario,
+            int previousLoadCount,
+            long timeout,
+            TimeUnit unit
+    ) throws InterruptedException {
+        long deadline = System.nanoTime() + unit.toNanos(timeout);
+        while (System.nanoTime() < deadline) {
+            AtomicReference<Boolean> loaded = new AtomicReference<>(false);
+            scenario.onActivity(activity -> loaded.set(
+                activity.getPageLoadCount() > previousLoadCount &&
+                activity.isPageLoaded() &&
+                activity.getPageLoadError() == null
+            ));
+            if (Boolean.TRUE.equals(loaded.get())) return true;
+            Thread.sleep(250);
+        }
+        return false;
     }
 
     private static boolean terminateActiveRenderer(
