@@ -426,6 +426,7 @@ def main():
                 "gameStatus": None,
                 "gameClaim": None,
                 "playHistoryUnavailable": False,
+                "restoredFromRecovery": False,
                 "restoreNotice": None,
             }
             seed_raw = json.dumps(seed_record, separators=(",", ":"), ensure_ascii=False)
