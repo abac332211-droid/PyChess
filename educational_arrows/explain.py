@@ -310,7 +310,7 @@ def build_move_explanation(
         if isinstance(value, int) and not isinstance(value, bool):
             if value == 0:
                 score_warning = (
-                    "نتيجة المات = 0 ملتبسة في هذا السياق؛ لم نستخدمها لتحديد "
+                    "نتيجة المات = 0 ملتبسة وغير حاسمة في هذا السياق؛ لم نستخدمها لتحديد "
                     "الفائز أو لتفسير النقلة."
                 )
             elif value > 0:
