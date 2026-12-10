@@ -1834,6 +1834,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     choosePromotion,
     selectPiece(square) { return selectEducationalPiece(square); },
     retryStatus() { savedGameNeedsValidation = true; return refreshGameStatus(); },
+    cancelPending() { cancelActiveRequest(); return state.statusRequestId; },
     persistNow() { const result = persistGameState(); reportPersistenceResult(result); return result; },
     snapshot() {
       return {
