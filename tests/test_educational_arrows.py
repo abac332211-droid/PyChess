@@ -278,6 +278,20 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(comparison["alternative"]["rank"], 2)
         self.assertEqual(comparison["alternative"]["depth"], result["depth"])
 
+    def test_best_move_payload_finds_forced_mate_in_one_with_real_uci_engine(self):
+        mate_fen = "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1"
+        result = best_move_payload({"fen": mate_fen, "depth": 2})
+
+        self.assertEqual(result["uci"], "g6g7", result)
+        self.assertEqual(result["score"], {"kind": "mate", "value": 1}, result)
+        self.assertTrue(result["pv"])
+        self.assertEqual(result["pv"][0], "g6g7")
+        self.assertTrue(result["explanation"]["reasons"])
+        self.assertTrue(any(
+            "كش مات" in item["text"]
+            for item in result["explanation"]["reasons"]
+        ))
+
     def test_best_move_mate_text_uses_side_to_move_not_user_pronouns(self):
         self.assertIn("صاحب الدور", best_move_score_text({"kind": "mate", "value": 2}))
         self.assertIn("صاحب الدور", best_move_score_text({"kind": "mate", "value": -3}))
