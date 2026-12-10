@@ -21,9 +21,23 @@ class TestMoveFacts(unittest.TestCase):
         facts = self.facts_for("4k3/8/p7/8/8/8/8/R3K3 w - - 0 1", "a1a6")
         self.assertIn("تلتقط بيدق", facts)
 
-    def test_en_passant_capture(self):
+    def test_en_passant_capture_reports_victim_and_landing_squares_for_white(self):
         facts = self.facts_for("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6")
-        self.assertIn("تلتقط بيدق", facts)
+        self.assertIn("بالتجاوز من d5 إلى d6", facts)
+
+    def test_en_passant_capture_reports_victim_and_landing_squares_for_black(self):
+        facts = self.facts_for("4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1", "e4d3")
+        self.assertIn("بالتجاوز من d4 إلى d3", facts)
+
+    def test_ordinary_capture_reports_the_captured_piece_square(self):
+        facts = self.facts_for("4k3/8/p7/8/8/8/8/R3K3 w - - 0 1", "a1a6")
+        self.assertIn("على المربع a6", facts)
+
+    def test_quiet_move_facts_abstain_from_inventing_an_advantage_reason(self):
+        facts = self.facts_for(app.START_FEN, "e2e4")
+        self.assertIn("لم تثبت الوقائع القانونية المباشرة", facts)
+        self.assertIn("لا يكفي تقييم المحرك أو الخط الرئيسي وحدهما", facts)
+        self.assertNotIn("الأفضلية هنا مستندة", facts)
 
     def test_promotion_and_check(self):
         facts = self.facts_for("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q")
@@ -45,6 +59,11 @@ class TestMoveFacts(unittest.TestCase):
 
         stalemate = self.facts_for("k7/8/2K5/1Q6/8/8/8/8 w - - 0 1", "b5b6")
         self.assertIn("التسبب في جمود", stalemate)
+
+    def test_move_facts_reject_an_illegal_move(self):
+        pos = Position(app.START_FEN, strict_fen=True)
+        with self.assertRaisesRegex(ValueError, "legal move"):
+            move_facts(pos, (52, 28, None))
 
     def test_exception_during_facts_restores_position(self):
         pos = Position("4k3/8/8/8/8/8/p7/R3K3 w - - 0 1", strict_fen=True)

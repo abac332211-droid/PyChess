@@ -187,6 +187,8 @@ def classify_candidates(candidates: list[dict]) -> list[dict]:
 
 
 def move_facts(pos: Position, move: tuple) -> str:
+    if not isinstance(move, tuple) or move not in pos.legal_moves():
+        raise ValueError("Move facts require a legal move in the supplied position")
     frm, to, promo = move
     moving_piece = pos.board[frm]
     captured = pos.board[to]
@@ -215,7 +217,10 @@ def move_facts(pos: Position, move: tuple) -> str:
                 + " إلى " + move_square_name(to)
             )
         else:
-            facts.append("تلتقط " + PIECE_AR.get(captured, "قطعة"))
+            facts.append(
+                "تلتقط " + PIECE_AR.get(captured, "قطعة")
+                + " على المربع " + move_square_name(to)
+            )
     if promo:
         facts.append("ترقية البيدق إلى " + PIECE_AR.get(promo, "قطعة"))
     if castle:
@@ -224,7 +229,10 @@ def move_facts(pos: Position, move: tuple) -> str:
         facts.append("كش مات" if not has_legal_reply else "إعطاء كش")
     elif not has_legal_reply:
         facts.append("التسبب في جمود")
-    return "؛ ".join(facts) if facts else "لا توجد سمة تكتيكية مباشرة ضمن هذه الوقائع؛ الأفضلية هنا مستندة إلى تقييم المحرك وخطّه الرئيسي."
+    return "؛ ".join(facts) if facts else (
+        "لم تثبت الوقائع القانونية المباشرة سمة تكتيكية محددة لهذه النقلة؛ "
+        "ولا يكفي تقييم المحرك أو الخط الرئيسي وحدهما لإسناد سبب تكتيكي أو استراتيجي."
+    )
 
 
 def move_square_name(square: int) -> str:

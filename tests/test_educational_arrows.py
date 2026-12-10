@@ -405,6 +405,28 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIn("الأبيض:", explanation["line"])
         self.assertEqual(position.to_fen(), before)
 
+    def test_builder_rejects_illegal_move_in_supplied_position(self):
+        position = Position(START, strict_fen=True)
+        illegal_move = (52, 28, None)  # e2-e5 is not legal in the initial position.
+        with self.assertRaisesRegex(ValueError, "legal move"):
+            build_move_explanation(position, illegal_move)
+
+    def test_builder_hides_pv_that_does_not_start_with_the_selected_move(self):
+        position = Position(START, strict_fen=True)
+        move = uci_to_move(position, "e2e4")
+        explanation = build_move_explanation(
+            position, move, pv=["d2d4", "d7d5"], depth=2
+        )
+        self.assertIsNone(explanation["line"])
+
+    def test_builder_hides_entire_pv_when_a_later_ply_is_illegal(self):
+        position = Position(START, strict_fen=True)
+        move = uci_to_move(position, "e2e4")
+        explanation = build_move_explanation(
+            position, move, pv=["e2e4", "e7e5", "e4e6"], depth=2
+        )
+        self.assertIsNone(explanation["line"])
+
     def test_black_en_passant_explanation_names_captured_and_landing_squares(self):
         position = Position(
             "4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1",

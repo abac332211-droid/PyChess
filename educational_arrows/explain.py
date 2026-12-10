@@ -226,17 +226,19 @@ def _move_description(position: Position, move: tuple) -> tuple[str, bool, bool]
 
 
 def _describe_pv(position: Position, pv: list[str], max_plies: int = 6) -> str | None:
-    """Translate a validated principal variation into plain Arabic move text."""
-    if not pv:
+    """Translate a fully legal, sequential principal variation into Arabic."""
+    if not isinstance(pv, list) or not pv or any(not isinstance(token, str) for token in pv):
         return None
     cursor = Position(position.to_fen(), strict_fen=False)
     descriptions = []
-    for token in pv[:max_plies]:
+    for index, token in enumerate(pv):
         move = uci_to_move(cursor, token)
         if move is None:
-            break
-        description, _check, _mate = _move_description(cursor, move)
-        descriptions.append(description)
+            # Never publish a plausible prefix of a PV whose later move is illegal.
+            return None
+        if index < max_plies:
+            description, _check, _mate = _move_description(cursor, move)
+            descriptions.append(description)
         cursor.make_move(move)
     if not descriptions:
         return None
@@ -251,6 +253,8 @@ def build_move_explanation(
     depth: int = 0,
 ) -> dict:
     """Build concise, evidence-linked Arabic explanations for one legal move."""
+    if not isinstance(move, tuple) or move not in position.legal_moves():
+        raise ValueError("Explanation requires a legal move in the supplied position")
     cursor = Position(position.to_fen(), strict_fen=False)
     move_uci = move_to_uci(move)
     description, gives_check, is_mate = _move_description(cursor, move)
@@ -266,7 +270,7 @@ def build_move_explanation(
     elif gives_check:
         reasons.append({
             "code": "check",
-            "text": "تعطي هذه النقلة كش؛ لذلك يجب على الخصم معالجة تهديد الملك قبل تنفيذ خطته.",
+            "text": "تعطي هذه النقلة كش؛ ويجب على الخصم إزالة الكش بنقلة قانونية قبل أي متابعة.",
         })
 
     frm, to, promotion = move
@@ -337,6 +341,10 @@ def build_move_explanation(
     else:
         fallback = None
 
+    validated_pv = (
+        pv if isinstance(pv, list) and pv and pv[0] == move_uci else []
+    )
+
     return {
         "move": move_uci,
         "description": description,
@@ -346,7 +354,7 @@ def build_move_explanation(
         "reasons": reasons,
         "fallback": fallback,
         "scoreWarning": score_warning,
-        "line": _describe_pv(position, pv or []),
+        "line": _describe_pv(position, validated_pv),
         "note": (
             f"هذا شرح لنتيجة البحث عند عمق {depth}؛ الخط الرئيسي توقعٌ من المحرك "
             "وليس ضمانًا أن الخصم سيلعبه، وقد يتغير الحكم بزيادة عمق البحث."
