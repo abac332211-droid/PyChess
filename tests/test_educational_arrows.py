@@ -215,6 +215,26 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertNotIn("تحمي الحصان", protected[0]["text"])
         self.assertNotIn("كسبًا مجانيًا", protected[0]["text"])
 
+    def test_recapture_possibility_does_not_claim_the_exchange_is_profitable(self):
+        # After Qe2, either the rook or bishop can take the knight on e4 and
+        # the queen has an immediate recapture. The bishop can then recapture
+        # that queen, so the first recapture alone does not settle the exchange.
+        position = Position(
+            "4r2k/8/2b5/8/4N3/8/8/3Q3K w - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "d1e2")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(position, move, depth=2)
+        reasons = [
+            item for item in explanation["reasons"]
+            if item["code"] == "piece_defended"
+        ]
+        self.assertTrue(reasons)
+        self.assertIn("لا يثبت أن التبادل رابح", reasons[0]["text"])
+        self.assertNotIn("تربح التبادل", reasons[0]["text"])
+
     def test_arabic_explanation_does_not_invent_a_tactical_reason(self):
         position = Position(START, strict_fen=True)
         move = uci_to_move(position, "e2e4")
