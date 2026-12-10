@@ -336,10 +336,28 @@ def main():
             assert "لماذا هذه النقلة؟" in best_move_ui, best_move_ui
             assert "تسلسل متوقع:" in best_move_ui, best_move_ui
             assert "ليس ضمانًا" in best_move_ui, best_move_ui
+            assert "مقارنة بالبديل المنافس" in best_move_ui, best_move_ui
+            assert "البديل الثاني:" in best_move_ui, best_move_ui
+            assert "نتيجة المقارنة:" in best_move_ui, best_move_ui
+            best_move_comparison = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot().bestMoveResult.comparison"
+            )
+            assert best_move_comparison and best_move_comparison["available"] is True, best_move_comparison
+            assert best_move_comparison["method"] == "MultiPV", best_move_comparison
+            assert best_move_comparison["depth"] == page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot().bestMoveResult.depth"
+            ), best_move_comparison
             evidence["best_move_arabic_explanation_rendered"] = {
                 "heading_visible": True,
                 "expected_line_visible": True,
                 "uncertainty_note_visible": True
+            }
+            evidence["best_move_comparison_rendered"] = {
+                "method": best_move_comparison["method"],
+                "depth": best_move_comparison["depth"],
+                "alternative_uci": best_move_comparison["alternative"]["uci"],
+                "score_difference_kind": best_move_comparison["difference"]["kind"],
+                "comparison_note_visible": True
             }
 
             # Exercise a known mate-in-one with the real embedded UCI engine.
