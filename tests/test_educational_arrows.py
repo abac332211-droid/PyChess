@@ -9,6 +9,7 @@ from educational_arrows.server import (
     legal_moves_for_square,
     parse_info_line,
     score_text,
+    move_facts,
 )
 from pychess_engine.position import Position, move_to_uci, uci_to_move
 from educational_arrows.explain import (
@@ -51,7 +52,9 @@ class EducationalArrowsTests(unittest.TestCase):
     def test_positive_and_negative_mate_scores_are_labelled(self):
         self.assertIn("لصالحك", score_text({"kind": "mate", "value": 2}))
         self.assertIn("ضدك", score_text({"kind": "mate", "value": -3}))
-        self.assertIn("الآن", score_text({"kind": "mate", "value": 0}))
+        self.assertIn("غير حاسمة", score_text({"kind": "mate", "value": 0}))
+        self.assertNotIn("مات ضدك الآن", score_text({"kind": "mate", "value": 0}))
+        self.assertIn("غير حاسمة", best_move_score_text({"kind": "mate", "value": 0}))
 
     def test_mate_wins_are_ordered_by_mate_distance_not_centipawns(self):
         candidates = [
@@ -185,6 +188,54 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertEqual(result["pv"], [])
 
+    def test_best_move_payload_hides_ambiguous_mate_zero_score_and_pv(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4",
+                "info": {
+                    "depth": 2,
+                    "score": {"kind": "mate", "value": 0},
+                    "pv": ["e2e4"],
+                },
+            }
+            result = best_move_payload({"fen": START, "depth": 2})
+
+        self.assertEqual(result["uci"], "e2e4")
+        self.assertIsNone(result["score"])
+        self.assertIsNone(result["scoreText"])
+        self.assertEqual(result["pv"], [])
+        self.assertIn("mate=0", result["warning"])
+        self.assertIn("mate=0", result["explanation"]["scoreWarning"])
+        self.assertFalse(any(
+            item["code"] == "mate_evaluation"
+            for item in result["explanation"]["reasons"]
+        ))
+
+    def test_selected_piece_analysis_suppresses_multi_pv_classification_for_mate_zero(self):
+        _position, moves = legal_moves_for_square(START, "e2")
+        first = move_to_uci(moves[0])
+        second = move_to_uci(moves[1])
+        infos = {
+            1: {
+                "depth": 2, "multipv": 1,
+                "score": {"kind": "mate", "value": 0},
+                "pv": [first],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "cp", "value": 15},
+                "pv": [second],
+            },
+        }
+        bridge = EngineBridge()
+        with patch.object(bridge, "_run_search", return_value=(1, infos, first)):
+            result = bridge.analyze_moves(START, moves, 2)
+
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["moves"], [])
+        self.assertIn("mate=0", result["warning"])
+
+
     def test_new_generation_invalidates_old_search_result(self):
         bridge = EngineBridge()
         older = bridge._begin_request()
@@ -263,6 +314,32 @@ class EducationalArrowsTests(unittest.TestCase):
         black_profiles = _capture_profiles(black_ep, "b")
         self.assertTrue(any(item["victim"] == "P" for item in black_profiles["d4"]))
 
+    def test_server_move_facts_names_both_en_passant_squares_for_both_sides(self):
+        white = Position(
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            strict_fen=True,
+        )
+        white_before = white.to_fen()
+        white_move = uci_to_move(white, "e5d6")
+        self.assertIsNotNone(white_move)
+        white_facts = move_facts(white, white_move)
+        self.assertIn("بالتجاوز من d5 إلى d6", white_facts)
+        self.assertIn("بيدق", white_facts)
+        self.assertEqual(white.to_fen(), white_before)
+
+        black = Position(
+            "4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1",
+            strict_fen=True,
+        )
+        black_before = black.to_fen()
+        black_move = uci_to_move(black, "e4d3")
+        self.assertIsNotNone(black_move)
+        black_facts = move_facts(black, black_move)
+        self.assertIn("بالتجاوز من d4 إلى d3", black_facts)
+        self.assertIn("بيدق", black_facts)
+        self.assertEqual(black.to_fen(), black_before)
+
+
     def test_hypothetical_opponent_probe_expires_current_en_passant_right(self):
         position = Position(
             "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
@@ -270,6 +347,29 @@ class EducationalArrowsTests(unittest.TestCase):
         )
         probe = _position_with_turn(position, "b")
         self.assertEqual(probe.to_fen().split()[3], "-")
+
+    def test_explanation_does_not_turn_mate_zero_into_a_winner_claim(self):
+        position = Position(START, strict_fen=True)
+        move = uci_to_move(position, "e2e4")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(
+            position,
+            move,
+            pv=["e2e4"],
+            score={"kind": "mate", "value": 0},
+            depth=2,
+        )
+
+        self.assertIn("غير حاسمة", explanation["scoreWarning"])
+        self.assertFalse(any(
+            item["code"] == "mate_evaluation"
+            for item in explanation["reasons"]
+        ))
+        self.assertNotIn("مات ضد صاحب الدور الآن", " ".join(
+            item["text"] for item in explanation["reasons"]
+        ))
+
 
     def test_arabic_explanation_reports_a_direct_capture_as_a_fact(self):
         fen = "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1"
