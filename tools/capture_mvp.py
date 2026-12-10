@@ -65,7 +65,13 @@ def main():
     evidence = {
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
         "pr_head_sha": os.environ.get("PYCHESS_PR_HEAD_SHA") or None,
+        "pr_base_sha": os.environ.get("PYCHESS_PR_BASE_SHA") or None,
+        "pr_event_merge_sha": os.environ.get("PYCHESS_PR_EVENT_MERGE_SHA") or None,
         "pr_merge_sha": os.environ.get("PYCHESS_PR_MERGE_SHA") or None,
+        "pr_merge_parent_base_sha": os.environ.get("PYCHESS_PR_MERGE_PARENT_BASE_SHA") or None,
+        "pr_merge_parent_head_sha": os.environ.get("PYCHESS_PR_MERGE_PARENT_HEAD_SHA") or None,
+        "pr_merge_verified": os.environ.get("PYCHESS_PR_MERGE_VERIFIED") == "true",
+        "tested_ref_kind": os.environ.get("PYCHESS_TESTED_REF_KIND") or None,
         "checked_out_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA") or None,
         "pr_number": os.environ.get("PYCHESS_PR_NUMBER") or None,
         "pr_metadata_source": os.environ.get("PYCHESS_PR_METADATA_SOURCE") or None,
