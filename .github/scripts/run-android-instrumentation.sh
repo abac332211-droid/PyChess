@@ -60,7 +60,7 @@ if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=' "$report_dir/instrume
   echo "Android instrumentation reported a test or process failure."
   exit 1
 fi
-if ! grep -Eq 'OK \\([1-9][0-9]* tests?\\)' "$report_dir/instrumentation.log"; then
+if ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$report_dir/instrumentation.log"; then
   echo "No successful non-zero Android test count was found; refusing to report zero tests as acceptance."
   exit 1
 fi
