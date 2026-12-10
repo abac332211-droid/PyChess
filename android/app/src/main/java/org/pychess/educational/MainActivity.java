@@ -5,6 +5,8 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
+    private static final String TAG = "PyChessStartup";
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
     private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
@@ -57,9 +60,14 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        long startedAt = SystemClock.elapsedRealtime();
+        Log.i(TAG, "activity:onCreate begin");
         super.onCreate(savedInstanceState);
         buildLoadingView();
+        Log.i(TAG, "activity:loading-view-ready elapsedMs="
+                + (SystemClock.elapsedRealtime() - startedAt));
         startEmbeddedApplication();
+        Log.i(TAG, "activity:startup-worker-submitted");
     }
 
     private void buildLoadingView() {
@@ -342,20 +350,38 @@ public final class MainActivity extends Activity {
 
     private void startEmbeddedApplication() {
         startupExecutor.execute(() -> {
+            long workerStartedAt = SystemClock.elapsedRealtime();
             try {
                 File webRoot = new File(getFilesDir(), "pychess-web");
+                Log.i(TAG, "startup:asset-copy begin");
                 copyAssetDirectory("www", webRoot);
+                Log.i(TAG, "startup:asset-copy complete elapsedMs="
+                        + (SystemClock.elapsedRealtime() - workerStartedAt));
 
                 if (!Python.isStarted()) {
+                    long pythonStartedAt = SystemClock.elapsedRealtime();
+                    Log.i(TAG, "startup:chaquopy-start begin");
                     Python.start(new AndroidPlatform(getApplicationContext()));
+                    Log.i(TAG, "startup:chaquopy-start complete elapsedMs="
+                            + (SystemClock.elapsedRealtime() - pythonStartedAt));
                 }
+                long importStartedAt = SystemClock.elapsedRealtime();
+                Log.i(TAG, "startup:python-host-import begin");
                 PyObject host = Python.getInstance().getModule("educational_arrows.android_host");
+                Log.i(TAG, "startup:python-host-import complete elapsedMs="
+                        + (SystemClock.elapsedRealtime() - importStartedAt));
+                long hostStartedAt = SystemClock.elapsedRealtime();
+                Log.i(TAG, "startup:python-host-start begin");
                 PyObject result = host.callAttr("start", webRoot.getAbsolutePath(), SERVER_PORT);
+                Log.i(TAG, "startup:python-host-start complete elapsedMs="
+                        + (SystemClock.elapsedRealtime() - hostStartedAt));
                 String localUrl = result.toString();
                 if (!APP_URL.equals(localUrl)) {
                     throw new IllegalStateException("Unexpected local server address: " + localUrl);
                 }
                 hostStarted = true;
+                Log.i(TAG, "startup:host-ready totalElapsedMs="
+                        + (SystemClock.elapsedRealtime() - workerStartedAt));
                 if (activityDestroyed) {
                     if (!activityChangingConfiguration) {
                         stopEmbeddedHostAsync();
@@ -379,6 +405,8 @@ public final class MainActivity extends Activity {
             } catch (Throwable error) {
                 startupError = error.getClass().getSimpleName() + ": "
                         + String.valueOf(error.getMessage());
+                Log.e(TAG, "startup:failed totalElapsedMs="
+                        + (SystemClock.elapsedRealtime() - workerStartedAt), error);
                 runOnUiThread(() -> {
                     if (activityDestroyed || isFinishing() || isDestroyed()
                             || statusText == null || progressBar == null) {
