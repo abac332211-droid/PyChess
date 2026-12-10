@@ -92,8 +92,13 @@ def legal_moves_for_square(fen: str, square: str) -> tuple[Position, list[tuple]
 def score_order_key(score: dict) -> tuple[int, int]:
     """Order outcomes without treating mate distances as centipawns."""
     kind = score.get("kind")
-    value = int(score.get("value", 0))
+    raw_value = score.get("value")
+    if not isinstance(raw_value, int) or isinstance(raw_value, bool):
+        raise ValueError("UCI score value must be an integer")
+    value = raw_value
     if kind == "mate":
+        if value == 0:
+            raise ValueError("Ambiguous mate score 0 cannot be ranked")
         if value > 0:
             return (2, -value)
         return (0, abs(value))
@@ -106,10 +111,10 @@ def score_text(score: dict) -> str:
     if score.get("kind") == "mate":
         value = int(score.get("value", 0))
         if value > 0:
-            return f"مات لصالحك خلال {value} نقلة"
+            return f"مات لصالح صاحب الدور خلال {value} نقلة"
         if value == 0:
             return "نتيجة مات غير حاسمة (0)"
-        return f"مات ضدك خلال {abs(value)} نقلة"
+        return f"مات ضد صاحب الدور خلال {abs(value)} نقلة"
     cp = int(score.get("value", 0))
     return f"{cp / 100:+.2f}"
 
@@ -147,17 +152,17 @@ def classify_candidates(candidates: list[dict]) -> list[dict]:
             if best_value > 0:
                 gap = max(0, value - best_value)
                 item["relativeText"] = (
-                    "المسافة إلى المات لصالحك مماثلة لأفضل خط مات لهذه القطعة."
+                    "المسافة إلى المات لصالح صاحب الدور مماثلة لأفضل خط مات لهذه القطعة."
                     if gap == 0 else
-                    f"المات لصالحك أبعد بنحو {gap} نقلة من أفضل خط مات لهذه القطعة."
+                    f"المات لصالح صاحب الدور أبعد بنحو {gap} نقلة من أفضل خط مات لهذه القطعة."
                 )
                 item["relativeLabel"] = "مسافة المات مماثلة" if gap == 0 else f"مات أبطأ بـ{gap}"
             else:
                 gap = max(0, abs(best_value) - abs(value))
                 item["relativeText"] = (
-                    "مسافة المات ضدك مماثلة لأفضل خط مقاومة لهذه القطعة."
+                    "مسافة المات ضد صاحب الدور مماثلة لأفضل خط مقاومة لهذه القطعة."
                     if gap == 0 else
-                    f"هذا البديل يسمح بمات ضدك قبل أفضل خط مقاومة بنحو {gap} نقلة."
+                    f"هذا البديل يسمح بمات ضد صاحب الدور قبل أفضل خط مقاومة بنحو {gap} نقلة."
                 )
                 item["relativeLabel"] = "مسافة المات مماثلة" if gap == 0 else f"مات أسرع بـ{gap}"
             item["gapMate"] = gap
@@ -166,14 +171,14 @@ def classify_candidates(candidates: list[dict]) -> list[dict]:
             item["color"] = "yellow"
             item["relativeLabel"] = "لا يثبت المات"
             item["relativeText"] = (
-                "أفضل خط لهذه القطعة يثبت ماتًا لصالحك؛ هذا البديل لا يثبت المات "
+                "أفضل خط لهذه القطعة يثبت ماتًا لصالح صاحب الدور؛ هذا البديل لا يثبت المات "
                 "ضمن العمق الحالي. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
             )
-        elif kind == "mate" and value <= 0:
+        elif kind == "mate" and value < 0:
             item["color"] = "red"
             item["relativeLabel"] = "مات ضدك"
             item["relativeText"] = (
-                "هذا الخط يؤدي إلى مات ضدك، بينما أفضل نتيجة لهذه القطعة لا تُظهر "
+                "هذا الخط يؤدي إلى مات ضد صاحب الدور، بينما أفضل نتيجة لهذه القطعة لا تُظهر "
                 "ماتًا ضدك. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
             )
         else:

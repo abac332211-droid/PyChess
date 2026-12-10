@@ -49,12 +49,24 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual([item["color"] for item in ordered], ["green", "blue", "yellow", "red"])
         self.assertEqual(ordered[1]["gapCp"], 30)
 
-    def test_positive_and_negative_mate_scores_are_labelled(self):
-        self.assertIn("لصالحك", score_text({"kind": "mate", "value": 2}))
-        self.assertIn("ضدك", score_text({"kind": "mate", "value": -3}))
+    def test_positive_and_negative_mate_scores_are_labelled_from_side_to_move(self):
+        positive = score_text({"kind": "mate", "value": 2})
+        negative = score_text({"kind": "mate", "value": -3})
+        self.assertIn("لصالح صاحب الدور", positive)
+        self.assertIn("ضد صاحب الدور", negative)
+        self.assertNotIn("لصالحك", positive)
+        self.assertNotIn("ضدك", negative)
         self.assertIn("غير حاسمة", score_text({"kind": "mate", "value": 0}))
         self.assertNotIn("مات ضدك الآن", score_text({"kind": "mate", "value": 0}))
         self.assertIn("غير حاسمة", best_move_score_text({"kind": "mate", "value": 0}))
+
+    def test_mate_zero_cannot_be_ranked_as_a_loss_or_a_win(self):
+        candidates = [
+            {"uci": "a2a3", "score": {"kind": "mate", "value": 0}},
+            {"uci": "a2a4", "score": {"kind": "cp", "value": 25}},
+        ]
+        with self.assertRaisesRegex(ValueError, "Ambiguous mate score 0"):
+            classify_candidates(candidates)
 
     def test_mate_wins_are_ordered_by_mate_distance_not_centipawns(self):
         candidates = [
@@ -66,6 +78,8 @@ class EducationalArrowsTests(unittest.TestCase):
         ordered = classify_candidates(candidates)
         self.assertEqual([item["uci"] for item in ordered], ["b2b3", "a2a4", "a2a3", "b2b4"])
         self.assertEqual(ordered[1]["gapMate"], 3)
+        self.assertIn("لصالح صاحب الدور", ordered[1]["relativeText"])
+        self.assertNotIn("لصالحك", ordered[1]["relativeText"])
         self.assertIsNone(ordered[1]["gapCp"])
         self.assertIsNone(ordered[2]["gapCp"])
         self.assertIn("لا يثبت المات", ordered[2]["relativeText"])
@@ -81,6 +95,8 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(ordered[1]["gapMate"], 6)
         self.assertIsNone(ordered[1]["gapCp"])
         self.assertIn("قبل أفضل خط مقاومة", ordered[1]["relativeText"])
+        self.assertIn("ضد صاحب الدور", ordered[1]["relativeText"])
+        self.assertNotIn("ضدك", ordered[1]["relativeText"])
 
     def test_uci_info_line_is_parsed_with_pv_and_multipv(self):
         parsed = parse_info_line("info depth 4 multipv 2 score cp -32 nodes 100 pv e2e4 e7e5")
