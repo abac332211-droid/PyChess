@@ -235,7 +235,7 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(args, (START,))
         self.assertEqual(kwargs, {
             "depth": 2, "client_id": None, "request_id": None,
-            "history": None, "start_fen": START,
+            "history": None, "start_fen": START, "multipv": 2,
         })
 
     def test_best_move_mate_text_uses_side_to_move_not_user_pronouns(self):
@@ -672,6 +672,135 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(position.to_fen(), before)
 
 
+
+
+    def test_best_move_analysis_returns_requested_complete_multipv_lines(self):
+        bridge = EngineBridge()
+        infos = {
+            1: {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},
+                "pv": ["e2e4", "e7e5"]},
+            2: {"depth": 2, "multipv": 2, "score": {"kind": "cp", "value": 10},
+                "pv": ["d2d4", "d7d5"]},
+        }
+        with patch.object(bridge, "_run_search", return_value=(1, infos, "e2e4")) as run:
+            result = bridge.best_move_analysis(START, depth=2, multipv=2)
+
+        self.assertEqual(result["bestmove"], "e2e4")
+        self.assertEqual(result["infos"], infos)
+        self.assertEqual(result["multipv"], 2)
+        self.assertEqual(run.call_args.args, (START, 2, None, 2, 1))
+
+    def test_best_move_analysis_rejects_unbounded_multipv_request(self):
+        bridge = EngineBridge()
+        for value in (0, 3, True, "2"):
+            with self.subTest(multipv=value):
+                with self.assertRaisesRegex(ValueError, "multipv must be an integer"):
+                    bridge.best_move_analysis(START, depth=2, multipv=value)
+
+    def test_best_move_payload_compares_verified_same_depth_runner_up(self):
+        infos = {
+            1: {
+                "depth": 2, "multipv": 1,
+                "score": {"kind": "cp", "value": 24},
+                "pv": ["e2e4", "e7e5"],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "cp", "value": 10},
+                "pv": ["d2d4", "d7d5"],
+            },
+        }
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4",
+                "info": infos[1],
+                "infos": infos,
+                "multipv": 2,
+            }
+            result = best_move_payload({"fen": START, "depth": 2})
+
+        comparison = result["comparison"]
+        self.assertTrue(comparison["available"])
+        self.assertEqual(comparison["method"], "MultiPV")
+        self.assertEqual(comparison["depth"], 2)
+        self.assertEqual(comparison["alternative"]["uci"], "d2d4")
+        self.assertEqual(comparison["alternative"]["reply"], "d7d5")
+        self.assertEqual(comparison["alternative"]["pv"], ["d2d4", "d7d5"])
+        self.assertEqual(comparison["difference"]["kind"], "cp")
+        self.assertEqual(comparison["difference"]["value"], 14)
+        self.assertIn("0.14 بيدق", comparison["difference"]["text"])
+        self.assertIn("لا يثبت وحده سبباً تكتيكياً", comparison["note"])
+        self.assertEqual(engine.best_move_analysis.call_args.kwargs["multipv"], 2)
+
+    def test_best_move_payload_hides_comparison_when_runner_up_pv_is_illegal(self):
+        infos = {
+            1: {
+                "depth": 2, "multipv": 1,
+                "score": {"kind": "cp", "value": 24},
+                "pv": ["e2e4", "e7e5"],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "cp", "value": 10},
+                "pv": ["d2d4", "d7d5", "e2e5"],
+            },
+        }
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4", "info": infos[1], "infos": infos, "multipv": 2,
+            }
+            result = best_move_payload({"fen": START, "depth": 2})
+
+        self.assertFalse(result["comparison"]["available"])
+        self.assertEqual(result["comparison"]["status"], "illegal_line")
+        self.assertIn("أُخفيت المقارنة", result["comparison"]["note"])
+
+    def test_best_move_payload_does_not_mix_multipv_depths(self):
+        infos = {
+            1: {
+                "depth": 3, "multipv": 1,
+                "score": {"kind": "cp", "value": 24},
+                "pv": ["e2e4", "e7e5"],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "cp", "value": 10},
+                "pv": ["d2d4", "d7d5"],
+            },
+        }
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4", "info": infos[1], "infos": infos, "multipv": 2,
+            }
+            result = best_move_payload({"fen": START, "depth": 3})
+
+        self.assertFalse(result["comparison"]["available"])
+        self.assertEqual(result["comparison"]["status"], "depth_mismatch")
+        self.assertNotIn("difference", result["comparison"])
+
+    def test_best_move_payload_never_converts_mate_and_cp_into_a_cp_gap(self):
+        infos = {
+            1: {
+                "depth": 2, "multipv": 1,
+                "score": {"kind": "cp", "value": 24},
+                "pv": ["e2e4", "e7e5"],
+            },
+            2: {
+                "depth": 2, "multipv": 2,
+                "score": {"kind": "mate", "value": -5},
+                "pv": ["d2d4", "d7d5"],
+            },
+        }
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4", "info": infos[1], "infos": infos, "multipv": 2,
+            }
+            result = best_move_payload({"fen": START, "depth": 2})
+
+        difference = result["comparison"]["difference"]
+        self.assertEqual(difference["kind"], "incomparable")
+        self.assertIsNone(difference["value"])
+        self.assertIn("لا نحسب فرقاً رقمياً", difference["text"])
 
 if __name__ == "__main__":
     unittest.main()
