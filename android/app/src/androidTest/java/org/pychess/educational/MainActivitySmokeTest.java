@@ -247,6 +247,9 @@ public final class MainActivitySmokeTest {
                 }
                 activeView.evaluateJavascript(
                     "(() => {" +
+                    " const reset = document.getElementById('reset-board');" +
+                    " if (!reset) return 'reset-unavailable';" +
+                    " reset.click();" +
                     " const depth = document.getElementById('depth');" +
                     " if (depth) { depth.value = '1'; depth.dispatchEvent(new Event('change', {bubbles:true})); }" +
                     " const button = document.getElementById('best-move-button');" +
@@ -265,7 +268,7 @@ public final class MainActivitySmokeTest {
             assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
                 uiClickResult.get().contains("clicked"));
 
-            long uiDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+            long uiDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             AtomicReference<String> uiState = new AtomicReference<>("not inspected");
             while (System.nanoTime() < uiDeadline) {
                 CountDownLatch uiProbeCompleted = new CountDownLatch(1);
@@ -286,7 +289,15 @@ public final class MainActivitySmokeTest {
                         " const arabic = !!(panel && panel.innerText.includes('النقلة المختارة'));" +
                         " const flags = [selected, comparison, explanation, arrow, arabic]" +
                         "   .map(value => value ? '1' : '0').join('');" +
-                        " return flags === '11111' ? 'READY:' + flags : 'PENDING:' + flags;" +
+                        " const status = document.getElementById('status');" +
+                        " const button = document.getElementById('best-move-button');" +
+                        " const snapshot = JSON.stringify({" +
+                        "   panelText: panel ? String(panel.innerText || '').slice(0, 500) : 'missing-panel'," +
+                        "   statusText: status ? String(status.innerText || '').slice(0, 300) : 'missing-status'," +
+                        "   buttonDisabled: button ? button.disabled : null," +
+                        "   readyState: document.readyState" +
+                        " });" +
+                        " return flags === '11111' ? 'READY:' + flags : 'PENDING:' + flags + ':' + snapshot;" +
                         "})()",
                         value -> {
                             uiState.set(value == null ? "" : value);
