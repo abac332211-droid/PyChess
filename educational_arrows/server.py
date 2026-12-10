@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pychess_engine.position import Position, move_to_uci, uci_to_move
+from educational_arrows.explain import build_move_explanation
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 SQUARE_RE = re.compile(r"^[a-h][1-8]$")
@@ -1110,6 +1111,7 @@ def best_move_payload(payload: dict) -> dict:
         "scoreText": score_label,
         "pv": validated_pv,
         "reason": move_facts(pos, move),
+        "explanation": build_move_explanation(pos, move, validated_pv, score, actual_depth),
         "source": "PyChess UCI",
         "warning": warning,
     }
