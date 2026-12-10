@@ -346,9 +346,11 @@ def main():
             page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
             wait_analysis(page)
             mate_result = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().bestMoveResult")
-            mate_ui = page.locator("#best-move-result").inner_text()
+            mate_explanation_ui = page.locator(
+                "#best-move-result .best-move-explanation"
+            ).inner_text()
             assert mate_result and mate_result["uci"], mate_result
-            assert "كش مات" in mate_ui, mate_ui
+            assert "كش مات" in mate_explanation_ui, mate_explanation_ui
             evidence["best_move_checkmate_explanation"] = {
                 "uci": mate_result["uci"],
                 "checkmate_explanation_visible": True
