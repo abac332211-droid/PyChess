@@ -130,6 +130,38 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(args, (START, 2, None, 1, 1))
         self.assertEqual(kwargs, {"history": None, "start_fen": None})
 
+    def test_selected_piece_facts_keep_history_for_fivefold_draw_detection(self):
+        history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3 + ["g1f3", "g8f6", "f3g1"]
+        position = Position(START, strict_fen=True)
+        for token in history:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+        last_move = uci_to_move(position, "f6g8")
+        self.assertIsNotNone(last_move)
+        info = {
+            "depth": 1,
+            "multipv": 1,
+            "score": {"kind": "cp", "value": 0},
+            "pv": ["f6g8"],
+        }
+        bridge = EngineBridge()
+
+        def completed_search(*args, **kwargs):
+            return args[4], {1: info}, "f6g8"
+
+        with patch.object(bridge, "_run_search", side_effect=completed_search):
+            result = bridge.analyze_moves(
+                position.to_fen(),
+                [last_move],
+                depth=1,
+                history=history,
+                start_fen=START,
+            )
+
+        self.assertTrue(result["complete"])
+        self.assertIn("التكرار الخماسي", result["moves"][0]["reason"])
+
     def test_best_move_payload_returns_matching_legal_move_score_and_pv(self):
         info = {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},
                 "pv": ["e2e4", "e7e5"]}
