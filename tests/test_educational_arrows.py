@@ -10,7 +10,8 @@ from educational_arrows.server import (
     parse_info_line,
     score_text,
 )
-from pychess_engine.position import move_to_uci
+from pychess_engine.position import Position, move_to_uci, uci_to_move
+from educational_arrows.explain import build_move_explanation
 
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 BLACK_TO_MOVE = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"
@@ -186,6 +187,48 @@ class EducationalArrowsTests(unittest.TestCase):
         newer = bridge._begin_request()
         self.assertFalse(bridge.token_is_current(older))
         self.assertTrue(bridge.token_is_current(newer))
+
+
+    def test_arabic_explanation_detects_a_new_defender_that_prevents_a_free_knight_capture(self):
+        fen = "4r2k/8/8/8/4N3/8/8/3Q3K w - - 0 1"
+        position = Position(fen, strict_fen=True)
+        move = uci_to_move(position, "d1e2")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(
+            position, move, pv=["d1e2"], depth=2
+        )
+
+        protected = [
+            item for item in explanation["reasons"]
+            if item["code"] == "piece_defended"
+        ]
+        self.assertTrue(protected)
+        self.assertIn("الحصان", protected[0]["text"])
+        self.assertIn("يسترد القطعة المهاجمة", protected[0]["text"])
+
+    def test_arabic_explanation_does_not_invent_a_tactical_reason(self):
+        position = Position(START, strict_fen=True)
+        move = uci_to_move(position, "e2e4")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(position, move, pv=["e2e4", "e7e5"], depth=3)
+
+        self.assertEqual(explanation["reasons"], [])
+        self.assertIn("لا تكشف الحسابات التكتيكية", explanation["fallback"])
+        self.assertIn("الأبيض:", explanation["line"])
+        self.assertIn("الأسود:", explanation["line"])
+
+    def test_arabic_explanation_reports_a_direct_capture_as_a_fact(self):
+        fen = "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1"
+        position = Position(fen, strict_fen=True)
+        move = uci_to_move(position, "e4d5")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(position, move, pv=["e4d5"], depth=1)
+
+        self.assertTrue(any(item["code"] == "capture" for item in explanation["reasons"]))
+        self.assertTrue(any("البيدق" in item["text"] for item in explanation["reasons"]))
 
 
 if __name__ == "__main__":
