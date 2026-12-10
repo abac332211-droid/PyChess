@@ -652,6 +652,32 @@ function renderBestMoveResult(result) {
   const pv = Array.isArray(result.pv) && result.pv.length
     ? result.pv.join("  →  ") : "لم يتوفر خط رئيسي متطابق";
   const promotionText = result.promotion ? " · ترقية " + result.promotion.toUpperCase() : "";
+  const explanation = result.explanation && typeof result.explanation === "object"
+    ? result.explanation : null;
+  const explanationReasons = explanation && Array.isArray(explanation.reasons)
+    ? explanation.reasons.filter(item => item && typeof item.text === "string") : [];
+  const explanationHtml = explanation
+    ? '<section class="best-move-explanation"><h3>لماذا هذه النقلة؟</h3>' +
+      (explanation.description
+        ? '<p class="best-move-explanation-description">' + escapeHtml(explanation.description) + '</p>'
+        : '') +
+      (explanationReasons.length
+        ? '<ul>' + explanationReasons.map(item =>
+            '<li>' + escapeHtml(item.text) + '</li>'
+          ).join('') + '</ul>'
+        : '<p class="best-move-explanation-fallback">' +
+          escapeHtml(explanation.fallback || "لا توجد قرينة تكتيكية مباشرة كافية للجزم بسبب محدد.") +
+          '</p>') +
+      (explanation.line
+        ? '<p class="best-move-explanation-line"><strong>تسلسل متوقع:</strong> ' +
+          escapeHtml(explanation.line) + '</p>'
+        : '') +
+      (explanation.note
+        ? '<p class="best-move-explanation-note">' + escapeHtml(explanation.note) + '</p>'
+        : '') +
+      '</section>'
+    : '<p class="best-move-pv"><strong>الخط الرئيسي:</strong> <span dir="ltr">' +
+      escapeHtml(pv) + '</span></p>';
   element.className = "best-move-result";
   element.innerHTML =
     '<div class="best-move-result-heading"><span>النقلة المختارة</span><strong class="best-move-uci" dir="ltr">' +
@@ -660,7 +686,7 @@ function renderBestMoveResult(result) {
       '<div><span>تقييم المحرك · من منظور صاحب الدور</span><strong dir="ltr">' + escapeHtml(score) + '</strong></div>' +
       '<div><span>عمق البحث الفعلي</span><strong dir="ltr">' + escapeHtml(result.depth || 0) + '</strong></div>' +
     '</div>' +
-    '<p class="best-move-pv"><strong>الخط الرئيسي:</strong> <span dir="ltr">' + escapeHtml(pv) + '</span></p>' +
+    explanationHtml +
     '<p class="best-move-fact"><strong>وقائع النقلة:</strong> ' + escapeHtml(result.reason || "لا توجد وقائع مباشرة إضافية.") +
       escapeHtml(promotionText) + '</p>' +
     '<p class="best-move-source">المصدر: ' + escapeHtml(result.source || "PyChess UCI") +
