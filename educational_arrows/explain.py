@@ -304,10 +304,16 @@ def build_move_explanation(
 
     reasons.extend(_protection_reasons(position, move, after))
 
+    score_warning = None
     if isinstance(score, dict) and score.get("kind") == "mate":
         value = score.get("value")
         if isinstance(value, int) and not isinstance(value, bool):
-            if value > 0:
+            if value == 0:
+                score_warning = (
+                    "نتيجة المات = 0 ملتبسة في هذا السياق؛ لم نستخدمها لتحديد "
+                    "الفائز أو لتفسير النقلة."
+                )
+            elif value > 0:
                 text = (
                     f"يشير تقييم البحث الحالي إلى مات لصالح صاحب الدور خلال "
                     f"{value} نقلة، عند عمق {depth}."
@@ -338,6 +344,7 @@ def build_move_explanation(
         ),
         "reasons": reasons,
         "fallback": fallback,
+        "scoreWarning": score_warning,
         "line": _describe_pv(position, pv or []),
         "note": (
             f"هذا شرح لنتيجة البحث عند عمق {depth}؛ الخط الرئيسي توقعٌ من المحرك "
