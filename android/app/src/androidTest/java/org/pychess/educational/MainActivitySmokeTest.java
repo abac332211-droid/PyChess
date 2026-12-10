@@ -48,10 +48,14 @@ public final class MainActivitySmokeTest {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             if (stream != null) {
                 try (InputStream input = stream) {
-                    input.transferTo(body);
+                    byte[] buffer = new byte[4096];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        body.write(buffer, 0, count);
+                    }
                 }
             }
-            String response = body.toString(StandardCharsets.UTF_8);
+            String response = new String(body.toByteArray(), StandardCharsets.UTF_8);
             assertTrue(
                 "Local Android HTTP health endpoint returned HTTP " + status + ": " + response,
                 status == 200 && response.contains("\"ok\": true")
