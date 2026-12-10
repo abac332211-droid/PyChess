@@ -83,18 +83,18 @@ jobs:
           # refuse -accel off unless TCG fallback is explicitly acknowledged.
           ANDROID_I_WANT_MY_TCG: "yes"
         with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          # TCG emulation is CPU-bound on hosted runners; provide a larger
-          # virtual device so WebView and Chaquopy do not contend for RAM/cores.
+          # The full API 35 Google APIs image repeatedly ANR'd core services
+          # under hosted TCG emulation. Google ATD is purpose-built to reduce
+          # emulator CPU/RAM use for instrumentation. Its API 30 x86 image is
+          # supported by this app's Python 3.11 x86 runtime ABI.
+          api-level: 30
+          target: google_atd
+          arch: x86
+          channel: canary
+          profile: pixel_2
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
-          # Configure resources through the action's supported inputs. The
-          # previous -cores flag in emulator-options did not change the
-          # action's own default cores: 2 setting on the hosted TCG runner.
-          cores: 4
-          ram-size: 4096M
+          cores: 2
+          ram-size: 2048M
           heap-size: 512M
           emulator-boot-timeout: 1200
           # The hosted TCG emulator lost ADB while the action was issuing its

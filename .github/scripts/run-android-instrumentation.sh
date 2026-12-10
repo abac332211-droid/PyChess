@@ -82,31 +82,58 @@ capture_failure_diagnostics() {
 
 trap 'capture_failure_diagnostics "$?"' EXIT
 
-echo "=== Waiting for Android device and Package Manager ==="
+echo "=== Waiting for stable Android Package Manager and Activity Manager ==="
 package_ready=0
-for attempt in $(seq 1 60); do
+ready_streak=0
+last_package_service=""
+last_activity_service=""
+last_package_probe=""
+last_activity_probe=""
+for attempt in $(seq 1 120); do
   device_state="$(adb get-state 2>/dev/null || true)"
   if [ "$device_state" = "device" ]; then
     booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-    package_service="$(adb shell service check package 2>/dev/null || true)"
-    if [ "$booted" = "1" ] && printf '%s' "$package_service" | grep -q "found"; then
-      if adb shell cmd package list packages >/dev/null 2>&1; then
+    last_package_service="$(adb shell service check package 2>/dev/null | tr -d '\r' || true)"
+    last_activity_service="$(adb shell service check activity 2>/dev/null | tr -d '\r' || true)"
+    last_package_probe="$(adb shell cmd package list packages com.android.shell 2>/dev/null | tr -d '\r' || true)"
+    last_activity_probe="$(adb shell am get-current-user 2>/dev/null | tr -d '\r' || true)"
+    if [ "$booted" = "1" ] \
+      && printf '%s' "$last_package_service" | grep -q "found" \
+      && printf '%s' "$last_activity_service" | grep -q "found" \
+      && printf '%s\n' "$last_package_probe" | grep -qx "package:com.android.shell" \
+      && [ "$last_activity_probe" = "0" ]; then
+      ready_streak=$((ready_streak + 1))
+      echo "Android core services responded successfully (${ready_streak}/4 consecutive probes)."
+      if [ "$ready_streak" -ge 4 ]; then
         package_ready=1
         break
       fi
+    else
+      ready_streak=0
+      echo "Android core services are not stable yet (attempt ${attempt}/120; adb state: ${device_state:-unavailable})."
     fi
+  else
+    ready_streak=0
+    echo "Android device is not connected (attempt ${attempt}/120; adb state: ${device_state:-unavailable})."
   fi
-  echo "Android is not ready (attempt ${attempt}/60; adb state: ${device_state:-unavailable})"
   sleep 5
 done
 
 if [ "$package_ready" -ne 1 ]; then
-  echo "Android Package Manager did not become ready; refusing to report zero tests as acceptance."
+  echo "Android Package Manager/Activity Manager did not remain healthy for four consecutive probes; refusing to report zero tests as acceptance."
+  echo "Last Package Manager state: ${last_package_service:-<no response>}"
+  echo "Last Activity Manager state: ${last_activity_service:-<no response>}"
+  echo "Last Package Manager probe: ${last_package_probe:-<no response>}"
+  echo "Last Activity Manager probe: ${last_activity_probe:-<no response>}"
   adb devices -l || true
   adb shell service list || true
   adb shell getprop sys.boot_completed || true
   exit 1
 fi
+
+# Recheck both system services immediately before package installation.
+adb shell cmd package list packages com.android.shell | grep -qx "package:com.android.shell"
+adb shell am get-current-user | grep -qx "0"
 
 echo "=== Emulator identity ==="
 adb devices -l
