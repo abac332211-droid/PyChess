@@ -259,11 +259,75 @@ function persistGameState() {
     return persistenceFailure("serialize", error);
   }
 
-  // Seed both slots on the first verified save. Later saves write the
-  // previously verified record to recovery before replacing the active slot.
-  const recoveryJSON = lastVerifiedGameJSON || serialized;
+  // Read the active slot before deciding whether this is a no-op verification
+  // or a real state transition. A read exception is never treated as absence.
+  const activeRead = readStorageItem(GAME_STORAGE_KEY);
+  if (!activeRead.ok) return persistenceFailure("read-active", activeRead.error);
+
   const recoveryRead = readStorageItem(RECOVERY_STORAGE_KEY);
   if (!recoveryRead.ok) return persistenceFailure("read-recovery", recoveryRead.error);
+
+  // Revalidating an unchanged active game must not rotate the recovery slot:
+  // it remains the previous verified snapshot until a different state is
+  // about to replace the active slot.
+  if (activeRead.value === serialized) {
+    if (recoveryRead.value === null) {
+      const seedWrite = writeStorageItem(RECOVERY_STORAGE_KEY, serialized);
+      if (!seedWrite.ok) {
+        return persistenceFailure("write-recovery-" + (seedWrite.stage || "failed"), seedWrite.error);
+      }
+    } else {
+      let existingRecovery = null;
+      try { existingRecovery = JSON.parse(recoveryRead.value); }
+      catch (_) { existingRecovery = null; }
+      if (!inspectSavedGameRecord(existingRecovery).structurallyValid) {
+        const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
+        if (!archived.ok) {
+          recoveryStorageWritable = false;
+          return persistenceFailure("preserve-recovery", archived.error);
+        }
+        const seedWrite = writeStorageItem(RECOVERY_STORAGE_KEY, serialized);
+        if (!seedWrite.ok) {
+          return persistenceFailure("write-recovery-" + (seedWrite.stage || "failed"), seedWrite.error);
+        }
+      }
+    }
+
+    lastVerifiedGameJSON = serialized;
+    restoreSource = "active";
+    restoreRawJSON = serialized;
+    savedGameNeedsValidation = false;
+    state.storageNotice = null;
+    return {ok: true, stage: "already-committed", error: null};
+  }
+
+  // A changed game may only rotate recovery from a snapshot which already
+  // passed server verification. On a first save (no active slot), seed both
+  // slots from the newly verified snapshot. Never promote arbitrary raw active
+  // bytes into the recovery slot.
+  let recoveryJSON = lastVerifiedGameJSON;
+  if (!recoveryJSON && activeRead.value === null) {
+    recoveryJSON = serialized;
+  }
+  if (!recoveryJSON && restoreSource === "active" && restoreRawJSON !== null) {
+    recoveryJSON = restoreRawJSON;
+  }
+  if (!recoveryJSON && restoreSource === "recovery" && restoreRawJSON !== null) {
+    recoveryJSON = restoreRawJSON;
+  }
+  if (!recoveryJSON) {
+    return persistenceFailure(
+      "previous-active-unverified",
+      new Error("The previous active record has not been verified and cannot be promoted to recovery")
+    );
+  }
+
+  let parsedRecovery;
+  try { parsedRecovery = JSON.parse(recoveryJSON); }
+  catch (error) { return persistenceFailure("validate-recovery", error); }
+  if (!inspectSavedGameRecord(parsedRecovery).structurallyValid) {
+    return persistenceFailure("validate-recovery", new Error("The previous verified snapshot failed structural validation"));
+  }
 
   if (recoveryRead.value !== recoveryJSON) {
     if (recoveryRead.value !== null) {
@@ -279,17 +343,26 @@ function persistGameState() {
       }
     }
     const recoveryWrite = writeStorageItem(RECOVERY_STORAGE_KEY, recoveryJSON);
-    if (!recoveryWrite.ok) return persistenceFailure("write-recovery-" + (recoveryWrite.stage || "failed"), recoveryWrite.error);
-    let verifiedRecovery = null;
-    try { verifiedRecovery = JSON.parse(recoveryJSON); }
-    catch (error) { return persistenceFailure("validate-recovery", error); }
-    if (!inspectSavedGameRecord(verifiedRecovery).structurallyValid) {
-      return persistenceFailure("validate-recovery", new Error("The recovery snapshot is not structurally valid"));
+    if (!recoveryWrite.ok) {
+      return persistenceFailure("write-recovery-" + (recoveryWrite.stage || "failed"), recoveryWrite.error);
     }
   }
 
+  // Do not overwrite an active record whose raw bytes cannot be recovered.
+  // Corrupt/semantically invalid records are archived during restore/lock.
+  if (activeRead.value !== null && activeRead.value !== restoreRawJSON &&
+      activeRead.value !== lastVerifiedGameJSON && restoreSource !== "active" &&
+      restoreSource !== "recovery") {
+    return persistenceFailure(
+      "preserve-active",
+      new Error("The active record is not the verified source of the current game")
+    );
+  }
+
   const activeWrite = writeStorageItem(GAME_STORAGE_KEY, serialized);
-  if (!activeWrite.ok) return persistenceFailure("write-active-" + (activeWrite.stage || "failed"), activeWrite.error);
+  if (!activeWrite.ok) {
+    return persistenceFailure("write-active-" + (activeWrite.stage || "failed"), activeWrite.error);
+  }
   let activeRecord = null;
   try { activeRecord = JSON.parse(serialized); }
   catch (error) { return persistenceFailure("validate-active", error); }
@@ -1577,6 +1650,14 @@ async function refreshGameStatus() {
         "نتيجة المباراة المحفوظة لا تطابق نتيجة إعادة التحقق من المحرك؛ احتُفظ بالوضعية والسجل والنتيجة الأصلية للدراسة فقط."
       );
       return;
+    }
+
+    // Capture the exact source record only after server validation. This
+    // seeds the recovery baseline without rotating it on a no-op revalidation.
+    if (!lastVerifiedGameJSON &&
+        (restoreSource === "active" || restoreSource === "recovery") &&
+        typeof restoreRawJSON === "string") {
+      lastVerifiedGameJSON = restoreRawJSON;
     }
 
     // Only a successful server response changes the trust state. Keep
