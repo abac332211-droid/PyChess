@@ -809,6 +809,22 @@ async function analyzeSelected() {
     }, controller.signal);
     if (!isCurrentRequest(request, fenAtStart, modeAtStart, squareAtStart)) return;
     if (result.stale) return;
+    if (result.terminal) {
+      state.moves = [];
+      state.selectedMove = null;
+      $("move-count").textContent = "0";
+      $("analysis-depth").textContent = "لا يوجد بحث؛ الوضعية منتهية";
+      $("analysis-warning").textContent = result.terminalText || "انتهت المباراة؛ لا توجد نقلات للتحليل.";
+      $("analysis-warning").hidden = false;
+      $("move-list").className = "move-list empty";
+      $("move-list").textContent = result.terminalText || "انتهت المباراة؛ لا توجد نقلات للتحليل.";
+      $("move-detail").innerHTML =
+        '<div class="panel-title"><h2>حالة المباراة</h2></div><p class="empty-detail">' +
+        escapeHtml(result.terminalText || "انتهت المباراة.") + '</p>';
+      drawArrows();
+      $("status").textContent = result.terminalText || "انتهت المباراة.";
+      return;
+    }
     state.moves = result.moves || [];
     $("move-count").textContent = String(state.moves.length);
     $("analysis-depth").textContent = "عمق " + result.depth;
