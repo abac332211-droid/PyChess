@@ -414,6 +414,267 @@ def main():
             }
             v2_context.close()
 
+            # Persistence fault injection uses the browser's actual Storage API.
+            # These checks inspect raw localStorage bytes after each operation.
+            START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            seed_record = {
+                "fen": START_FEN,
+                "mode": "play",
+                "lastMove": None,
+                "history": [],
+                "startFen": START_FEN,
+                "gameStatus": None,
+                "gameClaim": None,
+                "playHistoryUnavailable": False,
+                "restoreNotice": None,
+            }
+            seed_raw = json.dumps(seed_record, separators=(",", ":"), ensure_ascii=False)
+
+            # QuotaExceededError writing the active slot leaves the active game
+            # and the recovery copy unchanged.
+            quota_context = browser.new_context()
+            quota_context.add_init_script(persistence_init_script(
+                active_raw=seed_raw, recovery_raw=seed_raw, fault="active-write"
+            ))
+            quota_page = quota_context.new_page()
+            quota_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            quota_snapshot = quota_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            quota_storage = quota_page.evaluate("""() => ({
+              active: window.__persistenceTest.raw('pychess.game.v2'),
+              recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
+            })""")
+            assert quota_snapshot["fen"] == START_FEN and quota_snapshot["history"] == [], quota_snapshot
+            assert quota_snapshot["gameVerified"] is True, quota_snapshot
+            assert quota_snapshot["storageNotice"] and "write-active" in quota_snapshot["storageNotice"], quota_snapshot
+            assert quota_storage == {"active": seed_raw, "recovery": seed_raw}, quota_storage
+            evidence["storage_quota_exceeded_active_write_preserved_last_good"] = True
+            quota_context.close()
+
+            # SecurityError on recovery write must prevent the active slot
+            # from being replaced.
+            recovery_write_context = browser.new_context()
+            recovery_write_context.add_init_script(persistence_init_script(
+                active_raw=seed_raw, recovery_raw=None, fault="recovery-write"
+            ))
+            recovery_write_page = recovery_write_context.new_page()
+            recovery_write_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            recovery_write_snapshot = recovery_write_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            recovery_write_storage = recovery_write_page.evaluate("""() => ({
+              active: window.__persistenceTest.raw('pychess.game.v2'),
+              recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
+            })""")
+            assert recovery_write_snapshot["gameVerified"] is True, recovery_write_snapshot
+            assert "write-recovery" in recovery_write_snapshot["storageNotice"], recovery_write_snapshot
+            assert recovery_write_storage == {"active": seed_raw, "recovery": None}, recovery_write_storage
+            evidence["storage_security_error_recovery_write_blocks_active_write"] = True
+            recovery_write_context.close()
+
+            # An active read failure is not treated as an empty slot. The
+            # verified recovery copy is displayed, while the unknown active
+            # key is left untouched.
+            active_read_context = browser.new_context()
+            active_read_context.add_init_script(persistence_init_script(
+                active_raw=seed_raw, recovery_raw=seed_raw, fault="active-read"
+            ))
+            active_read_page = active_read_context.new_page()
+            active_read_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            active_read_snapshot = active_read_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            active_read_storage = active_read_page.evaluate("""() => ({
+              active: window.__persistenceTest.raw('pychess.game.v2'),
+              recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
+            })""")
+            assert active_read_snapshot["fen"] == START_FEN, active_read_snapshot
+            assert active_read_snapshot["gameVerified"] is True, active_read_snapshot
+            assert "preserve-active" in active_read_snapshot["storageNotice"], active_read_snapshot
+            assert active_read_storage == {"active": seed_raw, "recovery": seed_raw}, active_read_storage
+            evidence["storage_active_read_security_error_uses_recovery_without_overwrite"] = True
+            active_read_context.close()
+
+            # A recovery read failure blocks all writes even though the active
+            # record itself was readable and the server validated its history.
+            recovery_read_context = browser.new_context()
+            recovery_read_context.add_init_script(persistence_init_script(
+                active_raw=seed_raw, recovery_raw=seed_raw, fault="recovery-read"
+            ))
+            recovery_read_page = recovery_read_context.new_page()
+            recovery_read_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            recovery_read_snapshot = recovery_read_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            recovery_read_storage = recovery_read_page.evaluate("""() => ({
+              active: window.__persistenceTest.raw('pychess.game.v2'),
+              recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
+            })""")
+            assert recovery_read_snapshot["gameVerified"] is True, recovery_read_snapshot
+            assert "read-recovery" in recovery_read_snapshot["storageNotice"], recovery_read_snapshot
+            assert recovery_read_storage == {"active": seed_raw, "recovery": seed_raw}, recovery_read_storage
+            evidence["storage_recovery_read_security_error_does_not_replace_active"] = True
+            recovery_read_context.close()
+
+            # After an active write, a deliberately mismatching read-back must
+            # not replace the last server-verified recovery record.
+            readback_context = browser.new_context()
+            readback_context.add_init_script(persistence_init_script(
+                active_raw=seed_raw, recovery_raw=seed_raw
+            ))
+            readback_page = readback_context.new_page()
+            readback_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            readback_page.evaluate("() => window.__persistenceTest.setFault('active-readback')")
+            readback_page.locator("#sq-e2").click()
+            readback_page.locator("#sq-e4 .legal-dot").wait_for(timeout=30000)
+            readback_page.locator("#sq-e4").click()
+            readback_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
+                "return s.history && s.history.length === 2 && s.storageNotice; }",
+                timeout=120000,
+            )
+            readback_snapshot = readback_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            readback_storage = readback_page.evaluate("""() => ({
+              active: JSON.parse(window.__persistenceTest.raw('pychess.game.v2')),
+              recovery: JSON.parse(window.__persistenceTest.raw('pychess.game.recovery.v1')
+            })""")
+            assert len(readback_snapshot["history"]) == 2, readback_snapshot
+            assert readback_snapshot["storageNotice"], readback_snapshot
+            assert readback_storage["active"]["history"] != [], readback_storage
+            assert readback_storage["recovery"]["history"] == [], readback_storage
+            assert readback_storage["recovery"]["fen"] == START_FEN, readback_storage
+            evidence["storage_readback_mismatch_keeps_previous_recovery"] = True
+            readback_context.close()
+
+            # Corrupt JSON and a legal-looking but illegal UCI history are
+            # preserved byte-for-byte. A structurally sound recovery record is
+            # independently revalidated before becoming the active game.
+            illegal_history_raw = json.dumps({
+                **seed_record,
+                "history": ["e2e5"],
+            }, separators=(",", ":"))
+            for case_name, bad_active in (
+                ("malformed-json", "{broken-json"),
+                ("illegal-history", illegal_history_raw),
+            ):
+                fallback_context = browser.new_context()
+                fallback_context.add_init_script(persistence_init_script(
+                    active_raw=bad_active, recovery_raw=seed_raw
+                ))
+                fallback_page = fallback_context.new_page()
+                fallback_page.goto(base_url + "/?test=1", wait_until="networkidle")
+                fallback_page.wait_for_function(
+                    "() => window.__PYCHESS_TEST__.snapshot().gameVerified === true",
+                    timeout=30000,
+                )
+                fallback_snapshot = fallback_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                fallback_storage = fallback_page.evaluate("""() => ({
+                  active: JSON.parse(window.__persistenceTest.raw('pychess.game.v2')),
+                  recovery: JSON.parse(window.__persistenceTest.raw('pychess.game.recovery.v1')),
+                  corrupt: window.__persistenceTest.raw('pychess.game.corrupt.v1')
+                })""")
+                assert fallback_snapshot["fen"] == START_FEN, fallback_snapshot
+                assert fallback_snapshot["history"] == [], fallback_snapshot
+                assert fallback_storage["corrupt"] == bad_active, fallback_storage
+                assert fallback_storage["active"]["history"] == [], fallback_storage
+                assert fallback_storage["recovery"]["history"] == [], fallback_storage
+                evidence["recovery_fallback_" + case_name] = True
+                fallback_context.close()
+
+            # Failure to read the legacy key is not interpreted as absence
+            # and does not delete the old Android/Web record.
+            legacy_raw = json.dumps({
+                "fen": START_FEN,
+                "mode": "play",
+                "lastMove": {"from": "e2", "to": "e4"},
+            }, separators=(",", ":"))
+            legacy_read_context = browser.new_context()
+            legacy_read_context.add_init_script(persistence_init_script(
+                legacy_raw=legacy_raw, fault="legacy-read"
+            ))
+            legacy_read_page = legacy_read_context.new_page()
+            legacy_read_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            legacy_read_snapshot = legacy_read_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            legacy_read_storage = legacy_read_page.evaluate("""() => ({
+              v1: window.__persistenceTest.raw('pychess.game.v1'),
+              v2: window.__persistenceTest.raw('pychess.game.v2')
+            })""")
+            assert legacy_read_snapshot["fen"] == START_FEN, legacy_read_snapshot
+            assert legacy_read_storage == {"v1": legacy_raw, "v2": None}, legacy_read_storage
+            evidence["storage_legacy_read_failure_keeps_v1"] = True
+            legacy_read_context.close()
+
+            # HTTP 500/504 and a disconnected fetch are service failures, not
+            # data corruption. They do not change the exact stored bytes.
+            for fault_name in ("status-500", "status-504", "network-error"):
+                service_context = browser.new_context()
+                service_context.add_init_script(persistence_init_script(
+                    active_raw=seed_raw, recovery_raw=seed_raw, fault=fault_name
+                ))
+                service_page = service_context.new_page()
+                service_page.goto(base_url + "/?test=1", wait_until="networkidle")
+                service_snapshot = service_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                service_storage = service_page.evaluate("""() => ({
+                  active: window.__persistenceTest.raw('pychess.game.v2'),
+                  recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
+                })""")
+                assert service_snapshot["gameVerified"] is False, service_snapshot
+                assert service_snapshot["fen"] == START_FEN and service_snapshot["history"] == [], service_snapshot
+                assert service_storage == {"active": seed_raw, "recovery": seed_raw}, service_storage
+                service_page.evaluate("""() => {
+                  window.__persistenceTest.setFault('');
+                  return window.__PYCHESS_TEST__.retryStatus();
+                }""")
+                retried_snapshot = service_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                assert retried_snapshot["gameVerified"] is True, retried_snapshot
+                assert retried_snapshot["history"] == [], retried_snapshot
+                evidence["transient_" + fault_name + "_retry_succeeded_without_data_loss"] = True
+
+                # A failed engine play response must also leave the current
+                # move, FEN and both storage records unchanged.
+                service_page.evaluate("() => window.__persistenceTest.setFault('play-502')")
+                service_page.locator("#sq-e2").click()
+                service_page.locator("#sq-e4 .legal-dot").wait_for(timeout=30000)
+                service_page.locator("#sq-e4").click()
+                service_page.wait_for_function(
+                    "() => document.querySelector('#status').textContent.includes('engine unavailable')",
+                    timeout=30000,
+                )
+                engine_snapshot = service_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                engine_storage = service_page.evaluate("""() => ({
+                  active: window.__persistenceTest.raw('pychess.game.v2'),
+                  recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
+                })""")
+                assert engine_snapshot["fen"] == START_FEN and engine_snapshot["history"] == [], engine_snapshot
+                assert engine_storage == {"active": seed_raw, "recovery": seed_raw}, engine_storage
+                evidence["engine_502_keeps_previous_game_memory_and_storage_" + fault_name] = True
+                service_context.close()
+
+            # A late 400 response from an older request must not lock or modify
+            # the state already accepted by a newer successful request.
+            stale_context = browser.new_context()
+            stale_context.add_init_script(persistence_init_script(
+                active_raw=seed_raw, recovery_raw=seed_raw, fault="stale-first"
+            ))
+            stale_page = stale_context.new_page()
+            stale_page.goto(base_url + "/?test=1", wait_until="domcontentloaded")
+            stale_page.wait_for_function(
+                "() => sessionStorage.getItem('__pychess_status_held') === '1'",
+                timeout=15000,
+            )
+            stale_page.evaluate("""() => {
+              window.__persistenceTest.setFault('');
+              return window.__PYCHESS_TEST__.retryStatus();
+            }""")
+            fresh_snapshot = stale_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert fresh_snapshot["gameVerified"] is True, fresh_snapshot
+            stale_page.evaluate("() => window.__releaseOldStatus()")
+            stale_page.wait_for_timeout(200)
+            after_stale_snapshot = stale_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            after_stale_storage = stale_page.evaluate("""() => ({
+              active: JSON.parse(window.__persistenceTest.raw('pychess.game.v2')),
+              recovery: JSON.parse(window.__persistenceTest.raw('pychess.game.recovery.v1'))
+            })""")
+            assert after_stale_snapshot["gameVerified"] is True, after_stale_snapshot
+            assert after_stale_snapshot["mode"] == "play", after_stale_snapshot
+            assert after_stale_storage["active"]["history"] == [], after_stale_storage
+            assert after_stale_storage["recovery"]["history"] == [], after_stale_storage
+            evidence["stale_validation_response_ignored"] = True
+            stale_context.close()
+
             # Full-position recommendation must work with no selected piece,
             # return a matching legal PV, and draw its own distinct arrow.
             page.locator("#depth").select_option("2")
