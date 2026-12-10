@@ -88,6 +88,10 @@ jobs:
           # virtual device so WebView and Chaquopy do not contend for RAM/cores.
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -memory 4096 -cores 4
           emulator-boot-timeout: 1200
+          # The hosted TCG emulator lost ADB while the action was issuing its
+          # post-boot animation-scale commands. Tests use bounded waits, so do
+          # not add those non-essential ADB writes before instrumentation.
+          disable-animations: false
           working-directory: android
           # The action splits its script input into separate shell commands.
           # Keep this as one invocation; the multiline logic lives in the file.
