@@ -422,7 +422,7 @@ def main():
 
             # Persistence fault injection uses the browser's actual Storage API.
             # These checks inspect raw localStorage bytes after each operation.
-            START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1"
             seed_record = {
                 "fen": START_FEN,
                 "mode": "play",
@@ -525,9 +525,9 @@ def main():
             readback_page = readback_context.new_page()
             readback_page.goto(base_url + "/?test=1", wait_until="networkidle")
             readback_page.evaluate("() => window.__persistenceTest.setFault('active-readback')")
-            readback_page.locator("#sq-e2").click()
-            readback_page.locator("#sq-e4 .legal-dot").wait_for(timeout=30000)
-            readback_page.locator("#sq-e4").click()
+            readback_page.locator("#sq-d2").click()
+            readback_page.locator("#sq-d4 .legal-dot").wait_for(timeout=30000)
+            readback_page.locator("#sq-d4").click()
             readback_page.wait_for_function(
                 "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
                 "return s.history && s.history.length === 2 && s.storageNotice; }",
@@ -606,7 +606,7 @@ def main():
 
             # HTTP 500/504 and a disconnected fetch are service failures, not
             # data corruption. They do not change the exact stored bytes.
-            for fault_name in ("status-500", "status-504", "network-error"):
+            for fault_name in ("status-500", "status-504", "status-timeout", "network-error"):
                 service_context = browser.new_context()
                 service_context.add_init_script(persistence_init_script(
                     active_raw=seed_raw, recovery_raw=seed_raw, fault=fault_name
@@ -633,9 +633,9 @@ def main():
                 # A failed engine play response must also leave the current
                 # move, FEN and both storage records unchanged.
                 service_page.evaluate("() => window.__persistenceTest.setFault('play-502')")
-                service_page.locator("#sq-e2").click()
-                service_page.locator("#sq-e4 .legal-dot").wait_for(timeout=30000)
-                service_page.locator("#sq-e4").click()
+                service_page.locator("#sq-d2").click()
+                service_page.locator("#sq-d4 .legal-dot").wait_for(timeout=30000)
+                service_page.locator("#sq-d4").click()
                 service_page.wait_for_function(
                     "() => document.querySelector('#status').textContent.includes('engine unavailable')",
                     timeout=30000,
