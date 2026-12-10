@@ -364,10 +364,17 @@ def main():
             # A selected-piece request must stop on a fivefold automatic draw,
             # even though the root board still has legal knight moves.
             repetition_history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 4
+            # Replaying 16 reversible plies returns to the same board, but
+            # the FEN counters are halfmove=16 and fullmove=9, not the
+            # original START_FEN counters. The test FEN must match exactly.
+            repetition_fen = (
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR "
+                "w KQkq - 16 9"
+            )
             page.evaluate(
                 "({fen, history, startFen}) => window.__PYCHESS_TEST__.setGameHistory("
                 "fen, history, 'teach', startFen)",
-                {"fen": START_FEN, "history": repetition_history, "startFen": START_FEN},
+                {"fen": repetition_fen, "history": repetition_history, "startFen": START_FEN},
             )
             page.locator("#sq-g1").click()
             wait_analysis(page)
