@@ -88,3 +88,12 @@ A Python-only workflow is not Android instrumentation evidence. APK assembly is
 not proof of successful application startup. Android release acceptance stays
 blocked until emulator instrumentation, physical-device coverage, and the
 separately reviewed release process are complete.
+
+
+## Instrumentation startup diagnosis — 10 December 2026
+
+The exact-head run [48526485695](https://github.com/abac332211-droid/PyChess/actions/runs/48526485695) built and installed both APKs, but Android killed the target process with `reason=6 (ANR)` and `description=bg anr: ... failed to complete startup state=empty`. The log shows AndroidJUnitRunner entering its default `TestRequestBuilder` class-path scan immediately before the process was killed. At the same time, emulator CPU pressure reached approximately 98–99%, and several unrelated system processes also recorded startup ANRs. The app Activity's `PyChessStartup` lifecycle logs and any test-start event were absent, so this run does not demonstrate that `MainActivity.onCreate`, Chaquopy startup, WebView initialization, or the engine caused the delay.
+
+The instrumentation wrapper now selects `org.pychess.educational.MainActivitySmokeTest` explicitly with AndroidJUnitRunner's `-e class` argument. This bypasses broad class-path test discovery while retaining the same end-to-end test assertions: Activity launch, embedded Python host readiness, loopback health endpoint, loaded Arabic WebView, depth-1 engine analysis, and bounded renderer recovery. The failure collector additionally records `dumpsys activity lastanr`, `data_app_anr` DropBox entries, and application memory state.
+
+This is a test-startup/hosted-emulator mitigation based on observed logs, not a claim that Android runtime acceptance has passed. The exact-head retry must still return a non-zero successful test count before the gate can pass.

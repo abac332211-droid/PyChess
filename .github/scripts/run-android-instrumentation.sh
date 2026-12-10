@@ -46,6 +46,18 @@ capture_failure_diagnostics() {
     adb shell dumpsys activity exit-info org.pychess.educational.debug.test
 
     echo
+    echo "=== Latest ActivityManager ANR ==="
+    adb shell dumpsys activity lastanr
+
+    echo
+    echo "=== Recent application ANR DropBox entries ==="
+    adb shell dumpsys dropbox --print data_app_anr
+
+    echo
+    echo "=== Application memory state ==="
+    adb shell dumpsys meminfo org.pychess.educational.debug
+
+    echo
     echo "=== Application package state ==="
     adb shell dumpsys package org.pychess.educational.debug
     adb shell dumpsys package org.pychess.educational.debug.test
@@ -113,7 +125,10 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb logcat -b all -c || true
 echo "=== Running AndroidJUnitRunner instrumentation ==="
 set +e
-adb shell am instrument -w -r org.pychess.educational.debug.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$report_dir/instrumentation.log"
+adb shell am instrument -w -r \
+  -e class org.pychess.educational.MainActivitySmokeTest \
+  org.pychess.educational.debug.test/androidx.test.runner.AndroidJUnitRunner 2>&1 \
+  | tee "$report_dir/instrumentation.log"
 instrumentation_status=${PIPESTATUS[0]}
 set -e
 
