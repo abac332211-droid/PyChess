@@ -10,6 +10,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -73,6 +74,7 @@ public final class MainActivity extends Activity {
     private void buildLoadingView() {
         rootView = new FrameLayout(this);
         rootView.setBackgroundColor(Color.WHITE);
+        applySystemBarInsets(rootView);
 
         progressBar = new ProgressBar(this);
         FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(
@@ -96,6 +98,36 @@ public final class MainActivity extends Activity {
         rootView.addView(progressBar, progressParams);
         rootView.addView(statusText, statusParams);
         setContentView(rootView);
+    }
+
+    private void applySystemBarInsets(View view) {
+        // targetSdk 35 apps run edge-to-edge on Android 15+. Keep the WebView
+        // and startup/error controls inside the usable display area rather than
+        // allowing system bars or a display cutout to cover the chessboard.
+        view.setOnApplyWindowInsetsListener((target, insets) -> {
+            int left;
+            int top;
+            int right;
+            int bottom;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.graphics.Insets safeArea = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                );
+                left = safeArea.left;
+                top = safeArea.top;
+                right = safeArea.right;
+                bottom = safeArea.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            target.setPadding(left, top, right, bottom);
+            return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+                ? WindowInsets.CONSUMED
+                : insets.consumeSystemWindowInsets();
+        });
     }
 
     private WebView createConfiguredWebView() {
