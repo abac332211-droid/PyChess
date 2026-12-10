@@ -52,6 +52,111 @@ def fake_move(uci, score, short, color="green", label="best"):
     }
 
 
+
+
+def persistence_init_script(active_raw=None, recovery_raw=None, legacy_raw=None, fault=""):
+    seed_lines = []
+    for key, value in (
+        ("pychess.game.v2", active_raw),
+        ("pychess.game.recovery.v1", recovery_raw),
+        ("pychess.game.v1", legacy_raw),
+    ):
+        if value is not None:
+            seed_lines.append(
+                "nativeSet.call(localStorage, " + json.dumps(key) + ", " + json.dumps(value) + ");"
+            )
+    seed = "\n".join(seed_lines)
+    return f"""(() => {{
+      const nativeGet = Storage.prototype.getItem;
+      const nativeSet = Storage.prototype.setItem;
+      if (nativeGet.call(sessionStorage, '__pychess_persist_seeded') !== '1') {{
+        {seed}
+        nativeSet.call(sessionStorage, '__pychess_persist_seeded', '1');
+      }}
+      nativeSet.call(sessionStorage, '__pychess_persist_fault', {json.dumps(fault)});
+
+      Storage.prototype.getItem = function(key) {{
+        const activeFault = nativeGet.call(sessionStorage, '__pychess_persist_fault');
+        if (activeFault === 'active-read' && key === 'pychess.game.v2') {{
+          throw new DOMException('active storage unavailable', 'SecurityError');
+        }}
+        if (activeFault === 'recovery-read' && key === 'pychess.game.recovery.v1') {{
+          throw new DOMException('recovery storage unavailable', 'SecurityError');
+        }}
+        if (activeFault === 'legacy-read' && key === 'pychess.game.v1') {{
+          throw new DOMException('legacy storage unavailable', 'SecurityError');
+        }}
+        if (activeFault === 'active-readback' &&
+            key === 'pychess.game.v2' &&
+            nativeGet.call(sessionStorage, '__pychess_active_written') === '1') {{
+          return '{{"readback":"mismatch"}}';
+        }}
+        return nativeGet.call(this, key);
+      }};
+
+      Storage.prototype.setItem = function(key, value) {{
+        const activeFault = nativeGet.call(sessionStorage, '__pychess_persist_fault');
+        if (activeFault === 'active-write' && key === 'pychess.game.v2') {{
+          throw new DOMException('quota reached', 'QuotaExceededError');
+        }}
+        if (activeFault === 'recovery-write' && key === 'pychess.game.recovery.v1') {{
+          throw new DOMException('storage denied', 'SecurityError');
+        }}
+        const result = nativeSet.call(this, key, value);
+        if (activeFault === 'active-readback' && key === 'pychess.game.v2') {{
+          nativeSet.call(sessionStorage, '__pychess_active_written', '1');
+        }}
+        return result;
+      }};
+
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = async (input, init = {{}}) => {{
+        const url = typeof input === 'string' ? input : input.url;
+        const activeFault = nativeGet.call(sessionStorage, '__pychess_persist_fault');
+        if (url === '/api/status') {{
+          if (activeFault === 'status-500') {{
+            return new Response(JSON.stringify({{error:'temporary server failure'}}), {{
+              status:500, headers:{{'Content-Type':'application/json'}}
+            }});
+          }}
+          if (activeFault === 'status-504') {{
+            return new Response(JSON.stringify({{error:'status timeout'}}), {{
+              status:504, headers:{{'Content-Type':'application/json'}}
+            }});
+          }}
+          if (activeFault === 'network-error') {{
+            throw new TypeError('simulated network disconnect');
+          }}
+          if (activeFault === 'stale-first' &&
+              nativeGet.call(sessionStorage, '__pychess_status_held') !== '1') {{
+            nativeSet.call(sessionStorage, '__pychess_status_held', '1');
+            return new Promise(resolve => {{
+              window.__releaseOldStatus = () => resolve(new Response(
+                JSON.stringify({{error:'late invalid response'}}),
+                {{status:400, headers:{{'Content-Type':'application/json'}}}}
+              ));
+            }});
+          }}
+        }}
+        if (url === '/api/play' && activeFault === 'play-502') {{
+          return new Response(JSON.stringify({{error:'engine unavailable'}}), {{
+            status:502, headers:{{'Content-Type':'application/json'}}
+          }});
+        }}
+        return nativeFetch(input, init);
+      }};
+
+      window.__persistenceTest = Object.freeze({{
+        setFault(value) {{
+          nativeSet.call(sessionStorage, '__pychess_persist_fault', value || '');
+        }},
+        raw(key) {{
+          return nativeGet.call(localStorage, key);
+        }}
+      }});
+    }})();"""
+
+
 def main():
     port = int(os.environ.get("PCHESS_PORT", "8765"))
     base_url = f"http://127.0.0.1:{port}"
