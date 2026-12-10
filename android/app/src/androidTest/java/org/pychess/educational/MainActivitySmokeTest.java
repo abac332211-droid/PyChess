@@ -140,16 +140,18 @@ public final class MainActivitySmokeTest {
             assertNotNull("Initial WebView was not created after the embedded host became ready",
                 retainedWebView.get());
 
-            CountDownLatch completed = new CountDownLatch(1);
-            AtomicReference<String> result = new AtomicReference<>("");
+            AtomicReference<String> result = new AtomicReference<>(null);
             activity.runOnUiThread(() -> {
-                WebView webView = activity.getGameWebView();
-                if (webView == null) {
+                WebView activeWebView = activity.getGameWebView();
+                if (activeWebView == null) {
                     result.set("webView=null");
-                    completed.countDown();
                     return;
                 }
-                webView.evaluateJavascript(
+                // evaluateJavascript returns the immediate JavaScript value; it
+                // does not await a returned Promise. Store the eventual result
+                // in the page and poll it from Java instead.
+                activeWebView.evaluateJavascript(
+                    "window.__PYCHESS_ANDROID_SMOKE_RESULT__ = null;" +
                     "(async () => {" +
                     " const health = await fetch('/api/health').then(r => r.json());" +
                     " const analysis = await fetch('/api/analyze', {" +
@@ -178,18 +180,50 @@ public final class MainActivitySmokeTest {
                     "         comparisonMethod: bestMove.comparison ? bestMove.comparison.method : null," +
                     "         comparisonDepth: bestMove.comparison ? bestMove.comparison.depth : 0," +
                     "         bestMoveDepth: bestMove.depth};" +
-                    "})()",
-                    value -> {
-                        result.set(value == null ? "" : value);
-                        completed.countDown();
-                    }
+                    "})().then(value => {" +
+                    " window.__PYCHESS_ANDROID_SMOKE_RESULT__ = JSON.stringify(value);" +
+                    "}).catch(error => {" +
+                    " window.__PYCHESS_ANDROID_SMOKE_RESULT__ = JSON.stringify({" +
+                    "   error: String(error)," +
+                    "   stack: error && error.stack ? String(error.stack) : null" +
+                    " });" +
+                    "});",
+                    ignored -> { /* result is collected by the polling loop below */ }
                 );
             });
 
+            long apiDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(ENGINE_API_TIMEOUT_SECONDS);
+            while (System.nanoTime() < apiDeadline && result.get() == null) {
+                CountDownLatch probeCompleted = new CountDownLatch(1);
+                activity.runOnUiThread(() -> {
+                    WebView activeWebView = activity.getGameWebView();
+                    if (activeWebView == null) {
+                        result.set("webView=null");
+                        probeCompleted.countDown();
+                        return;
+                    }
+                    activeWebView.evaluateJavascript(
+                        "typeof window.__PYCHESS_ANDROID_SMOKE_RESULT__ === 'string'" +
+                        " ? window.__PYCHESS_ANDROID_SMOKE_RESULT__ : null",
+                        value -> {
+                            if (value != null && !"null".equals(value)) {
+                                result.set(value);
+                            }
+                            probeCompleted.countDown();
+                        }
+                    );
+                });
+                assertTrue(
+                    "Timed out while polling the asynchronous WebView/engine result",
+                    probeCompleted.await(5, TimeUnit.SECONDS)
+                );
+                if (result.get() == null) Thread.sleep(250);
+            }
             assertTrue(
                 "Embedded engine API did not return within "
                     + ENGINE_API_TIMEOUT_SECONDS + "s",
-                completed.await(ENGINE_API_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                result.get() != null
             );
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
