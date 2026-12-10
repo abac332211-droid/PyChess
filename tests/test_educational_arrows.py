@@ -193,7 +193,7 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertTrue(bridge.token_is_current(newer))
 
 
-    def test_arabic_explanation_detects_a_new_defender_that_prevents_a_free_knight_capture(self):
+    def test_arabic_explanation_reports_an_immediate_recapture_option_for_the_knight(self):
         fen = "4r2k/8/8/8/4N3/8/8/3Q3K w - - 0 1"
         position = Position(fen, strict_fen=True)
         move = uci_to_move(position, "d1e2")

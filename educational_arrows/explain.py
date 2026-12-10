@@ -43,10 +43,10 @@ def _position_with_turn(position: Position, turn: str) -> Position:
 
 
 def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[dict]]:
-    """List legal captures and whether the captured square can be recaptured.
+    """List legal captures and whether the captured piece can be recaptured.
 
-    En-passant is omitted because the captured pawn is not on the destination
-    square. Kings are never described as material targets.
+    En-passant is attributed to the captured pawn's square, while recaptures are
+    checked on the capturing pawn's landing square. Kings are never material targets.
     """
     cursor = _position_with_turn(position, attacker_turn)
     profiles: dict[str, list[dict]] = {}
