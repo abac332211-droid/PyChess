@@ -5,7 +5,7 @@ facts that can be checked by replaying legal moves from the supplied position.
 """
 from __future__ import annotations
 
-from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.position import Position, clone_position, move_to_uci, uci_to_move
 
 
 PIECE_NAMES = {
@@ -32,6 +32,8 @@ def _position_with_turn(position: Position, turn: str) -> Position:
     """
     if turn not in ("w", "b"):
         raise ValueError("Invalid side to move")
+    if turn == position.turn:
+        return clone_position(position)
     fields = position.to_fen().split()
     if turn != position.turn:
         # En-passant belongs only to the side currently to move. A hypothetical
@@ -78,7 +80,9 @@ def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[
         attacker = cursor.board[frm]
         undo = cursor.make_move(move)
         try:
-            recaptures = [
+            # A legal reply after an automatic game-ending draw is not a
+            # playable recapture in the game being explained.
+            recaptures = [] if cursor.automatic_draw_status() is not None else [
                 reply for reply in cursor.legal_moves()
                 if reply[1] == to
             ]
@@ -210,9 +214,12 @@ def _move_description(position: Position, move: tuple) -> tuple[str, bool, bool]
     undo = position.make_move(move)
     try:
         gives_check = position.in_check()
-        has_reply = position.has_legal_move()
-        is_mate = gives_check and not has_reply
-        is_stalemate = not gives_check and not has_reply
+        terminal_status = position.automatic_draw_status()
+        is_mate = terminal_status == "checkmate"
+        is_stalemate = terminal_status == "stalemate"
+        automatic_draw = terminal_status in (
+            "dead_position", "fivefold_repetition", "seventyfive_moves"
+        )
     finally:
         position.unmake_move(move, undo)
 
@@ -222,6 +229,13 @@ def _move_description(position: Position, move: tuple) -> tuple[str, bool, bool]
         action += " مع إعطاء كش"
     elif is_stalemate:
         action += " ويؤدي إلى جمود"
+    elif automatic_draw:
+        draw_text = {
+            "dead_position": "تعادل تلقائي لوضعية ميتة بحسب كاشف المحرك",
+            "fivefold_repetition": "تعادل تلقائي بالتكرار الخماسي",
+            "seventyfive_moves": "تعادل تلقائي بقاعدة الخمس والسبعين نقلة",
+        }[terminal_status]
+        action += " ويؤدي إلى " + draw_text
     return f"{side}: {action}.", gives_check, is_mate
 
 
@@ -229,9 +243,12 @@ def _describe_pv(position: Position, pv: list[str], max_plies: int = 6) -> str |
     """Translate a fully legal, sequential principal variation into Arabic."""
     if not isinstance(pv, list) or not pv or any(not isinstance(token, str) for token in pv):
         return None
-    cursor = Position(position.to_fen(), strict_fen=False)
+    cursor = clone_position(position)
     descriptions = []
     for index, token in enumerate(pv):
+        if cursor.automatic_draw_status() is not None:
+            # The game has ended; later legal-looking moves are not part of its PV.
+            return None
         move = uci_to_move(cursor, token)
         if move is None:
             # Never publish a plausible prefix of a PV whose later move is illegal.
@@ -255,13 +272,14 @@ def build_move_explanation(
     """Build concise, evidence-linked Arabic explanations for one legal move."""
     if not isinstance(move, tuple) or move not in position.legal_moves():
         raise ValueError("Explanation requires a legal move in the supplied position")
-    cursor = Position(position.to_fen(), strict_fen=False)
+    cursor = clone_position(position)
     move_uci = move_to_uci(move)
     description, gives_check, is_mate = _move_description(cursor, move)
-    after = Position(position.to_fen(), strict_fen=False)
+    after = clone_position(position)
     after.make_move(move)
 
     reasons: list[dict] = []
+    terminal_status = after.automatic_draw_status()
     if is_mate:
         reasons.append({
             "code": "checkmate",
@@ -272,6 +290,18 @@ def build_move_explanation(
             "code": "check",
             "text": "تعطي هذه النقلة كش؛ ويجب على الخصم إزالة الكش بنقلة قانونية قبل أي متابعة.",
         })
+    elif terminal_status == "stalemate":
+        reasons.append({
+            "code": "stalemate",
+            "text": "تؤدي هذه النقلة إلى جمود؛ لا يوجد كش، ولا يملك الطرف التالي أي نقلة قانونية.",
+        })
+    elif terminal_status in ("dead_position", "fivefold_repetition", "seventyfive_moves"):
+        draw_reasons = {
+            "dead_position": "تنهي هذه النقلة المباراة بتعادل تلقائي؛ صنّف المحرك الوضعية على أنها ميتة.",
+            "fivefold_repetition": "تنهي هذه النقلة المباراة بالتعادل التلقائي بسبب التكرار الخماسي.",
+            "seventyfive_moves": "تنهي هذه النقلة المباراة بالتعادل التلقائي وفق قاعدة الخمس والسبعين نقلة.",
+        }
+        reasons.append({"code": "automatic_draw", "text": draw_reasons[terminal_status]})
 
     frm, to, promotion = move
     moving_piece = position.board[frm]

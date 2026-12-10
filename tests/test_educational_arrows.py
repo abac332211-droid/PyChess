@@ -217,6 +217,36 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertEqual(result["pv"], [])
 
+    def test_best_move_payload_rejects_pv_continuation_after_fivefold_draw(self):
+        history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3
+        position = Position(START, strict_fen=True)
+        for token in history:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+        response = {
+            "bestmove": "g1f3",
+            "info": {
+                "depth": 4,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 12},
+                "pv": ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3"],
+            },
+        }
+        payload = {
+            "fen": position.to_fen(),
+            "startFen": START,
+            "history": history,
+            "depth": 4,
+        }
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = response
+            result = best_move_payload(payload)
+        self.assertEqual(result["uci"], "g1f3")
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["pv"], [])
+        self.assertIsNotNone(result["warning"])
+
     def test_best_move_payload_hides_ambiguous_mate_zero_score_and_pv(self):
         with patch("educational_arrows.server.ENGINE") as engine:
             engine.best_move_analysis.return_value = {
@@ -447,6 +477,45 @@ class EducationalArrowsTests(unittest.TestCase):
             position, move, pv=["d2d4", "d7d5"], depth=2
         )
         self.assertIsNone(explanation["line"])
+
+    def test_builder_hides_pv_that_continues_after_fivefold_repetition(self):
+        position = Position(START, strict_fen=True)
+        cycle = ["g1f3", "g8f6", "f3g1", "f6g8"]
+        for _ in range(3):
+            for token in cycle:
+                move = uci_to_move(position, token)
+                self.assertIsNotNone(move, token)
+                position.make_move(move)
+        selected = uci_to_move(position, "g1f3")
+        pv = cycle + ["g1f3"]
+        explanation = build_move_explanation(position, selected, pv=pv, depth=4)
+        self.assertIsNone(explanation["line"])
+
+    def test_move_causing_fivefold_repetition_is_identified_as_automatic_draw(self):
+        position = Position(START, strict_fen=True)
+        cycle = ["g1f3", "g8f6", "f3g1", "f6g8"]
+        for _ in range(3):
+            for token in cycle:
+                move = uci_to_move(position, token)
+                self.assertIsNotNone(move, token)
+                position.make_move(move)
+        for token in cycle[:3]:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+        final_move = uci_to_move(position, "f6g8")
+        self.assertIsNotNone(final_move)
+        explanation = build_move_explanation(position, final_move, pv=["f6g8"], depth=1)
+        self.assertIn("automatic_draw", [item["code"] for item in explanation["reasons"]])
+        self.assertIn("التكرار الخماسي", explanation["description"])
+
+    def test_move_causing_seventyfive_move_draw_is_identified(self):
+        position = Position("4k3/8/8/8/8/8/8/R3K3 w - - 149 75", strict_fen=True)
+        move = uci_to_move(position, "a1a2")
+        self.assertIsNotNone(move)
+        explanation = build_move_explanation(position, move, pv=["a1a2"], depth=1)
+        self.assertIn("automatic_draw", [item["code"] for item in explanation["reasons"]])
+        self.assertIn("الخمس والسبعين نقلة", explanation["description"])
 
     def test_builder_hides_entire_pv_when_a_later_ply_is_illegal(self):
         position = Position(START, strict_fen=True)

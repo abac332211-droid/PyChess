@@ -18,7 +18,7 @@ WEB_ROOT = ROOT / "web"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.position import Position, clone_position, move_to_uci, uci_to_move
 from educational_arrows.explain import build_move_explanation
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -1052,10 +1052,12 @@ def best_move_score_text(score: dict) -> str:
 
 
 def _validated_pv(position: Position, pv: list[str]) -> list[str]:
-    """Return only a sequentially legal PV from this exact root position."""
-    cursor = Position(position.to_fen(), strict_fen=True)
+    """Return only a sequentially legal PV that stops at any automatic result."""
+    cursor = clone_position(position)
     validated = []
     for token in pv:
+        if cursor.automatic_draw_status() is not None:
+            break
         if not isinstance(token, str):
             break
         move = uci_to_move(cursor, token)
