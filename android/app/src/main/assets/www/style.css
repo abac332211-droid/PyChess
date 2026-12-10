@@ -115,6 +115,18 @@ button, select { font: inherit; }
 .best-move-pv span { direction: ltr; unicode-bidi: isolate; display: inline; color: #433158; }
 .best-move-source { color: #82788e; font-size: 10px; }
 .best-move-warning { padding: 7px; border-radius: 6px; background: #fff5e5; color: #8b5c17; font-size: 11px; }
+.best-move-explanation {
+  margin-top: 11px; padding-top: 10px; border-top: 1px solid #e5dff0;
+  color: #433653; line-height: 1.85;
+}
+.best-move-explanation h3 { margin: 0 0 7px; font-size: 13px; color: #39274f; }
+.best-move-explanation-description { margin: 0 0 6px; color: #716481; font-size: 11px; }
+.best-move-explanation ul { margin: 6px 0; padding-inline-start: 19px; }
+.best-move-explanation li { margin: 5px 0; font-size: 12px; }
+.best-move-explanation-fallback { margin: 0; color: #756d7e; font-size: 12px; }
+.best-move-explanation-line { margin: 8px 0 0; padding: 8px; border-radius: 7px; background: #f3eff8; color: #48375d; font-size: 11px; }
+.best-move-explanation-note { margin: 7px 0 0; color: #82788e; font-size: 10px; }
+
 .panel-block { border-top: 1px solid var(--line); padding: 14px 0; }
 .panel-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
 .panel-title h2, .play-help h2 { font-size: 15px; margin: 0; }
