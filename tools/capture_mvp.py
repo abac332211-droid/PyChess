@@ -348,9 +348,12 @@ def main():
             invalid_claim_snapshot = invalid_claim_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert invalid_claim_snapshot["mode"] == "teach", invalid_claim_snapshot
             assert invalid_claim_snapshot["playHistoryUnavailable"] is True, invalid_claim_snapshot
-            assert invalid_claim_snapshot["gameStatus"] is None, invalid_claim_snapshot
+            assert invalid_claim_snapshot["gameStatus"] == "threefold_repetition", invalid_claim_snapshot
+            assert invalid_claim_snapshot["gameClaim"] == {"claim": "threefold_repetition", "move": None}, invalid_claim_snapshot
             assert invalid_claim_snapshot["history"] == [], invalid_claim_snapshot
-            evidence["v2_unverified_claim_locked"] = True
+            invalid_claim_raw = invalid_claim_page.evaluate("() => localStorage.getItem('pychess.game.v2')")
+            assert json.loads(invalid_claim_raw)["gameClaim"]["claim"] == "threefold_repetition"
+            evidence["v2_unverified_claim_locked_without_erasing_result"] = True
             invalid_claim_context.close()
 
             # An unverified automatic terminal result is also rejected.
@@ -374,9 +377,11 @@ def main():
             invalid_terminal_snapshot = invalid_terminal_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert invalid_terminal_snapshot["mode"] == "teach", invalid_terminal_snapshot
             assert invalid_terminal_snapshot["playHistoryUnavailable"] is True, invalid_terminal_snapshot
-            assert invalid_terminal_snapshot["gameStatus"] is None, invalid_terminal_snapshot
+            assert invalid_terminal_snapshot["gameStatus"] == "fivefold_repetition", invalid_terminal_snapshot
             assert invalid_terminal_snapshot["history"] == [], invalid_terminal_snapshot
-            evidence["v2_unverified_automatic_result_locked"] = True
+            invalid_terminal_raw = invalid_terminal_page.evaluate("() => localStorage.getItem('pychess.game.v2')")
+            assert json.loads(invalid_terminal_raw)["gameStatus"] == "fivefold_repetition"
+            evidence["v2_unverified_automatic_result_locked_without_erasing_result"] = True
             invalid_terminal_context.close()
 
             # A v2 board in play mode without a replayable history must also remain study-only.
