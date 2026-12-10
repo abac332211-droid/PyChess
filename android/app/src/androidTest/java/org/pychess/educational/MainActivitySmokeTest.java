@@ -251,7 +251,10 @@ public final class MainActivitySmokeTest {
                     " if (!reset) return 'reset-unavailable';" +
                     " reset.click();" +
                     " const depth = document.getElementById('depth');" +
-                    " if (depth) { depth.value = '1'; depth.dispatchEvent(new Event('change', {bubbles:true})); }" +
+                    " if (!depth) return 'depth-unavailable';" +
+                    " depth.value = '2';" +
+                    " if (depth.value !== '2') return 'depth-option-unavailable';" +
+                    " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
                     " const button = document.getElementById('best-move-button');" +
                     " if (!button || button.disabled) return 'button-unavailable';" +
                     " button.click();" +
