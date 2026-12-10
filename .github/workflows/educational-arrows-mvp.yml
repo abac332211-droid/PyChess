@@ -62,7 +62,7 @@ jobs:
       - name: Install pinned reference test dependency
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Compile all Python sources
-        run: python -m compileall -q engine.py pychess_engine educational_arrows tests
+        run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
       - name: TT history benchmark (baseline or post-fix)
         env:
           PYCHESS_EVENT_SHA: ${{ github.sha }}
