@@ -766,7 +766,7 @@ def main():
             ]
             for terminal_status, terminal_message in terminal_cases:
                 page.evaluate("""({fen, status, message}) => {
-                  window.__PYCHESS_TEST__.setPosition(fen, 'play');
+                  window.__PYCHESS_TEST__.setGameHistory(fen, [], 'play');
                   window.__terminalPayload = {
                     fen, engineMove:'b8c6', status, message
                   };
