@@ -89,55 +89,9 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -memory 4096 -cores 4
           emulator-boot-timeout: 1200
           working-directory: android
-          script: |
-            set -euo pipefail
-            echo "=== Waiting for Android package manager ==="
-            package_ready=0
-            for attempt in $(seq 1 60); do
-              booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-              if [ "$booted" = "1" ] && adb shell cmd package list packages >/dev/null 2>&1; then
-                package_ready=1
-                break
-              fi
-              echo "Android package manager is not ready (attempt ${attempt}/60)"
-              sleep 5
-            done
-            if [ "$package_ready" -ne 1 ]; then
-              echo "Android package manager did not become ready; refusing to report zero tests as acceptance."
-              adb devices -l || true
-              adb shell service list || true
-              adb shell getprop sys.boot_completed || true
-              exit 1
-            fi
-            echo "=== Emulator identity ==="
-            adb devices -l
-            adb shell getprop ro.build.version.sdk
-            adb shell getprop ro.build.version.codename
-            echo "=== Android WebView provider ==="
-            adb shell dumpsys webviewupdate || true
-            adb shell dumpsys package com.google.android.webview | grep -m 1 -E 'versionName|versionCode' || true
-            echo "=== Installing APKs directly with adb (bypass Gradle UTP split-installer failure) ==="
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            echo "=== Running AndroidJUnitRunner instrumentation ==="
-            mkdir -p app/build/reports/manualInstrumentation
-            set +e
-            adb shell am instrument -w -r org.pychess.educational.debug.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee app/build/reports/manualInstrumentation/instrumentation.log
-            instrumentation_status=${PIPESTATUS[0]}
-            set -e
-            if [ "$instrumentation_status" -ne 0 ]; then
-              echo "Instrumentation process exited with status $instrumentation_status"
-              exit "$instrumentation_status"
-            fi
-            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=' app/build/reports/manualInstrumentation/instrumentation.log; then
-              echo "Android instrumentation reported a test or process failure."
-              exit 1
-            fi
-            if ! grep -Eq 'OK \([1-9][0-9]* tests?\)' app/build/reports/manualInstrumentation/instrumentation.log; then
-              echo "No successful non-zero Android test count was found; refusing to report zero tests as acceptance."
-              exit 1
-            fi
-            echo "Android instrumentation passed with a non-zero test count."
+          # The action splits its script input into separate shell commands.
+          # Keep this as one invocation; the multiline logic lives in the file.
+          script: bash ../.github/scripts/run-android-instrumentation.sh
 
       - name: Upload Android instrumentation reports
         if: always()
