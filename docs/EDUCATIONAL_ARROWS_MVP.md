@@ -1,4 +1,14 @@
-# PyChess Educational Arrows MVP
+# PyChess — Best Move Explanation MVP
+
+## Scope freeze — 10 December 2026
+
+The active explanatory scope is restricted to explaining the engine's **best move for the full position**. This is not a chess-tutor or lesson product.
+
+All curricula, lesson libraries, interactive exercises, student-answer evaluation, progressive hints, learner profiles, and progress tracking are paused. Do not add these capabilities to this MVP or PR #19.
+
+Permitted explanatory work is limited to verified move facts, the current full-position search result, its actual depth and validated PV, clear uncertainty boundaries, Arabic wording, and tests that establish those claims. Engine correctness, UCI reliability, and Android runtime work remain in scope because they underpin the best-move result.
+
+The binding decision is [EDUCATIONAL_SCOPE_DECISION_AR.md](EDUCATIONAL_SCOPE_DECISION_AR.md). The claim-level contract remains [EDUCATIONAL_EXPLANATION_POLICY_AR.md](../EDUCATIONAL_EXPLANATION_POLICY_AR.md).
 
 ## Scope
 
