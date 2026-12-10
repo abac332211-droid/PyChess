@@ -86,7 +86,13 @@ jobs:
           profile: pixel_6
           # TCG emulation is CPU-bound on hosted runners; provide a larger
           # virtual device so WebView and Chaquopy do not contend for RAM/cores.
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot -memory 4096 -cores 4
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          # Configure resources through the action's supported inputs. The
+          # previous -cores flag in emulator-options did not change the
+          # action's own default cores: 2 setting on the hosted TCG runner.
+          cores: 4
+          ram-size: 4096M
+          heap-size: 512M
           emulator-boot-timeout: 1200
           # The hosted TCG emulator lost ADB while the action was issuing its
           # post-boot animation-scale commands. Tests use bounded waits, so do
