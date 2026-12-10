@@ -193,6 +193,9 @@ function inspectSavedGameRecord(record) {
 }
 
 function preserveCorruptRecord(key, raw) {
+  if (typeof raw !== "string" || raw.length > 32 * 1024) {
+    return {ok: false, error: new Error("Corrupt record exceeds the bounded recovery archive limit; original key was left untouched")};
+  }
   const archiveKey = key === RECOVERY_STORAGE_KEY
     ? RECOVERY_CORRUPT_STORAGE_KEY
     : CORRUPT_STORAGE_KEY;
@@ -313,22 +316,55 @@ function reportPersistenceResult(result) {
 }
 
 function lockUntrustedSavedPlay(message) {
-  // Preserve the exact saved FEN, history, accepted claim and result. This is
-  // a study-only lock, not a migration or a save operation.
+  // Preserve the exact active record first. If its semantic validation fails,
+  // offer the independently stored previous verified snapshot and revalidate
+  // that snapshot before allowing play.
+  const failedSource = restoreSource;
+  const failedRaw = restoreRawJSON;
   state.gameVerified = false;
   state.playHistoryUnavailable = true;
   state.mode = "teach";
   state.claimOptions = [];
   state.restoreNotice = message;
   savedGameNeedsValidation = false;
-  if (restoreRawJSON !== null && (restoreSource === "active" || restoreSource === "recovery")) {
-    const key = restoreSource === "recovery" ? RECOVERY_STORAGE_KEY : GAME_STORAGE_KEY;
-    const archived = preserveCorruptRecord(key, restoreRawJSON);
+
+  if (failedRaw !== null && (failedSource === "active" || failedSource === "recovery")) {
+    const failedKey = failedSource === "recovery" ? RECOVERY_STORAGE_KEY : GAME_STORAGE_KEY;
+    const archived = preserveCorruptRecord(failedKey, failedRaw);
     if (!archived.ok) {
-      if (key === GAME_STORAGE_KEY) activeStorageWritable = false;
+      if (failedKey === GAME_STORAGE_KEY) activeStorageWritable = false;
       else recoveryStorageWritable = false;
     }
   }
+
+  if (failedSource === "active") {
+    const recoveryRead = readStorageItem(RECOVERY_STORAGE_KEY);
+    if (!recoveryRead.ok) {
+      recoveryStorageWritable = false;
+    } else if (recoveryRead.value !== null) {
+      let recoveryRecord = null;
+      try { recoveryRecord = JSON.parse(recoveryRead.value); }
+      catch (_) {
+        const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
+        if (!archived.ok) recoveryStorageWritable = false;
+      }
+      if (recoveryRecord && inspectSavedGameRecord(recoveryRecord).structurallyValid) {
+        const recoveryWarning =
+          "تعذر اعتماد المباراة النشطة: " + message +
+          " استُعيدت نسخة الاسترداد السابقة؛ لم تُحذف النسخة النشطة، ويجري التحقق من النسخة السابقة قبل السماح باللعب.";
+        if (loadV2Record(recoveryRecord, recoveryRead.value, "recovery", recoveryWarning)) {
+          savedGameNeedsValidation = true;
+          state.gameVerified = false;
+          state.playHistoryUnavailable = state.playHistoryUnavailable || !Array.isArray(state.history);
+          $("status").textContent = recoveryWarning;
+          renderBoard();
+          Promise.resolve().then(() => refreshGameStatus());
+          return;
+        }
+      }
+    }
+  }
+
   applySavedGameUi();
   renderBoard();
 }
@@ -387,6 +423,7 @@ function restoreGameState() {
 
   const activeRead = readStorageItem(GAME_STORAGE_KEY);
   let activeUnavailableNotice = null;
+  let activeStudyFallback = null;
   if (!activeRead.ok) {
     activeStorageWritable = false;
     activeUnavailableNotice = "تعذر الوصول إلى سجل المباراة النشط؛ لم نحذف أو نستبدل أي بيانات.";
@@ -398,17 +435,23 @@ function restoreGameState() {
       if (!archived.ok) activeStorageWritable = false;
       activeUnavailableNotice = "تعذر تحليل سجل المباراة النشط؛ احتُفظ بالنص الأصلي وحاولنا الاسترداد من النسخة الاحتياطية.";
     }
-    if (activeRecord && loadV2Record(activeRecord, activeRead.value, "active", null)) {
-      if (state.playHistoryUnavailable && state.restoreNotice) {
+    if (activeRecord) {
+      const activeCheck = inspectSavedGameRecord(activeRecord);
+      if (activeCheck.displayable && activeCheck.structurallyValid) {
+        loadV2Record(activeRecord, activeRead.value, "active", null);
+        return;
+      }
+      if (activeCheck.displayable) {
+        activeStudyFallback = {record: activeRecord, raw: activeRead.value};
         const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
         if (!archived.ok) activeStorageWritable = false;
+        activeUnavailableNotice =
+          "تعذر التحقق من بعض حقول المباراة النشطة؛ احتُفظ بالبيانات الأصلية، ونفحص الآن آخر نسخة استرداد سليمة.";
+      } else {
+        const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
+        if (!archived.ok) activeStorageWritable = false;
+        activeUnavailableNotice = "تعذر عرض سجل المباراة النشط أو التحقق من بنيته؛ احتُفظ بالبيانات الأصلية.";
       }
-      return;
-    }
-    if (activeRecord) {
-      const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
-      if (!archived.ok) activeStorageWritable = false;
-      activeUnavailableNotice = "تعذر عرض سجل المباراة النشط أو التحقق من بنيته؛ احتُفظ بالبيانات الأصلية.";
     }
   }
 
@@ -423,13 +466,28 @@ function restoreGameState() {
       if (!archived.ok) recoveryStorageWritable = false;
     }
     if (recoveryRecord) {
-      const warning = activeUnavailableNotice
-        ? activeUnavailableNotice + " استُعيدت نسخة الاسترداد الأقدم؛ لن تُعتمد إلا بعد إعادة التحقق من الخادم."
-        : "استُعيدت نسخة الاسترداد الأقدم؛ تعذر اعتماد السجل النشط، والنسخة المستعادة تحتاج إعادة تحقق.";
-      if (loadV2Record(recoveryRecord, recoveryRead.value, "recovery", warning)) return;
-      const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
-      if (!archived.ok) recoveryStorageWritable = false;
+      const recoveryCheck = inspectSavedGameRecord(recoveryRecord);
+      if (recoveryCheck.structurallyValid) {
+        const warning = activeUnavailableNotice
+          ? activeUnavailableNotice + " استُعيدت نسخة الاسترداد الأقدم؛ لن تُعتمد إلا بعد إعادة التحقق من الخادم."
+          : "استُعيدت نسخة الاسترداد الأقدم؛ تعذر اعتماد السجل النشط، والنسخة المستعادة تحتاج إعادة تحقق.";
+        if (loadV2Record(recoveryRecord, recoveryRead.value, "recovery", warning)) return;
+      } else {
+        const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
+        if (!archived.ok) recoveryStorageWritable = false;
+      }
     }
+  }
+
+  if (activeStudyFallback) {
+    loadV2Record(
+      activeStudyFallback.record,
+      activeStudyFallback.raw,
+      "active",
+      (activeUnavailableNotice || "تعذر التحقق من المباراة النشطة.") +
+        " لم توجد نسخة استرداد سابقة قابلة للاعتماد؛ احتُفظ بالوضعية للدراسة فقط."
+    );
+    return;
   }
 
   const legacyRead = readStorageItem(LEGACY_GAME_STORAGE_KEY);
@@ -607,7 +665,8 @@ function renderBoard() {
       : "";
   }
   const restoreNotice = state.restoreNotice;
-  if (restoreNotice && !state.gameStatus) $("status").textContent = restoreNotice;
+  if (state.storageNotice) $("status").textContent = state.storageNotice;
+  else if (restoreNotice && !state.gameStatus) $("status").textContent = restoreNotice;
   const pieces = fenPieces(state.fen);
   const legalTargets = new Set(state.mode === "play" ? state.legalMoves.map(m => m.to) : []);
   boardEl.innerHTML = "";
@@ -1431,7 +1490,7 @@ async function refreshGameStatus() {
     lockUntrustedSavedPlay("تاريخ النقلات غير مكتمل أو غير صالح؛ احتُفظ بالوضعية والسجل كما هما ومنعنا متابعة المباراة.");
     return;
   }
-  if (!savedGameNeedsValidation && state.gameVerified && !state.restoreNotice) return;
+  if (!savedGameNeedsValidation && state.gameVerified) return;
 
   const request = ++state.statusRequestId;
   const fen = state.fen;
@@ -1512,11 +1571,14 @@ async function refreshGameStatus() {
     if (savedStatus === null && !savedClaim) state.gameStatus = result.status;
     renderClaimOptions(state.claimOptions);
 
-    if (state.restoreNotice) {
-      state.restoreNotice = history === null
-        ? "تم التحقق من صلاحية الوضعية؛ بقي سجل النقلات غير متوفر، لذا يمكن الدراسة فقط."
-        : "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب.";
-      $("status").textContent = state.restoreNotice;
+    const verifiedNotice = state.restoreNotice;
+    state.restoreNotice = null;
+    if (verifiedNotice) {
+      $("status").textContent = history === null
+        ? "استُعيدت وضعية المباراة وتحقق الخادم من صحتها؛ لا يتوفر سجل نقلات كامل، لذا يمكن الدراسة فقط."
+        : (restoreSource === "recovery"
+          ? "استُعيدت نسخة الاسترداد السابقة والتحقق منها؛ النسخة النشطة الأحدث بقيت محفوظة للأرشفة ولم تُعتمد."
+          : "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب.");
     }
     if (state.gameStatus) $("status").textContent = terminalStatusText(state.gameStatus);
     else if (state.claimOptions.length) $("status").textContent = "تتوفر مطالبة قانونية بالتعادل؛ يمكنك المطالبة أو متابعة اللعب";
@@ -1605,7 +1667,7 @@ async function claimDraw() {
 }
 
 function setMode(mode) {
-  if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history) || !state.gameVerified)) {
+  if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history))) {
     $("status").textContent = state.restoreNotice ||
       "لا يمكن متابعة المباراة لأن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
     return;
