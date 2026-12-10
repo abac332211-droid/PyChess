@@ -7,6 +7,69 @@ report_dir="app/build/reports/manualInstrumentation"
 mkdir -p "$report_dir"
 exec > >(tee -a "$report_dir/runner.log") 2>&1
 
+capture_failure_diagnostics() {
+  local original_status="${1:-1}"
+  trap - EXIT
+
+  if [ "$original_status" -eq 0 ]; then
+    exit 0
+  fi
+
+  echo "=== Collecting Android failure diagnostics (exit status: $original_status) ==="
+  set +e
+
+  {
+    echo "=== Failure diagnostic timestamp (UTC) ==="
+    date -u +"%Y-%m-%dT%H:%M:%SZ"
+
+    echo
+    echo "=== ADB device state ==="
+    adb devices -l
+
+    echo
+    echo "=== Device identity and boot state ==="
+    adb shell getprop ro.build.fingerprint
+    adb shell getprop ro.build.version.sdk
+    adb shell getprop sys.boot_completed
+
+    echo
+    echo "=== Relevant processes ==="
+    adb shell ps -A | grep -E 'org\\.pychess|androidx\\.test|webview|chromium|chaquopy' || true
+
+    echo
+    echo "=== Activity process state ==="
+    adb shell dumpsys activity processes
+
+    echo
+    echo "=== Application process exit history ==="
+    adb shell dumpsys activity exit-info org.pychess.educational.debug
+    adb shell dumpsys activity exit-info org.pychess.educational.debug.test
+
+    echo
+    echo "=== Application package state ==="
+    adb shell dumpsys package org.pychess.educational.debug
+    adb shell dumpsys package org.pychess.educational.debug.test
+
+    echo
+    echo "=== WebView provider state ==="
+    adb shell dumpsys webviewupdate
+  } > "$report_dir/failure-device-state.log" 2>&1
+
+  adb logcat -b all -d -v threadtime -t 12000 \
+    > "$report_dir/failure-logcat.log" 2>&1
+  local logcat_status=$?
+
+  if [ "$logcat_status" -ne 0 ]; then
+    echo "adb logcat collection failed with status $logcat_status" \
+      >> "$report_dir/failure-device-state.log"
+  fi
+
+  echo "Android failure diagnostics written under $report_dir/"
+  exit "$original_status"
+}
+
+trap 'capture_failure_diagnostics "$?"' EXIT
+
 echo "=== Waiting for Android device and Package Manager ==="
 package_ready=0
 for attempt in $(seq 1 60); do
@@ -46,6 +109,8 @@ echo "=== Installing application and instrumentation APKs ==="
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
+# Keep the failure log focused on this instrumentation attempt, not emulator boot.
+adb logcat -b all -c || true
 echo "=== Running AndroidJUnitRunner instrumentation ==="
 set +e
 adb shell am instrument -w -r org.pychess.educational.debug.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$report_dir/instrumentation.log"
@@ -60,7 +125,7 @@ if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=' "$report_dir/instrume
   echo "Android instrumentation reported a test or process failure."
   exit 1
 fi
-if ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$report_dir/instrumentation.log"; then
+if ! grep -Eq 'OK \\([1-9][0-9]* tests?\\)' "$report_dir/instrumentation.log"; then
   echo "No successful non-zero Android test count was found; refusing to report zero tests as acceptance."
   exit 1
 fi
