@@ -29,6 +29,8 @@ The full python engine.py verify run requires the pinned chess==2.0.0 dependency
 
 The browser runner's dependencies are pinned and hash-locked in requirements-browser.txt for the Ubuntu x86_64 / CPython 3.12 CI evidence job. The CI installs verified wheels with --require-hashes --only-binary=:all:; Chromium is installed separately by Playwright. CI tests Python 3.11 and 3.12; only those versions are declared validated. The Chromium evidence job runs on Python 3.12 after the complete matrix passes.
 
+> **سياسة الشرح التعليمي (مرجع إلزامي):** [EDUCATIONAL_EXPLANATION_POLICY_AR.md](EDUCATIONAL_EXPLANATION_POLICY_AR.md). تحدد حدود الادعاءات، ودقة التفسير، وشروط اختبارات القبول.
+
 ## What is included
 
 - Select a piece belonging to the side to move and get its legal moves from Position.legal_moves().

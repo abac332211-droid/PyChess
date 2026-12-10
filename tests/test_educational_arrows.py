@@ -205,7 +205,9 @@ class EducationalArrowsTests(unittest.TestCase):
         ]
         self.assertTrue(protected)
         self.assertIn("الحصان", protected[0]["text"])
-        self.assertIn("يسترد القطعة المهاجمة", protected[0]["text"])
+        self.assertIn("يتيح أخذ القطعة المهاجمة", protected[0]["text"])
+        self.assertIn("لا يثبت أن التبادل رابح", protected[0]["text"])
+        self.assertNotIn("كسبًا مجانيًا", protected[0]["text"])
 
     def test_arabic_explanation_does_not_invent_a_tactical_reason(self):
         position = Position(START, strict_fen=True)
