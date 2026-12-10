@@ -132,7 +132,7 @@ public final class MainActivitySmokeTest {
                 loaded.get()
             );
 
-            scenario.onActivity(activity -> retainedWebView.set(activity.getGameWebView()));
+            scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
             assertNotNull("Initial WebView was not created after the embedded host became ready",
                 retainedWebView.get());
 
