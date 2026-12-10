@@ -325,7 +325,8 @@ def build_move_explanation(
                 )
             else:
                 text = "يشير تقييم البحث الحالي إلى مات ضد صاحب الدور في الوضعية الناتجة."
-            reasons.append({"code": "mate_evaluation", "text": text})
+            if value != 0:
+                reasons.append({"code": "mate_evaluation", "text": text})
 
     if not reasons:
         fallback = (
