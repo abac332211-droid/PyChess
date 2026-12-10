@@ -35,6 +35,7 @@ const state = {
   gameStatus: null,
   gameClaim: null,
   playHistoryUnavailable: false,
+  restoredFromRecovery: false,
   gameVerified: false,
   storageNotice: null,
   restoreNotice: null,
@@ -170,12 +171,14 @@ function inspectSavedGameRecord(record) {
   );
   const unavailableValid = record.playHistoryUnavailable === undefined ||
     typeof record.playHistoryUnavailable === "boolean";
+  const recoveredValid = record.restoredFromRecovery === undefined ||
+    typeof record.restoredFromRecovery === "boolean";
   const noticeValid = record.restoreNotice === undefined ||
     record.restoreNotice === null ||
     (typeof record.restoreNotice === "string" && record.restoreNotice.length <= 1200);
   const structurallyValid = fenValid && modeValid && historyValid &&
     startFenValid && claimValid && statusValid && lastMoveValid &&
-    unavailableValid && noticeValid;
+    unavailableValid && recoveredValid && noticeValid;
   return {
     displayable: fenValid,
     structurallyValid,
@@ -220,6 +223,7 @@ function snapshotGameState() {
       ? JSON.parse(JSON.stringify(state.gameClaim))
       : state.gameClaim,
     playHistoryUnavailable: Boolean(state.playHistoryUnavailable),
+    restoredFromRecovery: Boolean(state.restoredFromRecovery),
     restoreNotice: state.restoreNotice
   };
 }
@@ -391,6 +395,7 @@ function loadV2Record(record, raw, source, warning) {
   state.gameStatus = typeof record.gameStatus === "string" ? record.gameStatus : null;
   state.playHistoryUnavailable = Boolean(record.playHistoryUnavailable) ||
     !check.structurallyValid || !Array.isArray(state.history);
+  state.restoredFromRecovery = source === "recovery" || record.restoredFromRecovery === true;
   state.lastMove = check.lastMoveValid && record.lastMove
     ? {from: record.lastMove.from, to: record.lastMove.to}
     : (Array.isArray(state.history) && state.history.length
@@ -419,6 +424,7 @@ function restoreGameState() {
   recoveryStorageWritable = true;
   savedGameNeedsValidation = false;
   state.gameVerified = false;
+  state.restoredFromRecovery = false;
   state.storageNotice = null;
 
   const activeRead = readStorageItem(GAME_STORAGE_KEY);
@@ -1555,6 +1561,17 @@ async function refreshGameStatus() {
         return;
       }
     }
+    if (savedClaim && savedStatus !== null) {
+      const compatibleClaimStatuses = savedClaim.claim === "threefold_repetition"
+        ? ["threefold_repetition", "threefold_claim", "draw_claimed_by_engine"]
+        : ["fifty_moves", "fifty_moves_claim", "draw_claimed_by_engine"];
+      if (!compatibleClaimStatuses.includes(savedStatus)) {
+        lockUntrustedSavedPlay(
+          "نوع مطالبة التعادل المحفوظة لا يتوافق مع نتيجة المباراة؛ احتُفظ بالبيانات الأصلية ومنعنا متابعة اللعب."
+        );
+        return;
+      }
+    }
     if (!savedClaim && savedStatus !== null && result.status !== savedStatus) {
       lockUntrustedSavedPlay(
         "نتيجة المباراة المحفوظة لا تطابق نتيجة إعادة التحقق من المحرك؛ احتُفظ بالوضعية والسجل والنتيجة الأصلية للدراسة فقط."
@@ -1576,17 +1593,22 @@ async function refreshGameStatus() {
     renderClaimOptions(state.claimOptions);
 
     const verifiedNotice = state.restoreNotice;
-    const usedRecovery = restoreSource === "recovery";
-    state.restoreNotice = null;
+    const usedRecovery = state.restoredFromRecovery || restoreSource === "recovery";
     let verificationMessage = null;
-    if (verifiedNotice) {
-      verificationMessage = history === null
-        ? "استُعيدت وضعية المباراة وتحقق الخادم من صحتها؛ لا يتوفر سجل نقلات كامل، لذا يمكن الدراسة فقط."
-        : (usedRecovery
-          ? "استُعيدت نسخة الاسترداد السابقة والتحقق منها؛ النسخة النشطة الأحدث حُفظت للأرشفة ولم تُعتمد."
+    if (usedRecovery) {
+      verificationMessage =
+        "هذه المباراة مستعادة من نسخة الاسترداد السابقة بعد تعذر التحقق من النسخة النشطة الأحدث؛ احتُفظ بالبيانات الأحدث في الأرشيف.";
+      state.restoredFromRecovery = true;
+      state.restoreNotice = verificationMessage;
+    } else {
+      state.restoreNotice = null;
+      if (verifiedNotice) {
+        verificationMessage = history === null
+          ? "استُعيدت وضعية المباراة وتحقق الخادم من صحتها؛ لا يتوفر سجل نقلات كامل، لذا يمكن الدراسة فقط."
           : (verifiedNotice.includes("v1")
             ? "تم التحقق من مباراة الإصدار القديم وترحيلها؛ احتُفظ بنسخة v1 الأصلية."
-            : "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب."));
+            : "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب.");
+      }
     }
     if (state.gameStatus) {
       $("status").textContent = terminalStatusText(state.gameStatus) +
@@ -1723,6 +1745,7 @@ function resetBoard() {
   state.gameStatus = null;
   state.gameClaim = null;
   state.playHistoryUnavailable = false;
+  state.restoredFromRecovery = false;
   state.gameVerified = false;
   savedGameNeedsValidation = true;
   state.restoreNotice = "مباراة جديدة في الذاكرة؛ يجري التحقق منها قبل حفظها.";
@@ -1773,6 +1796,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.gameStatus = null;
       state.gameClaim = null;
       state.playHistoryUnavailable = false;
+      state.restoredFromRecovery = false;
       state.restoreNotice = null;
       state.claimOptions = [];
       state.lastMove = null;
@@ -1789,6 +1813,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.gameStatus = null;
       state.gameClaim = null;
       state.playHistoryUnavailable = false;
+      state.restoredFromRecovery = false;
       state.restoreNotice = null;
       state.claimOptions = [];
       setMode(mode);
@@ -1830,6 +1855,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         gameVerified: state.gameVerified,
         storageNotice: state.storageNotice,
         playHistoryUnavailable: state.playHistoryUnavailable,
+        restoredFromRecovery: state.restoredFromRecovery,
         restoreNotice: state.restoreNotice,
         claimOptions: state.claimOptions.map(option => ({claim: option.claim, move: option.move})),
         bestMoveResult: state.bestMoveResult ? {

@@ -1139,7 +1139,13 @@ def main():
                 page.evaluate("""({fen, status, message}) => {
                   window.__PYCHESS_TEST__.setGameHistory(fen, [], 'play');
                   window.__terminalPayload = {
-                    fen, engineMove:'b8c6', status, message
+                    fen,
+                    startFen: fen,
+                    history: ['e2e4', 'b8c6'],
+                    claimOptions: [],
+                    engineMove:'b8c6',
+                    status,
+                    message
                   };
                 }""", {
                     "fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
