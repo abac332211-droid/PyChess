@@ -1,6 +1,18 @@
 # Android release gate
 
-## Current status: Android acceptance blocked; exact-head instrumentation still required
+## Current status: Android acceptance blocked — instrumentation process crashed on exact PR head
+
+Latest verified run: [Actions run 48494967188](https://github.com/abac332211-droid/PyChess/actions/runs/48494967188), PR head `525448e43673bb3d82a2f7f9f7d3b8afa183c55f`.
+
+- Embedded Android web-asset parity: passed.
+- Debug APK and Android test APK build: passed.
+- APK checksum and artifact upload: passed.
+- Emulator boot, device detection, Android 15/API 35 identity, and WebView provider detection: passed.
+- Installation of both APKs: passed.
+- Instrumentation: **failed**. AndroidJUnitRunner returned `INSTRUMENTATION_RESULT: shortMsg=Process crashed.`; no non-zero test count or successful test report was produced.
+- Test-report artifact: [16379190125](https://github.com/abac332211-droid/PyChess/actions/runs/48494967188/artifacts/16379190125), ZIP SHA-256 `a29fb5423535c94287a03a343aeb79a0b28c63113b740ab75a570fcf001ecc1a`.
+
+This is no longer merely an emulator boot or Package Manager readiness failure: the app and test APK installed, then the instrumentation process crashed. The available log excerpt does not establish whether the crash originated in the test runner, Android test process, app startup, WebView, or embedded engine. Diagnose from the uploaded report/logcat and do not classify it as an application defect until the crash cause is isolated. No Android runtime acceptance is claimed.
 
 The unified integration candidate carries the Java WebView host, embedded
 Python UCI engine, loopback-only network policy, bounded renderer recovery,
