@@ -1731,7 +1731,7 @@ async function refreshGameStatus() {
         // Network errors, timeouts, 5xx and engine-not-ready errors do not
         // change game state or any storage key.
         $("status").textContent =
-          "تعذر التحقق من المباراة مؤقتًا. لم تتغير الوضعية أو سجل النقلات أو المطالبة أو النتيجة المحفوظة؛ أعد المحاولة عند عودة الخادم. " +
+          "تعذر التحقق من المباراة مؤقتًا. لم تتغير الوضعية أو سجل النقلات أو المطالبة أو النتيجة المحفوظة؛ عند عودة الخادم اضغط زر «اللعب ضد المحرك» لإعادة المحاولة. " +
           message;
       }
     }

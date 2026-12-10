@@ -714,10 +714,12 @@ def main():
                 assert service_snapshot["gameVerified"] is False, service_snapshot
                 assert service_snapshot["fen"] == START_FEN and service_snapshot["history"] == [], service_snapshot
                 assert service_storage == {"active": seed_raw, "recovery": seed_raw}, service_storage
-                service_page.evaluate("""() => {
-                  window.__persistenceTest.setFault('');
-                  return window.__PYCHESS_TEST__.retryStatus();
-                }""")
+                service_page.evaluate("() => window.__persistenceTest.setFault('')")
+                service_page.locator("#mode-play").click()
+                service_page.wait_for_function(
+                    "() => window.__PYCHESS_TEST__.snapshot().gameVerified === true",
+                    timeout=30000,
+                )
                 retried_snapshot = service_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
                 assert retried_snapshot["gameVerified"] is True, retried_snapshot
                 assert retried_snapshot["history"] == [], retried_snapshot
@@ -768,10 +770,12 @@ def main():
             assert cancelled_snapshot["mode"] == "play", cancelled_snapshot
             assert cancelled_snapshot["fen"] == START_FEN and cancelled_snapshot["history"] == [], cancelled_snapshot
             assert cancelled_storage == {"active": seed_raw, "recovery": seed_raw}, cancelled_storage
-            cancel_page.evaluate("""() => {
-              window.__persistenceTest.setFault('');
-              return window.__PYCHESS_TEST__.retryStatus();
-            }""")
+            cancel_page.evaluate("() => window.__persistenceTest.setFault('')")
+            cancel_page.locator("#mode-play").click()
+            cancel_page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameVerified === true",
+                timeout=30000,
+            )
             cancel_retry = cancel_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert cancel_retry["gameVerified"] is True, cancel_retry
             evidence["cancelled_status_request_preserves_game_and_retry_succeeds"] = True
@@ -789,10 +793,12 @@ def main():
                 "() => sessionStorage.getItem('__pychess_status_held') === '1'",
                 timeout=15000,
             )
-            stale_page.evaluate("""() => {
-              window.__persistenceTest.setFault('');
-              return window.__PYCHESS_TEST__.retryStatus();
-            }""")
+            stale_page.evaluate("() => window.__persistenceTest.setFault('')")
+            stale_page.locator("#mode-play").click()
+            stale_page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameVerified === true",
+                timeout=30000,
+            )
             fresh_snapshot = stale_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert fresh_snapshot["gameVerified"] is True, fresh_snapshot
             stale_page.evaluate("() => window.__releaseOldStatus()")
