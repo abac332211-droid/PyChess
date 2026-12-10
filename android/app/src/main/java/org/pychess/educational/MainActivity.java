@@ -74,9 +74,6 @@ public final class MainActivity extends Activity {
         rootView = new FrameLayout(this);
         rootView.setBackgroundColor(Color.WHITE);
 
-        webView = createConfiguredWebView();
-        webView.setVisibility(View.GONE);
-
         progressBar = new ProgressBar(this);
         FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -96,10 +93,6 @@ public final class MainActivity extends Activity {
         );
         statusParams.topMargin = 64;
 
-        rootView.addView(webView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-        ));
         rootView.addView(progressBar, progressParams);
         rootView.addView(statusText, statusParams);
         setContentView(rootView);
@@ -145,6 +138,7 @@ public final class MainActivity extends Activity {
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
                 pageLoadError = null;
+                Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
             }
 
             @Override
@@ -154,6 +148,8 @@ public final class MainActivity extends Activity {
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
+                Log.i(TAG, "webview:onPageFinished url=" + currentPageUrl
+                        + " pageLoaded=" + pageLoaded + " progress=" + pageProgress);
                 if (pageLoaded && currentView == webView) {
                     pageLoadError = null;
                     cancelRendererRecoveryTimeout();
@@ -219,6 +215,8 @@ public final class MainActivity extends Activity {
             RenderProcessGoneDetail detail
     ) {
         String failure = "WebView renderer exited (didCrash=" + detail.didCrash() + ")";
+        Log.e(TAG, "webview:renderer-gone didCrash=" + detail.didCrash()
+                + " restartCount=" + rendererRestartCount);
 
         // An obsolete WebView was already detached and destroyed by its first
         // renderer-gone callback. Never destroy it twice or mutate active state.
@@ -391,16 +389,44 @@ public final class MainActivity extends Activity {
 
                 runOnUiThread(() -> {
                     if (activityDestroyed || isFinishing() || isDestroyed()
-                            || rootView == null || webView == null) {
+                            || rootView == null) {
                         if (!activityChangingConfiguration) {
                             stopEmbeddedHostAsync();
                         }
                         return;
                     }
-                    progressBar.setVisibility(View.GONE);
-                    statusText.setVisibility(View.GONE);
-                    webView.setVisibility(View.VISIBLE);
-                    webView.loadUrl(APP_URL);
+
+                    WebView initialWebView = null;
+                    try {
+                        long webViewStartedAt = SystemClock.elapsedRealtime();
+                        Log.i(TAG, "startup:webview-create begin after embedded host ready");
+                        initialWebView = createConfiguredWebView();
+                        webView = initialWebView;
+                        rootView.addView(initialWebView, new FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                        ));
+                        Log.i(TAG, "startup:webview-create complete elapsedMs="
+                                + (SystemClock.elapsedRealtime() - webViewStartedAt));
+
+                        progressBar.setVisibility(View.GONE);
+                        statusText.setVisibility(View.GONE);
+                        initialWebView.setVisibility(View.VISIBLE);
+                        initialWebView.loadUrl(APP_URL);
+                        Log.i(TAG, "startup:webview-load requested url=" + APP_URL);
+                    } catch (Throwable error) {
+                        if (initialWebView != null) {
+                            if (webView == initialWebView) {
+                                webView = null;
+                            }
+                            detachAndDestroyWebView(initialWebView);
+                        }
+                        pageLoadError = "WebView initialization failed: "
+                                + error.getClass().getSimpleName() + ": "
+                                + String.valueOf(error.getMessage());
+                        Log.e(TAG, "startup:webview-init failed", error);
+                        showWebViewFailure(pageLoadError);
+                    }
                 });
             } catch (Throwable error) {
                 startupError = error.getClass().getSimpleName() + ": "

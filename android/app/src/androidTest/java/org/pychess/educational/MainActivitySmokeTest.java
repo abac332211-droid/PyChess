@@ -77,10 +77,7 @@ public final class MainActivitySmokeTest {
                 new AtomicReference<>("Activity has not yet been inspected");
 
             AtomicReference<MainActivity> activityRef = new AtomicReference<>();
-            scenario.onActivity(activity -> {
-                activityRef.set(activity);
-                retainedWebView.set(activity.getGameWebView());
-            });
+            scenario.onActivity(activity -> activityRef.set(activity));
             MainActivity activity = activityRef.get();
             assertNotNull("Activity was not created", activity);
 
@@ -134,6 +131,10 @@ public final class MainActivitySmokeTest {
                     + WEB_STARTUP_TIMEOUT_SECONDS + "s (" + diagnostics.get() + ")",
                 loaded.get()
             );
+
+            scenario.onActivity(activity -> retainedWebView.set(activity.getGameWebView()));
+            assertNotNull("Initial WebView was not created after the embedded host became ready",
+                retainedWebView.get());
 
             CountDownLatch completed = new CountDownLatch(1);
             AtomicReference<String> result = new AtomicReference<>("");
