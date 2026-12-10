@@ -291,6 +291,15 @@ class Searcher:
         claim_available, search_repetition = self._draw_claim_state(ply, moves)
         if search_repetition and not claim_available:
             return 0
+        # A claim is an available score floor. Apply it before shortcuts such
+        # as Null Move so a synthetic pass cannot return a score below a draw
+        # that the real position can already claim.
+        if claim_available:
+            alpha = max(alpha, 0)
+            if alpha >= beta:
+                if ply == 0:
+                    self._set_root_fallback_best(moves)
+                return alpha
 
         if ply > 0 and self.syzygy is not None and self.pos.halfmove == 0:
             tb = self.syzygy.probe_wdl_leaf(self.pos, stop_check=lambda: self._abort)
@@ -298,7 +307,7 @@ class Searcher:
                 self.stop = True
                 return 0
             if tb is not None:
-                return tb
+                return max(0, tb) if claim_available else tb
 
         tt_score, tt_move = (None, None)
         if self.config.use_tt and not (ply == 0 and (self.searchmoves is not None or self.root_excluded)):
@@ -347,10 +356,6 @@ class Searcher:
 
         moves.sort(key=lambda m: self._score_move(m, ply, tt_move), reverse=True)
         orig_alpha = alpha
-        if claim_available:
-            alpha = max(alpha, 0)
-            if alpha >= beta:
-                return alpha
         best_score, best_move = (0 if claim_available else -INF), None
         # Root exclusions and searchmoves are filtered before indexing so LMR
         # reductions use the actual position in the remaining move list.
