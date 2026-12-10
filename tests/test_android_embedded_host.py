@@ -34,7 +34,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
 
     def test_embedded_process_kill_stops_an_active_search_before_quit(self):
         process = _InProcessUCIProcess()
-        process.stdin.write("uci\\nisready\\nposition startpos\\ngo infinite\\n")
+        process.stdin.write("uci\nisready\nposition startpos\ngo infinite\n")
         process.stdin.flush()
 
         saw_search_info = False

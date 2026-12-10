@@ -346,7 +346,7 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertEqual(result["pv"], [])
 
-    def test_best_move_payload_rejects_pv_continuation_after_fivefold_draw(self):
+    def test_best_move_payload_rejects_pv_continuation_after_fivefold_draw_and_hides_fallback(self):
         history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3
         position = Position(START, strict_fen=True)
         for token in history:
@@ -371,9 +371,12 @@ class EducationalArrowsTests(unittest.TestCase):
         with patch("educational_arrows.server.ENGINE") as engine:
             engine.best_move_analysis.return_value = response
             result = best_move_payload(payload)
-        self.assertEqual(result["uci"], "g1f3")
+        self.assertTrue(result["noRecommendation"])
+        self.assertEqual(result["decision"], "insufficient_search_evidence")
+        self.assertIsNone(result["uci"])
         self.assertIsNone(result["score"])
         self.assertEqual(result["pv"], [])
+        self.assertTrue(result["claimOptions"])
         self.assertIsNotNone(result["warning"])
 
     def test_best_move_payload_hides_ambiguous_mate_zero_score_and_pv(self):
