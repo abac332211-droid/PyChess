@@ -248,7 +248,7 @@ function persistGameState() {
       return persistenceFailure("validate", new Error(inspection.error || "Invalid game snapshot"));
     }
     serialized = JSON.stringify(snapshot);
-    if (typeof serialized !== "string" || serialized.length > 32 * 1024) {
+    if (typeof serialized !== "string" || new TextEncoder().encode(serialized).byteLength > 32 * 1024) {
       return persistenceFailure("serialize", new Error("The saved game exceeds the 32 KiB storage safety limit"));
     }
   } catch (error) {
@@ -607,10 +607,14 @@ function formatMoveCount(count) {
 }
 
 async function postJson(url, payload, signal) {
+  const body = JSON.stringify(payload);
+  if (new TextEncoder().encode(body).byteLength > 32 * 1024) {
+    throw new Error("تجاوز الطلب حد 32 KiB؛ لم يُرسل إلى الخادم.");
+  }
   const response = await fetch(url, {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(payload),
+    body,
     signal
   });
   let data;
@@ -1330,7 +1334,7 @@ async function onSquareClick(square) {
 async function playMove(uci) {
   if (
     !state.gameVerified || state.playHistoryUnavailable ||
-    !Array.isArray(state.history) || state.history.length >= MAX_GAME_HISTORY_PLY ||
+    !Array.isArray(state.history) || state.history.length > MAX_GAME_HISTORY_PLY - 2 ||
     state.gameStatus !== null
   ) {
     $("status").textContent = state.restoreNotice ||
@@ -1551,7 +1555,7 @@ async function refreshGameStatus() {
         return;
       }
     }
-    if (savedStatus !== null && result.status !== savedStatus) {
+    if (!savedClaim && savedStatus !== null && result.status !== savedStatus) {
       lockUntrustedSavedPlay(
         "نتيجة المباراة المحفوظة لا تطابق نتيجة إعادة التحقق من المحرك؛ احتُفظ بالوضعية والسجل والنتيجة الأصلية للدراسة فقط."
       );
@@ -1572,15 +1576,24 @@ async function refreshGameStatus() {
     renderClaimOptions(state.claimOptions);
 
     const verifiedNotice = state.restoreNotice;
+    const usedRecovery = restoreSource === "recovery";
     state.restoreNotice = null;
+    let verificationMessage = null;
     if (verifiedNotice) {
-      $("status").textContent = history === null
+      verificationMessage = history === null
         ? "استُعيدت وضعية المباراة وتحقق الخادم من صحتها؛ لا يتوفر سجل نقلات كامل، لذا يمكن الدراسة فقط."
-        : (restoreSource === "recovery"
-          ? "استُعيدت نسخة الاسترداد السابقة والتحقق منها؛ النسخة النشطة الأحدث بقيت محفوظة للأرشفة ولم تُعتمد."
-          : "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب.");
+        : (usedRecovery
+          ? "استُعيدت نسخة الاسترداد السابقة والتحقق منها؛ النسخة النشطة الأحدث حُفظت للأرشفة ولم تُعتمد."
+          : (verifiedNotice.includes("v1")
+            ? "تم التحقق من مباراة الإصدار القديم وترحيلها؛ احتُفظ بنسخة v1 الأصلية."
+            : "تم التحقق من سجل المباراة؛ يمكنك متابعة اللعب."));
     }
-    if (state.gameStatus) $("status").textContent = terminalStatusText(state.gameStatus);
+    if (state.gameStatus) {
+      $("status").textContent = terminalStatusText(state.gameStatus) +
+        (usedRecovery ? " — استُعيدت من نسخة الاسترداد السابقة." : "");
+    } else if (verificationMessage) {
+      $("status").textContent = verificationMessage;
+    }
     else if (state.claimOptions.length) $("status").textContent = "تتوفر مطالبة قانونية بالتعادل؛ يمكنك المطالبة أو متابعة اللعب";
 
     const saveResult = persistGameState();
