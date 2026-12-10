@@ -215,7 +215,7 @@ class EducationalArrowsTests(unittest.TestCase):
         explanation = build_move_explanation(position, move, pv=["e2e4", "e7e5"], depth=3)
 
         self.assertEqual(explanation["reasons"], [])
-        self.assertIn("لا تكشف الحسابات التكتيكية", explanation["fallback"])
+        self.assertIn("لم تكشف الحسابات التكتيكية", explanation["fallback"])
         self.assertIn("الأبيض:", explanation["line"])
         self.assertIn("الأسود:", explanation["line"])
 
