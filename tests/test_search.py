@@ -679,6 +679,69 @@ class TestSearch(unittest.TestCase):
             "rep_floor must be one past the synthetic null hash so it cannot count as a legal repetition",
         )
 
+
+    def test_recursive_search_exception_restores_position_after_real_move(self):
+        class RaisingChildSearcher(Searcher):
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if ply == 1:
+                    raise RuntimeError("injected child-search failure")
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        pos = Position()
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = RaisingChildSearcher(pos, TranspositionTable(1), config=config)
+        before = (
+            tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+            pos.rep_floor, pos.rep_context,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "injected child-search failure"):
+            searcher.negamax(1, -10**9, 10**9, 0)
+
+        self.assertEqual(
+            (
+                tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+                pos.rep_floor, pos.rep_context,
+            ),
+            before,
+        )
+
+    def test_null_move_exception_restores_position_and_repetition_context(self):
+        class RaisingNullSearcher(Searcher):
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if not can_null:
+                    raise RuntimeError("injected null-search failure")
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 17 20")
+        pos.evaluate = lambda: 100
+        config = SearchConfig(
+            use_tt=False, use_quiesce=False, use_null_move=True,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = RaisingNullSearcher(pos, TranspositionTable(1), config=config)
+        before = (
+            tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+            pos.rep_floor, pos.rep_context,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "injected null-search failure"):
+            searcher.negamax(3, 9, 10, 1)
+
+        self.assertEqual(
+            (
+                tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+                pos.rep_floor, pos.rep_context,
+            ),
+            before,
+        )
+
+
     def test_root_syzygy_probe_flushes_stdout_without_custom_stream(self):
         class RootTablebase:
             def probe_root(self, pos, stop_check=None):
