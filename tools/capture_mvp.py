@@ -102,6 +102,9 @@ def persistence_init_script(active_raw=None, recovery_raw=None, legacy_raw=None,
         if (activeFault === 'active-write' && key === 'pychess.game.v2') {{
           throw new DOMException('quota reached', 'QuotaExceededError');
         }}
+        if (activeFault === 'active-write-error' && key === 'pychess.game.v2') {{
+          throw new DOMException('active storage denied', 'SecurityError');
+        }}
         if (activeFault === 'recovery-write' && key === 'pychess.game.recovery.v1') {{
           throw new DOMException('storage denied', 'SecurityError');
         }}
@@ -120,6 +123,11 @@ def persistence_init_script(active_raw=None, recovery_raw=None, legacy_raw=None,
           if (activeFault === 'status-500') {{
             return new Response(JSON.stringify({{error:'temporary server failure'}}), {{
               status:500, headers:{{'Content-Type':'application/json'}}
+            }});
+          }}
+          if (activeFault === 'status-502') {{
+            return new Response(JSON.stringify({{error:'engine unavailable during game validation'}}), {{
+              status:502, headers:{{'Content-Type':'application/json'}}
             }});
           }}
           if (activeFault === 'status-504') {{
@@ -476,6 +484,35 @@ def main():
             evidence["storage_quota_failure_survives_page_reload"] = True
             quota_context.close()
 
+            # SecurityError from the active setItem path must also preserve
+            # the active bytes and the previous recovery snapshot.
+            active_security_context = browser.new_context()
+            active_security_context.add_init_script(persistence_init_script(
+                active_raw=seed_raw, recovery_raw=seed_raw, fault="active-write-error"
+            ))
+            active_security_page = active_security_context.new_page()
+            active_security_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            active_security_page.locator("#depth").select_option("2")
+            active_security_page.locator("#sq-d2").click()
+            active_security_page.locator("#sq-d4 .legal-dot").wait_for(timeout=30000)
+            active_security_page.locator("#sq-d4").click()
+            active_security_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
+                "return s.storageNotice && s.storageNotice.includes('write-active'); }",
+                timeout=120000,
+            )
+            active_security_snapshot = active_security_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            active_security_storage = active_security_page.evaluate("""() => ({
+              active: window.__persistenceTest.raw('pychess.game.v2'),
+              recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
+            })""")
+            assert active_security_snapshot["gameVerified"] is True, active_security_snapshot
+            assert len(active_security_snapshot["history"]) == 2, active_security_snapshot
+            assert "write-active" in active_security_snapshot["storageNotice"], active_security_snapshot
+            assert active_security_storage == {"active": seed_raw, "recovery": seed_raw}, active_security_storage
+            evidence["storage_security_error_active_write_preserves_last_good"] = True
+            active_security_context.close()
+
             # SecurityError on recovery write must prevent the active slot
             # from being replaced.
             recovery_write_context = browser.new_context()
@@ -662,7 +699,7 @@ def main():
 
             # HTTP 500/504 and a disconnected fetch are service failures, not
             # data corruption. They do not change the exact stored bytes.
-            for fault_name in ("status-500", "status-504", "status-timeout", "network-error"):
+            for fault_name in ("status-500", "status-502", "status-504", "status-timeout", "network-error"):
                 service_context = browser.new_context()
                 service_context.add_init_script(persistence_init_script(
                     active_raw=seed_raw, recovery_raw=seed_raw, fault=fault_name
