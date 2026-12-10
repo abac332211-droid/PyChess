@@ -1,18 +1,25 @@
 # Android release gate
 
-## Current status: Android acceptance blocked — instrumentation process crashed on exact PR head
+## Current status: Android Runtime acceptance blocked — instrumentation process crashed
 
-Latest verified run: [Actions run 48494967188](https://github.com/abac332211-droid/PyChess/actions/runs/48494967188), PR head `525448e43673bb3d82a2f7f9f7d3b8afa183c55f`.
+Latest completed exact-head run: [Actions run 48498776983](https://github.com/abac332211-droid/PyChess/actions/runs/48498776983), PR head `687b8cd2bd1de975794b17e7da671f39d3eeb3c0`, merge ref `5a463302b65124b79fefc9ba57c51aeb92970de7`.
 
 - Embedded Android web-asset parity: passed.
 - Debug APK and Android test APK build: passed.
 - APK checksum and artifact upload: passed.
-- Emulator boot, device detection, Android 15/API 35 identity, and WebView provider detection: passed.
-- Installation of both APKs: passed.
-- Instrumentation: **failed**. AndroidJUnitRunner returned `INSTRUMENTATION_RESULT: shortMsg=Process crashed.`; no non-zero test count or successful test report was produced.
-- Test-report artifact: [16379190125](https://github.com/abac332211-droid/PyChess/actions/runs/48494967188/artifacts/16379190125), ZIP SHA-256 `a29fb5423535c94287a03a343aeb79a0b28c63113b740ab75a570fcf001ecc1a`.
+- Emulator boot, Android 15/API 35 identity, WebView provider detection, and Package Manager readiness: passed.
+- Installation of both application and instrumentation APKs: passed.
+- Instrumentation: **failed**. AndroidJUnitRunner returned `INSTRUMENTATION_RESULT: shortMsg=Process crashed.` followed by `INSTRUMENTATION_CODE: 0`. The wrapper correctly rejected this result because no non-zero successful test count was present.
+- Debug APK artifact: [16380455524](https://github.com/abac332211-droid/PyChess/actions/runs/48498776983/artifacts/16380455524), SHA-256 `f051364197fc82915b102618fe3bc6138885eabb8450913aaafc6dbe35fb0fbb`.
+- Instrumentation report artifact: [16381435369](https://github.com/abac332211-droid/PyChess/actions/runs/48498776983/artifacts/16381435369), ZIP SHA-256 `5132d4ca95a7abd38bf633f3d252fa2d63ca6ee0d9ee141946d62c5e0463ce9f`, size 1,047 bytes.
 
-This is no longer merely an emulator boot or Package Manager readiness failure: the app and test APK installed, then the instrumentation process crashed. The available log excerpt does not establish whether the crash originated in the test runner, Android test process, app startup, WebView, or embedded engine. Diagnose from the uploaded report/logcat and do not classify it as an application defect until the crash cause is isolated. No Android runtime acceptance is claimed.
+The report from run 48498776983 does not contain Android `logcat`, process-state dumps, or process exit history. The available output proves that Android reported an instrumentation process crash, but does not identify whether the failure originated in the instrumentation runner, Android test process, application startup, WebView, or embedded Python engine. Do not assign an application-level cause without that evidence.
+
+The instrumentation script has now been updated on the PR branch to clear logcat immediately before the test and, on any non-zero exit or fail-closed instrumentation result, upload:
+- `failure-logcat.log`: the recent Android log buffers in threadtime format.
+- `failure-device-state.log`: emulator identity, ADB state, relevant processes, activity process state, package process exit history, package state, and WebView provider state.
+
+These files are collected by the existing `always()` report-upload step. This is diagnostic instrumentation only; it does not weaken the non-zero-test acceptance gate or infer a cause.
 
 The unified integration candidate carries the Java WebView host, embedded
 Python UCI engine, loopback-only network policy, bounded renderer recovery,
