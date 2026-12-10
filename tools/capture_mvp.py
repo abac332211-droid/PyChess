@@ -445,14 +445,23 @@ def main():
             ))
             quota_page = quota_context.new_page()
             quota_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            quota_page.locator("#depth").select_option("2")
+            quota_page.locator("#sq-d2").click()
+            quota_page.locator("#sq-d4 .legal-dot").wait_for(timeout=30000)
+            quota_page.locator("#sq-d4").click()
+            quota_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); "
+                "return s.storageNotice && s.storageNotice.includes('write-active'); }",
+                timeout=120000,
+            )
             quota_snapshot = quota_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             quota_storage = quota_page.evaluate("""() => ({
               active: window.__persistenceTest.raw('pychess.game.v2'),
               recovery: window.__persistenceTest.raw('pychess.game.recovery.v1')
             })""")
-            assert quota_snapshot["fen"] == START_FEN and quota_snapshot["history"] == [], quota_snapshot
+            assert quota_snapshot["fen"] != START_FEN and len(quota_snapshot["history"]) == 2, quota_snapshot
             assert quota_snapshot["gameVerified"] is True, quota_snapshot
-            assert quota_snapshot["storageNotice"] and "write-active" in quota_snapshot["storageNotice"], quota_snapshot
+            assert "write-active" in quota_snapshot["storageNotice"], quota_snapshot
             assert quota_storage == {"active": seed_raw, "recovery": seed_raw}, quota_storage
             evidence["storage_quota_exceeded_active_write_preserved_last_good"] = True
             quota_page.reload(wait_until="networkidle")
