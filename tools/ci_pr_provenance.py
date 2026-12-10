@@ -12,14 +12,19 @@ from urllib.request import Request, urlopen
 
 
 def _git_parents(sha: str) -> list[str]:
-    line = subprocess.check_output(
-        ["git", "rev-list", "--parents", "-n", "1", sha],
+    # rev-list suppresses parent traversal at a shallow-clone boundary.
+    # The raw commit object still carries its parent headers, so read those
+    # directly and keep verification independent of checkout fetch-depth.
+    raw = subprocess.check_output(
+        ["git", "cat-file", "-p", sha],
         text=True,
-    ).strip()
-    fields = line.split()
-    if not fields or fields[0] != sha:
-        raise RuntimeError(f"Unable to read parents for checked-out commit {sha}")
-    return fields[1:]
+    )
+    parents = [
+        line.removeprefix("parent ").strip()
+        for line in raw.splitlines()
+        if line.startswith("parent ")
+    ]
+    return parents
 
 
 def derive_provenance(
