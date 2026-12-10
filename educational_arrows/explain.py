@@ -51,6 +51,8 @@ def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[
     checked on the capturing pawn's landing square. Kings are never material targets.
     """
     cursor = _position_with_turn(position, attacker_turn)
+    if cursor.automatic_draw_status() is not None:
+        return {}
     profiles: dict[str, list[dict]] = {}
     attacker_is_white = attacker_turn == "w"
 
@@ -100,6 +102,8 @@ def _capture_profiles(position: Position, attacker_turn: str) -> dict[str, list[
 
 def _protection_reasons(position: Position, move: tuple, after: Position) -> list[dict]:
     """Explain only pieces that change from freely capturable to defended/safe."""
+    if position.automatic_draw_status() is not None:
+        return []
     # If the moving side starts in check, hypothetical enemy captures before
     # the move are not meaningful; the move must first answer that check.
     if position.in_check():
@@ -270,6 +274,8 @@ def build_move_explanation(
     depth: int = 0,
 ) -> dict:
     """Build concise, evidence-linked Arabic explanations for one legal move."""
+    if position.automatic_draw_status() is not None:
+        raise ValueError("Cannot explain a move from an automatically finished position")
     if not isinstance(move, tuple) or move not in position.legal_moves():
         raise ValueError("Explanation requires a legal move in the supplied position")
     cursor = clone_position(position)

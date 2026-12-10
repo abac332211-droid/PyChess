@@ -464,6 +464,20 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIn("الأبيض:", explanation["line"])
         self.assertEqual(position.to_fen(), before)
 
+    def test_builder_rejects_move_from_fivefold_finished_root(self):
+        position = Position(START, strict_fen=True)
+        cycle = ["g1f3", "g8f6", "f3g1", "f6g8"]
+        for _ in range(4):
+            for token in cycle:
+                move = uci_to_move(position, token)
+                self.assertIsNotNone(move, token)
+                position.make_move(move)
+        self.assertTrue(position.automatic_draw_status())
+        still_legal = uci_to_move(position, "g1f3")
+        self.assertIsNotNone(still_legal)
+        with self.assertRaisesRegex(ValueError, "automatically finished"):
+            build_move_explanation(position, still_legal)
+
     def test_builder_rejects_illegal_move_in_supplied_position(self):
         position = Position(START, strict_fen=True)
         illegal_move = (52, 28, None)  # e2-e5 is not legal in the initial position.
