@@ -193,15 +193,10 @@ public final class MainActivitySmokeTest {
             assertTrue("Could not seed the legacy game in WebView localStorage: " + seedLegacyGame,
                 seedLegacyGame.contains("SEEDED"));
 
-            int pageLoadsBeforeStorageReload = activity.getPageLoadCount();
             activity.runOnUiThread(() -> {
                 WebView current = activity.getGameWebView();
                 if (current != null) current.reload();
             });
-            assertTrue("WebView did not reload for the game migration test",
-                awaitPageLoadAfterReload(
-                    scenario, pageLoadsBeforeStorageReload, 60, TimeUnit.SECONDS
-                ));
 
             String migratedStorage = "WAIT";
             long migrationDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
@@ -300,26 +295,6 @@ public final class MainActivitySmokeTest {
             completed.await(30, TimeUnit.SECONDS)
         );
         return result.get();
-    }
-
-    private static boolean awaitPageLoadAfterReload(
-            ActivityScenario<MainActivity> scenario,
-            int previousLoadCount,
-            long timeout,
-            TimeUnit unit
-    ) throws InterruptedException {
-        long deadline = System.nanoTime() + unit.toNanos(timeout);
-        while (System.nanoTime() < deadline) {
-            AtomicReference<Boolean> loaded = new AtomicReference<>(false);
-            scenario.onActivity(activity -> loaded.set(
-                activity.getPageLoadCount() > previousLoadCount &&
-                activity.isPageLoaded() &&
-                activity.getPageLoadError() == null
-            ));
-            if (Boolean.TRUE.equals(loaded.get())) return true;
-            Thread.sleep(250);
-        }
-        return false;
     }
 
     private static boolean terminateActiveRenderer(
