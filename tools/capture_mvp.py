@@ -529,7 +529,7 @@ def main():
             readback_snapshot = readback_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             readback_storage = readback_page.evaluate("""() => ({
               active: JSON.parse(window.__persistenceTest.raw('pychess.game.v2')),
-              recovery: JSON.parse(window.__persistenceTest.raw('pychess.game.recovery.v1')
+              recovery: JSON.parse(window.__persistenceTest.raw('pychess.game.recovery.v1'))
             })""")
             assert len(readback_snapshot["history"]) == 2, readback_snapshot
             assert readback_snapshot["storageNotice"], readback_snapshot

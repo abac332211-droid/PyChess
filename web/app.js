@@ -275,7 +275,7 @@ function persistGameState() {
       }
     }
     const recoveryWrite = writeStorageItem(RECOVERY_STORAGE_KEY, recoveryJSON);
-    if (!recoveryWrite.ok) return persistenceFailure("write-recovery", recoveryWrite.error);
+    if (!recoveryWrite.ok) return persistenceFailure("write-recovery-" + (recoveryWrite.stage || "failed"), recoveryWrite.error);
     let verifiedRecovery = null;
     try { verifiedRecovery = JSON.parse(recoveryJSON); }
     catch (error) { return persistenceFailure("validate-recovery", error); }
@@ -285,7 +285,7 @@ function persistGameState() {
   }
 
   const activeWrite = writeStorageItem(GAME_STORAGE_KEY, serialized);
-  if (!activeWrite.ok) return persistenceFailure("write-active", activeWrite.error);
+  if (!activeWrite.ok) return persistenceFailure("write-active-" + (activeWrite.stage || "failed"), activeWrite.error);
   let activeRecord = null;
   try { activeRecord = JSON.parse(serialized); }
   catch (error) { return persistenceFailure("validate-active", error); }
@@ -307,8 +307,8 @@ function reportPersistenceResult(result) {
     return;
   }
   if (!result || result.stage === "verification") return;
-  const cause = result.error && (result.error.name || result.error.message)
-    ? (result.error.name || result.error.message)
+  const cause = result.error && (result.error.message || result.error.name)
+    ? (result.error.message || result.error.name)
     : "خطأ تخزين غير محدد";
   state.storageNotice = "تعذر تأكيد حفظ المباراة محليًا (" + result.stage + "). بقيت المباراة في الذاكرة ولم نستبدل نسخة الاسترداد السليمة. السبب: " + cause;
   const status = $("status");
