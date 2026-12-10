@@ -47,6 +47,10 @@ The browser evidence workflow performs a real UCI analysis and a native pointer 
 
 See docs/EDUCATIONAL_ARROWS_MVP.md for architecture, checks, and current limitations.
 
+## الدليل التعليمي باللغة العربية
+
+لشرح فكرة PyChess وطريقة تشغيل الواجهة وقراءة الأسهم والتقييم، والتمييز بين الخصائص الموجودة حالياً والتطوير التعليمي المقترح، راجع [دليل PyChess التعليمي — شرح الاستخدام والرؤية المستقبلية](docs/LEARNING_GUIDE_AR.md).
+
 ## Development roadmap
 
 The current engineering priorities, release gates, CI evidence, and staged strength-development plan are documented in [Development Roadmap — December 2026](docs/DEVELOPMENT_ROADMAP_2026-12.md). The roadmap distinguishes completed branch work from changes awaiting review or merge; it does not imply release approval.
