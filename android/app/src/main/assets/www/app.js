@@ -510,13 +510,16 @@ function restoreGameState() {
     activeUnavailableNotice = "تعذر الوصول إلى سجل المباراة النشط؛ لم نحذف أو نستبدل أي بيانات.";
   } else if (activeRead.value !== null) {
     let activeRecord = null;
-    try { activeRecord = JSON.parse(activeRead.value); }
-    catch (_) {
+    let activeParsed = false;
+    try {
+      activeRecord = JSON.parse(activeRead.value);
+      activeParsed = true;
+    } catch (_) {
       const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
       if (!archived.ok) activeStorageWritable = false;
       activeUnavailableNotice = "تعذر تحليل سجل المباراة النشط؛ احتُفظ بالنص الأصلي وحاولنا الاسترداد من النسخة الاحتياطية.";
     }
-    if (activeRecord) {
+    if (activeParsed) {
       const activeCheck = inspectSavedGameRecord(activeRecord);
       if (activeCheck.displayable && activeCheck.structurallyValid) {
         loadV2Record(activeRecord, activeRead.value, "active", null);
@@ -531,7 +534,7 @@ function restoreGameState() {
       } else {
         const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
         if (!archived.ok) activeStorageWritable = false;
-        activeUnavailableNotice = "تعذر عرض سجل المباراة النشط أو التحقق من بنيته؛ احتُفظ بالبيانات الأصلية.";
+        activeUnavailableNotice = "بيانات سجل المباراة النشط JSON صالح شكليًا لكن بنية المباراة غير صالحة؛ احتُفظ بالنص الأصلي.";
       }
     }
   }
@@ -541,12 +544,15 @@ function restoreGameState() {
     recoveryStorageWritable = false;
   } else if (recoveryRead.value !== null) {
     let recoveryRecord = null;
-    try { recoveryRecord = JSON.parse(recoveryRead.value); }
-    catch (_) {
+    let recoveryParsed = false;
+    try {
+      recoveryRecord = JSON.parse(recoveryRead.value);
+      recoveryParsed = true;
+    } catch (_) {
       const archived = preserveCorruptRecord(RECOVERY_STORAGE_KEY, recoveryRead.value);
       if (!archived.ok) recoveryStorageWritable = false;
     }
-    if (recoveryRecord) {
+    if (recoveryParsed) {
       const recoveryCheck = inspectSavedGameRecord(recoveryRecord);
       if (recoveryCheck.structurallyValid) {
         const warning = activeUnavailableNotice
