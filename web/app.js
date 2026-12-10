@@ -348,15 +348,17 @@ function persistGameState() {
     }
   }
 
-  // Do not overwrite an active record whose raw bytes cannot be recovered.
-  // Corrupt/semantically invalid records are archived during restore/lock.
-  if (activeRead.value !== null && activeRead.value !== restoreRawJSON &&
-      activeRead.value !== lastVerifiedGameJSON && restoreSource !== "active" &&
-      restoreSource !== "recovery") {
-    return persistenceFailure(
-      "preserve-active",
-      new Error("The active record is not the verified source of the current game")
-    );
+  // If another tab/process changed the active slot after this page loaded,
+  // preserve those exact raw bytes before replacing them. Never assume a raw
+  // mismatch is simply an older copy of the current in-memory game.
+  if (activeRead.value !== null &&
+      activeRead.value !== restoreRawJSON &&
+      activeRead.value !== lastVerifiedGameJSON) {
+    const archived = preserveCorruptRecord(GAME_STORAGE_KEY, activeRead.value);
+    if (!archived.ok) {
+      activeStorageWritable = false;
+      return persistenceFailure("preserve-active", archived.error);
+    }
   }
 
   const activeWrite = writeStorageItem(GAME_STORAGE_KEY, serialized);
