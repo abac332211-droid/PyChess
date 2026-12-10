@@ -175,7 +175,7 @@ public final class MainActivitySmokeTest {
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
             assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
-            assertTrue("Expected a completed engine analysis: " + output, output.contains("\\"complete\\":true"));
+            assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
 
             // Seed a complete v1 game, reload the real WebView, and wait for
             // the application to validate and migrate it into the active v2
@@ -238,6 +238,18 @@ public final class MainActivitySmokeTest {
                 terminateActiveRenderer(scenario));
             assertTrue("Replacement WebView did not load after renderer termination",
                 awaitRendererRecovery(scenario, firstWebView, 60, TimeUnit.SECONDS));
+
+            // localStorage is WebView profile data, not renderer-process memory.
+            // Verify the active, recovery, and legacy game records survive the
+            // actual renderer teardown/recreation performed above.
+            String persistentKeysAfterRendererRestart = evaluateJavascript(scenario,
+                "(function() {" +
+                " const keys=['pychess.game.v2','pychess.game.recovery.v1','pychess.game.v1'];" +
+                " return keys.map(key => localStorage.getItem(key) !== null ? '1' : '0').join('');" +
+                "})()");
+            assertTrue("Game storage did not survive WebView renderer recreation: "
+                    + persistentKeysAfterRendererRestart,
+                persistentKeysAfterRendererRestart.contains("111"));
 
             WebView replacementWebView = getActiveWebView(scenario);
             assertNotNull("Renderer recovery did not install a replacement WebView",
