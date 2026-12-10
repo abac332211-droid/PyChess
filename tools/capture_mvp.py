@@ -326,6 +326,35 @@ def main():
             assert page.locator("#best-move-layer .best-move-path").count() == 1
             assert page.locator("#arrows .arrow-path").count() == 0
 
+            # The real UCI result must reach the Arabic explanation renderer,
+            # not merely the move/PV/arrow widgets.
+            best_move_ui = page.locator("#best-move-result").inner_text()
+            assert "لماذا هذه النقلة؟" in best_move_ui, best_move_ui
+            assert "تسلسل متوقع:" in best_move_ui, best_move_ui
+            assert "ليس ضمانًا" in best_move_ui, best_move_ui
+            evidence["best_move_arabic_explanation_rendered"] = {
+                "heading_visible": True,
+                "expected_line_visible": True,
+                "uncertainty_note_visible": True
+            }
+
+            # Exercise a known mate-in-one with the real embedded UCI engine.
+            # The browser must render the verified checkmate explanation text.
+            mate_fen = "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1"
+            page.evaluate("(fen) => window.__PYCHESS_TEST__.setPosition(fen)", mate_fen)
+            page.locator("#best-move-button").click()
+            page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
+            wait_analysis(page)
+            mate_result = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().bestMoveResult")
+            mate_ui = page.locator("#best-move-result").inner_text()
+            assert mate_result and mate_result["uci"], mate_result
+            assert "كش مات" in mate_ui, mate_ui
+            evidence["best_move_checkmate_explanation"] = {
+                "uci": mate_result["uci"],
+                "checkmate_explanation_visible": True
+            }
+            page.evaluate("(fen) => window.__PYCHESS_TEST__.setPosition(fen)", START_FEN)
+
             # A user can cancel the full-position request; a delayed request
             # must not publish a stale move, PV, score, or arrow after cancellation.
             page.evaluate("""() => {
