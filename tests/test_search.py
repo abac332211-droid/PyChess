@@ -80,12 +80,40 @@ class TestSearch(unittest.TestCase):
         score97 = Searcher(parent_hm97, tt, movetime=5.0, searchmoves=[mv], config=SearchConfig(use_quiesce=False, use_null_move=False)).negamax(3, -10**9, 10**9, 0)
         self.assertNotEqual(score97, -555)
 
-    def test_null_move_preserves_halfmove_toward_50_move_rule(self):
-        # وضعية بها مادة تسمح بـ Null Move و halfmove == 99؛ تنفيذ Null Move لا يصفّر العداد
-        pos = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
-        s = Searcher(pos, TranspositionTable(1), config=SearchConfig(use_tt=False, use_null_move=True))
-        s.negamax(3, -10**9, 10**9, 0)
-        self.assertEqual(pos.halfmove, 99)
+    def test_null_move_cannot_override_claimable_fifty_move_draw_at_halfmove99(self):
+        fen = "4k3/8/8/8/8/8/3r4/4K3 b - - 99 50"
+
+        def make_searcher(use_null_move):
+            pos = Position(fen)
+            pos.evaluate = lambda: 0
+            config = SearchConfig(
+                use_tt=False, use_quiesce=False, use_null_move=use_null_move,
+                use_lmr=False, use_pvs=False, use_aspiration=False,
+                use_killers_history=False,
+            )
+            return pos, Searcher(pos, TranspositionTable(1), config=config)
+
+        pos, enabled = make_searcher(True)
+        self.assertTrue(pos.has_draw_claim_option())
+        self.assertTrue(pos.has_null_move_material(pos.turn == "w"))
+        before = (
+            tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+            pos.rep_floor, pos.rep_context,
+        )
+        score_with_null = enabled.negamax(3, -10, -1, 1)
+        self.assertEqual(score_with_null, 0)
+
+        _pos_without_null, disabled = make_searcher(False)
+        score_without_null = disabled.negamax(3, -10, -1, 1)
+        self.assertEqual(score_without_null, 0)
+        self.assertEqual(
+            (
+                tuple(pos.board), pos.to_fen(), pos.hash, tuple(pos.history),
+                pos.rep_floor, pos.rep_context,
+            ),
+            before,
+            "The internal 99-to-100 Null Move probe must restore all real position state",
+        )
 
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
