@@ -181,12 +181,12 @@ public final class MainActivitySmokeTest {
                     "         comparisonDepth: bestMove.comparison ? bestMove.comparison.depth : 0," +
                     "         bestMoveDepth: bestMove.depth};" +
                     "})().then(value => {" +
-                    " window.__PYCHESS_ANDROID_SMOKE_RESULT__ = JSON.stringify(value);" +
+                    " window.__PYCHESS_ANDROID_SMOKE_RESULT__ = value;" +
                     "}).catch(error => {" +
-                    " window.__PYCHESS_ANDROID_SMOKE_RESULT__ = JSON.stringify({" +
+                    " window.__PYCHESS_ANDROID_SMOKE_RESULT__ = {" +
                     "   error: String(error)," +
                     "   stack: error && error.stack ? String(error.stack) : null" +
-                    " });" +
+                    " };" +
                     "});",
                     ignored -> { /* result is collected by the polling loop below */ }
                 );
@@ -205,7 +205,7 @@ public final class MainActivitySmokeTest {
                     }
                     activeWebView.evaluateJavascript(
                         "typeof window.__PYCHESS_ANDROID_SMOKE_RESULT__ === 'string'" +
-                        " ? window.__PYCHESS_ANDROID_SMOKE_RESULT__ : null",
+                        " && window.__PYCHESS_ANDROID_SMOKE_RESULT__ !== null ? window.__PYCHESS_ANDROID_SMOKE_RESULT__ : null",
                         value -> {
                             if (value != null && !"null".equals(value)) {
                                 result.set(value);
