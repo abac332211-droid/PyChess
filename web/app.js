@@ -651,6 +651,44 @@ function renderBestMoveResult(result) {
   const score = result.scoreText || "لم يتوفر تقييم متطابق مع النقلة";
   const pv = Array.isArray(result.pv) && result.pv.length
     ? result.pv.join("  →  ") : "لم يتوفر خط رئيسي متطابق";
+  const comparison = result.comparison && typeof result.comparison === "object"
+    ? result.comparison : null;
+  const alternative = comparison && comparison.available === true
+    && comparison.alternative && typeof comparison.alternative === "object"
+    ? comparison.alternative : null;
+  const alternativePv = alternative && Array.isArray(alternative.pv)
+    ? alternative.pv.join("  →  ") : "";
+  const comparisonHtml = alternative
+    ? '<section class="best-move-comparison"><h3>مقارنة بالبديل المنافس</h3>' +
+      '<p><strong>البديل الثاني:</strong> <span dir="ltr">' +
+        escapeHtml(alternative.uci || "—") + '</span> · تقييمه ' +
+        '<strong dir="ltr">' + escapeHtml(alternative.scoreText || "غير متاح") + '</strong>' +
+        ' · العمق ' + escapeHtml(alternative.depth || comparison.depth || "—") + '</p>' +
+      (alternative.reply
+        ? '<p><strong>رد الخصم في خط البديل:</strong> <span dir="ltr">' +
+          escapeHtml(alternative.reply) + '</span></p>'
+        : '') +
+      (alternativePv
+        ? '<p><strong>خط البديل الذي بحثه المحرك:</strong> <span dir="ltr">' +
+          escapeHtml(alternativePv) + '</span></p>'
+        : '') +
+      (alternative.facts
+        ? '<p><strong>واقعة النقلة المنافسة:</strong> ' +
+          escapeHtml(alternative.facts) + '</p>'
+        : '') +
+      (comparison.difference && comparison.difference.text
+        ? '<p><strong>نتيجة المقارنة:</strong> ' +
+          escapeHtml(comparison.difference.text) + '</p>'
+        : '') +
+      (comparison.note
+        ? '<p class="best-move-comparison-note">' + escapeHtml(comparison.note) + '</p>'
+        : '') +
+      '</section>'
+    : '<section class="best-move-comparison"><h3>مقارنة البدائل</h3><p>' +
+      escapeHtml(comparison && comparison.note
+        ? comparison.note
+        : "لم تتوفر نتيجة بديل ثانية مكتملة وقانونية؛ لذلك لا نستنتج سبباً غير مثبت.") +
+      '</p></section>';
   const promotionText = result.promotion ? " · ترقية " + result.promotion.toUpperCase() : "";
   const explanation = result.explanation && typeof result.explanation === "object"
     ? result.explanation : null;
@@ -687,6 +725,7 @@ function renderBestMoveResult(result) {
       '<div><span>عمق البحث الفعلي</span><strong dir="ltr">' + escapeHtml(result.depth || 0) + '</strong></div>' +
     '</div>' +
     explanationHtml +
+    comparisonHtml +
     '<p class="best-move-fact"><strong>وقائع النقلة:</strong> ' + escapeHtml(result.reason || "لا توجد وقائع مباشرة إضافية.") +
       escapeHtml(promotionText) + '</p>' +
     '<p class="best-move-source">المصدر: ' + escapeHtml(result.source || "PyChess UCI") +
