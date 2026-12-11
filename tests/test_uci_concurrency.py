@@ -192,7 +192,7 @@ class TestUCIConcurrency(unittest.TestCase):
                     loop_errors = io.StringIO()
                     uci_loop(
                         engine,
-                        input_stream=io.StringIO("stop\\nisready\\n"),
+                        input_stream=io.StringIO("stop\nisready\n"),
                         output_stream=loop_output,
                         error_stream=loop_errors,
                     )
