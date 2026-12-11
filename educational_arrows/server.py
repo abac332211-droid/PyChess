@@ -2,6 +2,7 @@
 """Local PyChess Educational Arrows MVP (standard-library HTTP server)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import queue
 import re
@@ -28,6 +29,15 @@ MAX_GAME_HISTORY_PLY = 2048
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
 MAX_BEST_MOVE_COMPARISON_LINES = 2
+DEFAULT_OPPONENT_LEVEL = 3
+# Level 3 retains current play depth 3; higher search budgets are explicit choices.
+OPPONENT_PROFILES = {
+    1: {"name": "beginner", "depth": 2, "multipv": 5, "max_loss_cp": 300, "mate_slack": 4},
+    2: {"name": "easy", "depth": 3, "multipv": 4, "max_loss_cp": 160, "mate_slack": 3},
+    3: {"name": "medium", "depth": 3, "multipv": 3, "max_loss_cp": 80, "mate_slack": 2},
+    4: {"name": "advanced", "depth": 4, "multipv": 2, "max_loss_cp": 30, "mate_slack": 1},
+    5: {"name": "expert", "depth": 5, "multipv": 1, "max_loss_cp": 0, "mate_slack": 0},
+}
 
 
 def build_uci_position_command(
@@ -820,6 +830,59 @@ class EngineBridge:
             "generation": token,
         }
 
+
+    def best_move_analysis_for_level(
+        self, fen: str, level: int = DEFAULT_OPPONENT_LEVEL,
+        client_id=None, request_id=None, history=None, start_fen=None,
+    ) -> dict:
+        """Run a level-bounded MultiPV search with the complete game history."""
+        profile = OPPONENT_PROFILES.get(level) if type(level) is int else None
+        if profile is None:
+            raise ValueError("opponent level must be an integer from 1 to 5")
+        position = Position(fen, strict_fen=True)
+        legal_uci = [move_to_uci(move) for move in position.legal_moves()]
+        if not legal_uci:
+            return {"move": None, "bestmove": None, "info": None, "level": level,
+                    "depth": profile["depth"], "multipv_complete": False}
+        requested = min(profile["multipv"], len(legal_uci))
+        token, request_key, cancelled = self._begin_client_request(client_id, request_id)
+        if cancelled:
+            raise StaleRequestError("Request was cancelled before it started")
+        try:
+            search_token, infos, bestmove = self._run_search(
+                fen, profile["depth"], legal_uci, requested, token,
+                history=history, start_fen=start_fen,
+            )
+        finally:
+            if request_key is not None:
+                with self.state_lock:
+                    if self.request_search_ids.get(request_key) == token:
+                        self.request_search_ids.pop(request_key, None)
+        if search_token != token or not self.token_is_current(token):
+            raise StaleRequestError("Search was superseded")
+        policy_move = select_opponent_move(
+            position, infos, level, history=history, expected_multipv=requested,
+            expected_depth=profile["depth"], bestmove=bestmove,
+        )
+        complete = policy_move in legal_uci
+        chosen = policy_move if complete else (bestmove if bestmove in legal_uci else None)
+        root_info = _verified_opponent_root_info(
+            position, infos.get(1) if isinstance(infos, dict) else None,
+            bestmove, profile["depth"],
+        )
+        return {"move": chosen, "bestmove": bestmove if bestmove in legal_uci else None,
+                "info": root_info, "level": level, "depth": profile["depth"],
+                "multipv_complete": complete}
+
+    def best_move_for_level(
+        self, fen: str, level: int = DEFAULT_OPPONENT_LEVEL,
+        client_id=None, request_id=None, history=None, start_fen=None,
+    ) -> str | None:
+        return self.best_move_analysis_for_level(
+            fen, level=level, client_id=client_id, request_id=request_id,
+            history=history, start_fen=start_fen,
+        ).get("move")
+
     def close(self):
         # Invalidate first; if a search owns the protocol, it alone consumes
         # bestmove/readyok. Waiting for search_lock prevents a second reader.
@@ -871,6 +934,138 @@ def parse_request_depth(payload: dict, default: int = DEFAULT_DEPTH) -> int:
     if depth < 1 or depth > MAX_DEPTH:
         raise ValueError(f"Depth must be between 1 and {MAX_DEPTH}")
     return depth
+
+
+
+def parse_opponent_level(payload: dict, default: int = DEFAULT_OPPONENT_LEVEL) -> int:
+    raw = payload.get("opponentLevel", default)
+    if isinstance(raw, bool):
+        raise ValueError("opponentLevel must be an integer from 1 to 5")
+    if isinstance(raw, int):
+        level = raw
+    elif isinstance(raw, str) and re.fullmatch(r"[0-9]+", raw.strip()):
+        level = int(raw.strip())
+    else:
+        raise ValueError("opponentLevel must be an integer from 1 to 5")
+    if level not in OPPONENT_PROFILES:
+        raise ValueError("opponentLevel must be between 1 and 5")
+    return level
+
+
+def _valid_opponent_score(score: dict) -> bool:
+    if (
+        not isinstance(score, dict)
+        or score.get("kind") not in ("cp", "mate")
+        or type(score.get("value")) is not int
+        or (score.get("kind") == "mate" and score.get("value") == 0)
+    ):
+        return False
+    try:
+        score_order_key(score)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _within_opponent_skill_window(best_score: dict, candidate_score: dict,
+                                  profile: dict) -> bool:
+    if not _valid_opponent_score(best_score) or not _valid_opponent_score(candidate_score):
+        return False
+    if score_order_key(candidate_score) > score_order_key(best_score):
+        return False
+    best_kind, candidate_kind = best_score["kind"], candidate_score["kind"]
+    best_value, candidate_value = best_score["value"], candidate_score["value"]
+    if best_kind == candidate_kind == "cp":
+        return best_value - candidate_value <= profile["max_loss_cp"]
+    if best_kind == candidate_kind == "mate":
+        if best_value > 0 and candidate_value > 0:
+            return candidate_value - best_value <= profile["mate_slack"]
+        if best_value < 0 and candidate_value < 0:
+            return abs(best_value) - abs(candidate_value) <= profile["mate_slack"]
+    return False
+
+
+def _verified_opponent_root_info(position: Position, info: dict | None,
+                                 bestmove: str | None, expected_depth: int) -> dict | None:
+    if not isinstance(info, dict):
+        return None
+    pv = info.get("pv")
+    if (
+        type(info.get("depth")) is not int or info["depth"] != expected_depth
+        or type(info.get("multipv", 1)) is not int or info.get("multipv", 1) != 1
+        or not _valid_opponent_score(info.get("score"))
+        or not isinstance(pv, list) or not pv or pv[0] != bestmove
+    ):
+        return None
+    checked = _validated_pv(position, pv)
+    if len(checked) != len(pv) or checked[0] != bestmove:
+        return None
+    return dict(info)
+
+
+def select_opponent_move(
+    position: Position, infos: dict, level: int,
+    history: list[str] | None = None,
+    expected_multipv: int | None = None,
+    expected_depth: int | None = None,
+    bestmove: str | None = None,
+) -> str | None:
+    """Choose only from complete same-depth MultiPV lines with legal full PVs."""
+    profile = OPPONENT_PROFILES.get(level) if type(level) is int else None
+    if profile is None or not isinstance(infos, dict) or not infos:
+        return None
+    expected_multipv = profile["multipv"] if expected_multipv is None else expected_multipv
+    expected_depth = profile["depth"] if expected_depth is None else expected_depth
+    if (
+        type(expected_multipv) is not int or expected_multipv < 1
+        or type(expected_depth) is not int or expected_depth < 1
+        or set(infos) != set(range(1, expected_multipv + 1))
+    ):
+        return None
+    legal = {move_to_uci(move) for move in position.legal_moves()}
+    candidates, seen, previous_key = [], set(), None
+    for rank in range(1, expected_multipv + 1):
+        info = infos.get(rank)
+        if not isinstance(info, dict):
+            return None
+        pv, score = info.get("pv"), info.get("score")
+        if (
+            type(info.get("depth")) is not int or info["depth"] != expected_depth
+            or type(info.get("multipv", rank)) is not int or info.get("multipv", rank) != rank
+            or not _valid_opponent_score(score)
+            or not isinstance(pv, list) or not pv
+            or not isinstance(pv[0], str) or pv[0] not in legal or pv[0] in seen
+        ):
+            return None
+        checked = _validated_pv(position, pv)
+        if len(checked) != len(pv):
+            return None
+        key = score_order_key(score)
+        if previous_key is not None and key > previous_key:
+            return None
+        previous_key = key
+        seen.add(pv[0])
+        candidates.append({"move": pv[0], "score": score, "rank": rank})
+    if not candidates or candidates[0]["move"] != bestmove:
+        return None
+    best_score = candidates[0]["score"]
+    eligible = [item for item in candidates
+                if _within_opponent_skill_window(best_score, item["score"], profile)]
+    if not eligible:
+        return candidates[0]["move"]
+    if len(eligible) == 1:
+        return eligible[0]["move"]
+    seed = (position.to_fen() + "\n"
+            + (" ".join(history) if history is not None else "-")
+            + "\n" + str(level)).encode("utf-8")
+    slot = int.from_bytes(hashlib.sha256(seed).digest()[:8], "big")
+    weights = [item["rank"] ** 2 for item in eligible]
+    slot %= sum(weights)
+    for item, weight in zip(eligible, weights):
+        if slot < weight:
+            return item["move"]
+        slot -= weight
+    return candidates[0]["move"]
 
 
 def request_identity(payload: dict):
@@ -1624,7 +1819,7 @@ def play_payload(payload: dict) -> dict:
     uci = payload.get("move", "")
     if not isinstance(fen, str) or not isinstance(uci, str):
         raise ValueError("fen and move must be strings")
-    depth = parse_request_depth(payload, 4)
+    opponent_level = parse_opponent_level(payload)
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
@@ -1647,39 +1842,40 @@ def play_payload(payload: dict) -> dict:
 
     if status is None:
         black_claims = pos.draw_claim_options()
+        engine_history = None if next_history is None else list(next_history)
         if black_claims:
-            # A draw claim is an option, not an automatic result. Let the engine
-            # search the position and claim only when its best completed score
-            # is not better than a draw.
-            engine_history = None if next_history is None else list(next_history)
-            analysis = ENGINE.best_move_analysis(
-                pos.to_fen(), depth=depth,
+            # Draw claims remain controller decisions. Only a complete, legal
+            # rank-1 line at the selected profile's exact depth can justify one.
+            analysis = ENGINE.best_move_analysis_for_level(
+                pos.to_fen(), level=opponent_level,
                 client_id=client_id, request_id=request_id,
-                history=engine_history, moves=engine_history, start_fen=start_fen,
+                history=engine_history, start_fen=start_fen,
             )
-            engine_move = analysis.get("bestmove")
+            engine_move = analysis.get("move") or analysis.get("bestmove")
             info = analysis.get("info")
             score = info.get("score") if isinstance(info, dict) else None
-            score_is_valid = (
-                isinstance(score, dict)
-                and score.get("kind") in ("cp", "mate")
-                and type(score.get("value")) is int
-                and not (score.get("kind") == "mate" and score.get("value") == 0)
+            score_valid = (
+                analysis.get("multipv_complete") is True
+                and _valid_opponent_score(score)
                 and type(info.get("depth")) is int
-                and info["depth"] == depth
+                and info["depth"] == OPPONENT_PROFILES[opponent_level]["depth"]
                 and type(info.get("multipv", 1)) is int
                 and info.get("multipv", 1) == 1
+                and isinstance(info.get("pv"), list) and bool(info["pv"])
+                and info["pv"][0] == analysis.get("bestmove")
             )
-            if score_is_valid and score["value"] <= 0:
+            if score_valid and (
+                (score["kind"] == "cp" and score["value"] <= 0)
+                or (score["kind"] == "mate" and score["value"] < 0)
+            ):
                 draw_claimed_by_engine = black_claims[0]
                 engine_move = None
                 status = "draw_claimed_by_engine"
         else:
-            engine_history = None if next_history is None else list(next_history)
-            engine_move = ENGINE.best_move(
-                pos.to_fen(), depth=depth,
+            engine_move = ENGINE.best_move_for_level(
+                pos.to_fen(), level=opponent_level,
                 client_id=client_id, request_id=request_id,
-                history=engine_history, moves=engine_history, start_fen=start_fen,
+                history=engine_history, start_fen=start_fen,
             )
 
         if status is None:
@@ -1713,6 +1909,7 @@ def play_payload(payload: dict) -> dict:
         "moves": next_history,
         "humanMove": canonical_human_move,
         "engineMove": engine_move,
+        "opponentLevel": opponent_level,
         "status": status,
         "message": messages.get(status),
         "drawClaimedByEngine": draw_claimed_by_engine,

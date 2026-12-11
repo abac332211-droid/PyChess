@@ -27,6 +27,7 @@ const state = {
   activeRequestId: null,
   requestController: null,
   busy: false,
+  opponentLevel: 3,
   bestMoveBusy: false,
   bestMoveResult: null,
   lastMove: null,
@@ -74,6 +75,9 @@ function applySavedGameUi() {
   $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
   $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
   $("play-help").hidden = state.mode !== "play";
+  $("depth-settings").hidden = state.mode === "play";
+  const levelPicker = $("opponent-level");
+  if (levelPicker) levelPicker.value = String(state.opponentLevel);
 }
 
 function lockUntrustedSavedPlay(message) {
@@ -95,6 +99,7 @@ function persistGameState() {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
       fen: state.fen,
       mode: state.mode,
+      opponentLevel: state.opponentLevel,
       lastMove: state.lastMove,
       history: state.history,
       startFen: state.gameStartFen,
@@ -128,6 +133,8 @@ function restoreGameState() {
       savedStartFen.length > 0 && savedStartFen.length <= 160;
     state.gameStartFen = startFenValid ? savedStartFen : START_FEN;
     state.fen = savedV2.fen;
+    const savedLevel = Number(savedV2.opponentLevel);
+    state.opponentLevel = Number.isInteger(savedLevel) && savedLevel >= 1 && savedLevel <= 5 ? savedLevel : 3;
     state.mode = validMode ? savedV2.mode : "teach";
     // Keep malformed history as a recovery copy. The play lock below prevents
     // unverified data from reaching the engine or repetition adjudication.
@@ -1112,16 +1119,17 @@ async function playMove(uci) {
     const result = await postJson("/api/play", {
       fen: oldFen,
       move: uci,
-      depth: Number($("depth").value),
       clientId: CLIENT_ID,
       requestId: request,
       history: state.history,
-      startFen: state.gameStartFen
+      startFen: state.gameStartFen,
+      opponentLevel: state.opponentLevel
     }, controller.signal);
     if (!isCurrentRequest(request, oldFen, modeAtStart)) return;
     state.fen = result.fen;
     state.gameStartFen = result.startFen || state.gameStartFen;
     state.history = result.history;
+    state.opponentLevel = Number.isInteger(result.opponentLevel) ? result.opponentLevel : state.opponentLevel;
     state.gameStatus = result.status;
     state.gameClaim = result.drawClaimedByEngine
       ? {claim: result.drawClaimedByEngine.claim, move: result.drawClaimedByEngine.move || null}
@@ -1318,6 +1326,7 @@ function setMode(mode) {
   $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
   $("board-title").textContent = mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
   $("play-help").hidden = mode !== "play";
+  $("depth-settings").hidden = mode === "play";
   state.claimOptions = [];
   $("status").textContent = mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
@@ -1363,6 +1372,16 @@ $("toggle-arrows").addEventListener("click", () => {
   updateArrowToggle();
 });
 $("reset-board").addEventListener("click", resetBoard);
+$("opponent-level").addEventListener("change", () => {
+  const picker = $("opponent-level");
+  const value = Number(picker.value);
+  if (state.busy || !Number.isInteger(value) || value < 1 || value > 5) {
+    picker.value = String(state.opponentLevel);
+    return;
+  }
+  state.opponentLevel = value;
+  persistGameState();
+});
 $("claim-draw").addEventListener("click", claimDraw);
 $("best-move-button").addEventListener("click", analyzeBestMove);
 $("depth").addEventListener("change", () => {
@@ -1421,6 +1440,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       return {
         fen: state.fen,
         mode: state.mode,
+        opponentLevel: state.opponentLevel,
         selected: state.selected,
         moves: state.moves.map(move => ({uci: move.uci, scoreText: move.scoreText, color: move.color})),
         legalMoves: state.legalMoves.map(move => move.uci),

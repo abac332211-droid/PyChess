@@ -56,7 +56,7 @@
         <button id="mode-play" class="mode" type="button" aria-pressed="false">لعب عادي</button>
       </div>
 
-      <div class="settings-row">
+      <div id="depth-settings" class="settings-row">
         <label for="depth">عمق التحليل</label>
         <select id="depth">
           <option value="2">2 — سريع</option>
@@ -113,7 +113,18 @@
 
       <section id="play-help" class="panel-block play-help" hidden>
         <h2>طريقة اللعب</h2>
-        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد محرك PyChess بالأسود. يحتفظ التطبيق بتاريخ النقلات للتحقق من التكرار. زر «إعادة الوضع» يبدأ مباراة جديدة.</p>
+        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد المنافس الأسود وفق المستوى المختار. مستوى المنافس مستقل عن عمق التحليل التعليمي. يحتفظ التطبيق بتاريخ النقلات للتحقق من التكرار.</p>
+        <div class="opponent-level-row">
+          <label for="opponent-level">مستوى المنافس</label>
+          <select id="opponent-level" aria-describedby="opponent-level-note">
+            <option value="1">1 — مبتدئ</option>
+            <option value="2">2 — سهل</option>
+            <option value="3" selected>3 — متوسط</option>
+            <option value="4">4 — متقدم</option>
+            <option value="5">5 — خبير</option>
+          </select>
+        </div>
+        <p id="opponent-level-note" class="hint opponent-level-note">إعدادات هندسية أولية وليست تصنيفات Elo بشرية معايرة؛ عمق التحليل التعليمي لا يغيّر مستوى المنافس.</p>
         <div class="game-history">
           <h3>سجل المباراة</h3>
           <ol id="game-moves" class="game-moves"><li class="muted">لم تبدأ المباراة بعد</li></ol>

@@ -1001,11 +1001,15 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
-            # Return to the ordinary start position and verify an actual engine reply.
+            # Verify opponent-level choice is independent from educational depth.
+            start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
-                {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+                {"fen": start_fen},
             )
+            assert page.locator("#opponent-level").is_visible()
+            assert page.locator("#depth-settings").is_hidden()
+            page.locator("#opponent-level").select_option("1")
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
@@ -1013,7 +1017,15 @@ def main():
                 "() => document.querySelector('#status').textContent.includes('رد المحرك')",
                 timeout=120000,
             )
+            level_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert level_snapshot["opponentLevel"] == 1, level_snapshot
+            assert len(level_snapshot["history"]) == 2, level_snapshot
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
+            evidence["opponent_level_separate_from_analysis_depth"] = {
+                "level": level_snapshot["opponentLevel"],
+                "depth_selector_hidden_during_play": True,
+                "history_plies": len(level_snapshot["history"]),
+            }
 
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))
