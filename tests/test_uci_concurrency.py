@@ -11,7 +11,10 @@ from unittest.mock import patch
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
 from pychess_engine.tt import TT_EXACT
-from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, parse_position_command, stop_active_search, uci_loop
+from pychess_engine.uci import (
+    EngineState, SearchStopTimeout, handle_go, handle_setoption, parse_go,
+    parse_position_command, stop_active_search, uci_loop,
+)
 
 
 class _BlockingSyzygyReader:
@@ -141,6 +144,52 @@ class TestUCIConcurrency(unittest.TestCase):
                 self.assertTrue(s2.done_event.wait(timeout=2.0))
             stop_active_search(engine, superseded=True)
         self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 10)
+
+    def test_stop_timeout_is_bounded_and_prevents_overlapping_searches(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        output = io.StringIO()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocked_search(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=2.0)
+            return None, []
+
+        try:
+            with patch("pychess_engine.uci.Searcher.search_with_pv", side_effect=blocked_search):
+                searcher = handle_go(
+                    engine, pos, parse_go(pos, "go depth 1".split()),
+                    output_stream=output,
+                )
+                self.assertTrue(entered.wait(timeout=1.0))
+                with patch("pychess_engine.uci.UCI_STOP_TIMEOUT_SECONDS", 0.05):
+                    started = time.monotonic()
+                    with self.assertRaises(SearchStopTimeout):
+                        stop_active_search(engine, superseded=True)
+                    elapsed = time.monotonic() - started
+                    self.assertLess(elapsed, 0.5)
+                    self.assertTrue(searcher.thread.is_alive())
+                    self.assertTrue(searcher.superseded)
+                    self.assertIs(engine.active_searcher, searcher)
+
+                    # A replacement go must fail closed rather than overlap the
+                    # worker that ignored cancellation.
+                    with self.assertRaises(SearchStopTimeout):
+                        handle_go(
+                            engine, pos, parse_go(pos, "go depth 1".split()),
+                            output_stream=output,
+                        )
+                    self.assertIs(engine.active_searcher, searcher)
+                    self.assertTrue(searcher.thread.is_alive())
+        finally:
+            release.set()
+        self.assertTrue(searcher.done_event.wait(timeout=2.0))
+        self.assertFalse(searcher.thread.is_alive())
+        self.assertIsNone(engine.active_searcher)
+        self.assertFalse(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
 
     def test_ponder_and_infinite_wait_without_sleep(self):
         engine = EngineState()
