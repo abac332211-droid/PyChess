@@ -788,11 +788,21 @@ function clearAnalysis(message) {
 
 function setPieceAnalysisInactive(message) {
   // Status revalidation can finish after a player selects a piece. Updating the
-  // analysis panel must not erase that piece's live legal-move list.
+  // piece-analysis panel must not erase the live legal-move display in play mode.
   const terminal = Boolean(state.gameStatus);
-  const liveLegalMoves = terminal ? null : state.legalMoves;
+  const hasLiveLegalSelection = !terminal && state.mode === "play" &&
+    Boolean(state.selected) && state.legalMoves.length > 0;
+  const liveSelected = hasLiveLegalSelection ? state.selected : null;
+  const liveLegalMoves = hasLiveLegalSelection ? state.legalMoves : null;
+  if (terminal) state.selected = null;
   clearAnalysis(message);
-  if (!terminal) state.legalMoves = liveLegalMoves;
+  if (hasLiveLegalSelection) {
+    state.selected = liveSelected;
+    state.legalMoves = liveLegalMoves;
+    $("move-count").textContent = String(liveLegalMoves.length);
+    $("move-list").className = "move-list empty";
+    $("move-list").textContent = "اختر أحد المربعات المعلّمة على الرقعة";
+  }
   $("analysis-depth").textContent = terminal ? "انتهى اللعب" : "متوقف أثناء اللعب";
 }
 

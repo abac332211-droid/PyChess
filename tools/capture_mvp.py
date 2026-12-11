@@ -712,8 +712,11 @@ def main():
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
             assert page.locator("#arrows .arrow-path").count() == 0
-            assert page.locator("#move-list").inner_text() == "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب."
-            assert "e2e4" in page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
+            assert page.locator("#analysis-depth").inner_text() == "متوقف أثناء اللعب"
+            selected_legal_moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
+            assert "e2e4" in selected_legal_moves
+            assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
+            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             page.evaluate("() => window.__releaseDelayedStatus && window.__releaseDelayedStatus()")
             page.wait_for_function(
                 "() => window.__statusResponseReturned === true && " +
@@ -721,6 +724,8 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#sq-e4 .legal-dot").is_visible()
+            assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
+            assert page.locator("#move-count").inner_text() == str(len(page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")))
             evidence["status_revalidation_preserves_selected_piece_moves"] = {
                 "held_status_request": True,
                 "legal_move_after_status_response": "e2e4",
