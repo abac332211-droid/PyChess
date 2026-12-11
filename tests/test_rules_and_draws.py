@@ -21,6 +21,27 @@ class TestRulesAndDraws(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Position(fen, strict_fen=True)
 
+    def test_strict_fen_requires_six_fields_and_permissive_mode_pads(self):
+        complete_fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+        fields = complete_fen.split()
+        for field_count in range(2, 6):
+            with self.subTest(field_count=field_count):
+                with self.assertRaisesRegex(ValueError, "exactly 6 fields"):
+                    Position(" ".join(fields[:field_count]), strict_fen=True)
+
+        pos = Position()
+        before = (pos.to_fen(), pos.hash, pos.history[:], pos.rep_context)
+        with self.assertRaisesRegex(ValueError, "exactly 6 fields"):
+            pos.load_fen(" ".join(fields[:2]), strict=True)
+        self.assertEqual(
+            (pos.to_fen(), pos.hash, pos.history, pos.rep_context),
+            before,
+        )
+
+        # Short FEN remains an explicit compatibility mode, not the default.
+        permissive = Position(" ".join(fields[:2]), strict_fen=False)
+        self.assertEqual(permissive.to_fen(), complete_fen)
+
     def test_castling_rights_lost_on_rook_capture(self):
         pos = Position("r3k2r/8/8/8/8/8/6b1/R3K2R b KQkq - 0 1")
         pos.make_move(uci_to_move(pos, "g2h1"))
