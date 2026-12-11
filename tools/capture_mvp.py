@@ -360,6 +360,37 @@ def main():
                 "comparison_note_visible": True
             }
 
+            # The Arabic result card must remain inside the viewport and every
+            # score cell must wrap rather than clip at narrow phone widths.
+            saved_viewport = page.viewport_size
+            responsive_evidence = []
+            for width in (320, 360, 390):
+                page.set_viewport_size({"width": width, "height": 900})
+                metrics = page.locator("#best-move-result").evaluate("""card => {
+                  const rect = card.getBoundingClientRect();
+                  const values = Array.from(card.querySelectorAll(".best-move-metrics > div"));
+                  const uci = card.querySelector(".best-move-uci");
+                  return {
+                    left: rect.left,
+                    right: rect.right,
+                    width: rect.width,
+                    cardClient: card.clientWidth,
+                    cardScroll: card.scrollWidth,
+                    uciClient: uci.clientWidth,
+                    uciScroll: uci.scrollWidth,
+                    metricCells: values.map(el => ({client: el.clientWidth, scroll: el.scrollWidth}))
+                  };
+                }""")
+                assert metrics["left"] >= 0, metrics
+                assert metrics["right"] <= width + 1, metrics
+                assert metrics["cardScroll"] <= metrics["cardClient"] + 1, metrics
+                assert metrics["uciScroll"] <= metrics["uciClient"] + 1, metrics
+                assert all(cell["scroll"] <= cell["client"] + 1 for cell in metrics["metricCells"]), metrics
+                assert page.evaluate("() => document.documentElement.scrollWidth") <= width + 1
+                responsive_evidence.append({"viewport": width, **metrics})
+            page.set_viewport_size(saved_viewport)
+            evidence["best_move_card_responsive_widths"] = responsive_evidence
+
             # Exercise a known mate-in-one with the real embedded UCI engine.
             # The browser must render the verified checkmate explanation text.
             mate_fen = "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1"
