@@ -19,6 +19,14 @@ _GO_KEYWORDS = {
 _MAX_UCI_TIME_MS = 86_400_000  # 24 hours
 _MAX_UCI_NODES = (1 << 63) - 1
 _MAX_MOVE_OVERHEAD_MS = 5_000
+# Must be shorter than EngineBridge.STOP_TIMEOUT so the parent can reap a
+# worker process whose Python thread is blocked in a non-cooperative call.
+UCI_STOP_TIMEOUT_SECONDS = 1.5
+
+
+class SearchStopTimeout(TimeoutError):
+    """Raised when a search worker ignores its bounded cooperative stop."""
+
 
 
 class EngineState:
@@ -195,15 +203,40 @@ def parse_position_command(parts):
 
 
 def stop_active_search(engine, superseded=False):
+    """Request cancellation and wait only for a bounded interval.
+
+    A Python thread cannot be safely force-killed. If it does not stop in time,
+    keep it registered as active, suppress any late bestmove, and fail closed;
+    callers must not start a replacement search or mutate shared resources.
+    The parent EngineBridge owns process-level termination and reaping.
+    """
     with engine.lock:
         old = engine.active_searcher
     if old is None:
         return
+
     old.request_stop(superseded=superseded)
     thread = old.thread
-    if thread is not None and thread is not threading.current_thread():
-        thread.join()
-    old.done_event.wait()
+    if thread is threading.current_thread():
+        old.request_stop(superseded=True)
+        raise SearchStopTimeout("search worker cannot synchronously join itself")
+
+    deadline = time.monotonic() + UCI_STOP_TIMEOUT_SECONDS
+    if thread is not None:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            old.request_stop(superseded=True)
+            raise SearchStopTimeout(
+                f"search worker did not stop within {UCI_STOP_TIMEOUT_SECONDS:.1f}s"
+            )
+
+    remaining = max(0.0, deadline - time.monotonic())
+    if not old.done_event.wait(timeout=remaining):
+        old.request_stop(superseded=True)
+        raise SearchStopTimeout(
+            f"search worker did not signal completion within {UCI_STOP_TIMEOUT_SECONDS:.1f}s"
+        )
+
     with engine.lock:
         if engine.active_searcher is old:
             engine.active_searcher = None
@@ -362,6 +395,7 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
         error_stream = sys.stderr
 
     pos = Position()
+    stop_timed_out = False
     for raw in input_stream:
         line = raw.strip()
         if not line:
@@ -414,8 +448,24 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
             elif line == "quit":
                 stop_active_search(engine, superseded=True)
                 break
+        except SearchStopTimeout as e:
+            # The engine process is no longer safe to reuse. The parent bridge
+            # will reap this process; do not accept another command while the
+            # old worker may still be executing.
+            stop_timed_out = True
+            message = f"fatal UCI search stop timeout: {e}"
+            print(f"info string {message}", file=output_stream)
+            print(message, file=error_stream)
+            output_stream.flush()
+            break
         except Exception as e:
             print(f"info string error: {e}", file=error_stream)
         output_stream.flush()
-    # EOF is a shutdown event too: cancel and join any active searcher.
-    stop_active_search(engine, superseded=True)
+    # EOF is a shutdown event too. If cancellation already timed out, the
+    # worker was marked superseded and the parent process must reap this UCI
+    # process instead of waiting on an unkillable Python thread.
+    if not stop_timed_out:
+        try:
+            stop_active_search(engine, superseded=True)
+        except SearchStopTimeout as e:
+            print(f"fatal UCI shutdown timeout: {e}", file=error_stream)
