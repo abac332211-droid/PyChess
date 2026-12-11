@@ -787,8 +787,13 @@ function clearAnalysis(message) {
 }
 
 function setPieceAnalysisInactive(message) {
+  // Status revalidation can finish after a player selects a piece. Updating the
+  // analysis panel must not erase that piece's live legal-move list.
+  const terminal = Boolean(state.gameStatus);
+  const liveLegalMoves = terminal ? null : state.legalMoves;
   clearAnalysis(message);
-  $("analysis-depth").textContent = state.gameStatus ? "انتهى اللعب" : "متوقف أثناء اللعب";
+  if (!terminal) state.legalMoves = liveLegalMoves;
+  $("analysis-depth").textContent = terminal ? "انتهى اللعب" : "متوقف أثناء اللعب";
 }
 
 async function analyzeBestMove() {

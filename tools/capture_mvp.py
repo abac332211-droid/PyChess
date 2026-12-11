@@ -671,12 +671,17 @@ def main():
             assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
             evidence["toggle_mode_reset_consistent"] = True
 
-            # Hold a completed real-UCI result until after mode change.
+            # Hold both an old analysis response and the play-mode status response.
+            # The latter is released only after a legal move for the selected piece exists.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__delayNextAnalysis = true;
               window.__analysisResponseCaptured = false;
               window.__releaseDelayedAnalysis = null;
+              window.__delayNextStatus = false;
+              window.__statusResponseCaptured = false;
+              window.__statusResponseReturned = false;
+              window.__releaseDelayedStatus = null;
               window.fetch = async (...args) => {
                 const response = await originalFetch(...args);
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
@@ -685,16 +690,42 @@ def main():
                   window.__analysisResponseCaptured = true;
                   await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
                 }
+                if (url === '/api/status' && window.__delayNextStatus) {
+                  window.__delayNextStatus = false;
+                  window.__statusResponseCaptured = true;
+                  await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
+                  window.__statusResponseReturned = true;
+                }
                 return response;
               };
             }""")
             page.locator("#sq-e2").click()
             page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
+            page.evaluate("() => { window.__delayNextStatus = true; }")
             page.locator("#mode-play").click()
+            page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
+                timeout=15000,
+            )
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
             assert page.locator("#arrows .arrow-path").count() == 0
             assert page.locator("#move-list").inner_text() == "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب."
+            assert "e2e4" in page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
+            page.evaluate("() => window.__releaseDelayedStatus && window.__releaseDelayedStatus()")
+            page.wait_for_function(
+                "() => window.__statusResponseReturned === true && " +
+                "window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
+                timeout=15000,
+            )
+            assert page.locator("#sq-e4 .legal-dot").is_visible()
+            evidence["status_revalidation_preserves_selected_piece_moves"] = {
+                "held_status_request": True,
+                "legal_move_after_status_response": "e2e4",
+                "selected_move_preserved": True,
+            }
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
             # A delayed analysis response must not undo a Reset after it was completed.
