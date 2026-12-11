@@ -91,6 +91,8 @@ function lockUntrustedSavedPlay(message) {
   state.claimOptions = [];
   state.restoreNotice = message;
   applySavedGameUi();
+  clearAnalysis("الوضعية محفوظة للدراسة فقط؛ لم يبدأ تحليل القطعة.");
+  clearBestMove();
   persistGameState();
   renderBoard();
 }
@@ -1346,6 +1348,9 @@ async function refreshGameStatus() {
       state.gameStatus = result.status;
       state.claimOptions = result.claimOptions || [];
     }
+    setPieceAnalysisInactive(state.gameStatus
+      ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+      : "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
     renderClaimOptions(state.claimOptions);
     if (state.restoreNotice) {
       state.restoreNotice = null;
@@ -1395,6 +1400,7 @@ async function claimDraw() {
     state.gameClaim = {claim: result.claim || claim, move: result.announcedMove || (move || null)};
     state.claimOptions = [];
     renderClaimOptions([]);
+    setPieceAnalysisInactive("انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط.");
     $("status").textContent = result.message || terminalStatusText(result.status);
     renderBoard();
   } catch (error) {

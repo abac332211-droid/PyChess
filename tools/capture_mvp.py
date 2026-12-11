@@ -945,6 +945,23 @@ def main():
                 "final_history_ply": final_checkmate_ply,
                 "pending_reply_ellipsis_removed": True,
             }
+            # A terminal result must restore the same truthful UI state after reload.
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'checkmate' && " +
+                "document.querySelector('#analysis-depth').textContent === 'انتهى اللعب'",
+                timeout=15000,
+            )
+            assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+            reloaded_final_ply = page.locator("#game-moves li").last.inner_text()
+            assert reloaded_final_ply == "1. g6g7", reloaded_final_ply
+            assert "…" not in reloaded_final_ply
+            evidence["checkmate_terminal_state_survives_reload"] = {
+                "status": page.evaluate("() => window.__PYCHESS_TEST__.snapshot().gameStatus"),
+                "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
+                "final_history_ply": reloaded_final_ply,
+                "pending_reply_ellipsis_removed": True,
+            }
 
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
