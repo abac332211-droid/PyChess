@@ -34,7 +34,7 @@ DEFAULT_OPPONENT_LEVEL = 3
 OPPONENT_PROFILES = {
     1: {"name": "beginner", "depth": 2, "multipv": 5, "max_loss_cp": 300, "mate_slack": 4},
     2: {"name": "easy", "depth": 3, "multipv": 4, "max_loss_cp": 160, "mate_slack": 3},
-    3: {"name": "medium", "depth": 3, "multipv": 3, "max_loss_cp": 80, "mate_slack": 2},
+    3: {"name": "medium", "depth": 3, "multipv": 1, "max_loss_cp": 0, "mate_slack": 0},
     4: {"name": "advanced", "depth": 4, "multipv": 2, "max_loss_cp": 30, "mate_slack": 1},
     5: {"name": "expert", "depth": 5, "multipv": 1, "max_loss_cp": 0, "mate_slack": 0},
 }
