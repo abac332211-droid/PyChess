@@ -184,6 +184,21 @@ class TestUCIConcurrency(unittest.TestCase):
                         )
                     self.assertIs(engine.active_searcher, searcher)
                     self.assertTrue(searcher.thread.is_alive())
+
+                    # A process-local UCI loop must stop accepting commands
+                    # after a timeout instead of advertising readiness while
+                    # the old worker still owns engine resources.
+                    loop_output = io.StringIO()
+                    loop_errors = io.StringIO()
+                    uci_loop(
+                        engine,
+                        input_stream=io.StringIO("stop\\nisready\\n"),
+                        output_stream=loop_output,
+                        error_stream=loop_errors,
+                    )
+                    self.assertIn("fatal UCI search stop timeout", loop_output.getvalue())
+                    self.assertNotIn("readyok", loop_output.getvalue())
+                    self.assertIn("fatal UCI search stop timeout", loop_errors.getvalue())
         finally:
             release.set()
         self.assertTrue(searcher.done_event.wait(timeout=2.0))
