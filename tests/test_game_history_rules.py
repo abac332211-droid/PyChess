@@ -121,7 +121,7 @@ class GameHistoryTests(unittest.TestCase):
     def test_play_rejects_a_previously_claimed_draw(self):
         pos, moves = replay_game_history(KNIGHT_LOOP * 2)
         claim = {"kind": "threefold", "intendedMove": None}
-        with patch("educational_arrows.server.ENGINE.best_move") as engine:
+        with patch("educational_arrows.server.ENGINE.best_move_for_level") as engine:
             with self.assertRaisesRegex(ValueError, "claimed draw"):
                 play_payload({
                     "fen": pos.to_fen(),
