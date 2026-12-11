@@ -1114,9 +1114,12 @@ def main():
                 "() => window.__claimRaceTest.intercepted === true", timeout=15000
             )
             before_move = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            page.locator("#sq-g1").click()
-            page.locator("#sq-f3 .legal-dot").wait_for(state="visible", timeout=15000)
-            page.locator("#sq-f3").click()
+            # Advance a pawn so this move breaks the existing repetition
+            # sequence; otherwise Black may correctly claim a third occurrence
+            # instead of replying with an engine move.
+            page.locator("#sq-e2").click()
+            page.locator("#sq-e4 .legal-dot").wait_for(state="visible", timeout=15000)
+            page.locator("#sq-e4").click()
             page.wait_for_function(
                 "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
                 "return s.history.length === 10 && !s.busy && !s.undoBusy && " +
@@ -1126,7 +1129,7 @@ def main():
             after_move = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert after_move["fen"] != before_move["fen"], after_move
             assert after_move["history"][:8] == repetition_history, after_move
-            assert after_move["history"][8] == "g1f3", after_move
+            assert after_move["history"][8] == "e2e4", after_move
             assert len(after_move["history"]) == 10, after_move
             page.evaluate("() => window.__claimRaceTest.release()")
             page.wait_for_function(
