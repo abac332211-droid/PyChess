@@ -1176,6 +1176,7 @@ async function playMove(uci) {
       : "اللعب مستمر؛ انتقل إلى وضع التعلم والتحليل لفحص نقلات قطعة محددة.");
     renderClaimOptions(state.claimOptions);
     renderBoard();
+    persistGameState();
   } catch (error) {
     if (request === state.requestId && !error.stale && error.name !== "AbortError") {
       $("status").textContent = error.message;
@@ -1246,6 +1247,7 @@ async function undoLastTurn() {
       : "تمت استعادة الوضعية؛ تحليل القطعة غير نشط أثناء اللعب.");
     renderClaimOptions(state.claimOptions);
     renderBoard();
+    persistGameState();
     $("status").textContent = result.message || "تمت استعادة الوضعية السابقة.";
   } catch (error) {
     if (error.name === "AbortError" || error.stale) return;

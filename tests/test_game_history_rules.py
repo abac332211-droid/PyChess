@@ -90,7 +90,7 @@ class GameHistoryTests(unittest.TestCase):
 
     def test_75_move_rule_ends_after_human_move_without_engine_reply(self):
         start = START_FEN.rsplit(" ", 2)[0] + " 149 76"
-        with patch("educational_arrows.server.ENGINE.best_move") as engine:
+        with patch("educational_arrows.server.ENGINE.best_move_for_level") as engine:
             result = play_payload({
                 "fen": start,
                 "startFen": start,
@@ -229,7 +229,7 @@ class GameHistoryTests(unittest.TestCase):
     def test_play_payload_passes_full_move_history_to_engine(self):
         history = KNIGHT_LOOP * 2
         pos, _ = replay_game_history(history)
-        with patch("educational_arrows.server.ENGINE.best_move_analysis_for_level", return_value={"move": "e7e5"}) as analysis:
+        with patch("educational_arrows.server.ENGINE.best_move_for_level", return_value="e7e5") as best_move:
             result = play_payload({
                 "fen": pos.to_fen(),
                 "startFen": START_FEN,
@@ -237,13 +237,13 @@ class GameHistoryTests(unittest.TestCase):
                 "move": "e2e4",
                 "depth": 1,
             })
-        kwargs = analysis.call_args.kwargs
+        kwargs = best_move.call_args.kwargs
         self.assertEqual(kwargs["start_fen"], START_FEN)
         self.assertEqual(kwargs["history"], history + ["e2e4"])
         self.assertEqual(result["moves"], history + ["e2e4", "e7e5"])
 
     def test_play_round_trip_returns_both_moves_and_complete_history(self):
-        with patch("educational_arrows.server.ENGINE.best_move_analysis_for_level", return_value={"move": "e7e5"}):
+        with patch("educational_arrows.server.ENGINE.best_move_for_level", return_value="e7e5"):
             result = play_payload({
                 "fen": START_FEN,
                 "moves": [],

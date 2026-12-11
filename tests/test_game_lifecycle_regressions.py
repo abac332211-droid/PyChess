@@ -31,7 +31,7 @@ class TestGameLifecycleRegressions(unittest.TestCase):
 
     def test_seventyfive_move_draw_after_human_move_skips_engine(self):
         fen = START_FEN.rsplit(" ", 2)[0] + " 149 76"
-        with patch.object(server.ENGINE, "best_move", side_effect=AssertionError("engine must not be called")) as best:
+        with patch.object(server.ENGINE, "best_move_for_level", side_effect=AssertionError("engine must not be called")) as best:
             result = server.play_payload({
                 "fen": fen,
                 "history": None,
