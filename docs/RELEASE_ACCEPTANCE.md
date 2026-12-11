@@ -159,7 +159,7 @@ both an unbounded wait and overlapping access to the transposition table or
 Syzygy reader. Python does not provide a safe way to force-kill an individual
 thread; therefore the parent `EngineBridge` owns process-level recovery and
 reaps the failed UCI subprocess under its separate 2-second cancellation
- deadline before a new process session can be used. The timeout test injects a
+deadline before a new process session can be used. The timeout test injects a
 non-cooperative search worker and verifies bounded return, stale-output
 suppression, and refusal to start an overlapping search.
 
