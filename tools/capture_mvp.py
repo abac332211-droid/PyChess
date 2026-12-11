@@ -931,7 +931,20 @@ def main():
             page.locator("#sq-g7 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-g7").click()
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('كش مات')", timeout=15000)
+            assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
+            assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+            assert page.locator("#busy").is_hidden()
+            final_checkmate_ply = page.locator("#game-moves li").last.inner_text()
+            assert final_checkmate_ply == "1. g6g7", final_checkmate_ply
+            assert "…" not in final_checkmate_ply
             evidence["checkmate_message"] = page.locator("#status").inner_text()
+            evidence["checkmate_terminal_ui_cleanup"] = {
+                "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
+                "piece_analysis_message": page.locator("#move-list").inner_text(),
+                "busy_hidden": page.locator("#busy").is_hidden(),
+                "final_history_ply": final_checkmate_ply,
+                "pending_reply_ellipsis_removed": True,
+            }
 
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
@@ -941,7 +954,20 @@ def main():
             page.locator("#sq-b6 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-b6").click()
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
+            assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
+            assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+            assert page.locator("#busy").is_hidden()
+            final_stalemate_ply = page.locator("#game-moves li").last.inner_text()
+            assert final_stalemate_ply == "1. b5b6", final_stalemate_ply
+            assert "…" not in final_stalemate_ply
             evidence["stalemate_message"] = page.locator("#status").inner_text()
+            evidence["stalemate_terminal_ui_cleanup"] = {
+                "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
+                "piece_analysis_message": page.locator("#move-list").inner_text(),
+                "busy_hidden": page.locator("#busy").is_hidden(),
+                "final_history_ply": final_stalemate_ply,
+                "pending_reply_ellipsis_removed": True,
+            }
 
             # The UI carries the full UCI history. A third occurrence can be
             # claimed at the root, without asking the engine to make a move.

@@ -15,7 +15,8 @@ class TestOpponentLevels(unittest.TestCase):
 
     def test_profiles_have_bounded_multi_pv_and_loss_windows(self):
         self.assertEqual([OPPONENT_PROFILES[i]["multipv"] for i in range(1, 6)], [5, 4, 1, 2, 1])
-        self.assertEqual([OPPONENT_PROFILES[i]["max_loss_cp"] for i in range(1, 6)], [300, 160, 80, 30, 0])
+        # Level 3 preserves the legacy depth-3, single-PV search; it has no alternative line to weaken toward.
+        self.assertEqual([OPPONENT_PROFILES[i]["max_loss_cp"] for i in range(1, 6)], [300, 160, 0, 30, 0])
 
     def test_level_parser_rejects_booleans_and_out_of_range_values(self):
         self.assertEqual(parse_opponent_level({}), 3)

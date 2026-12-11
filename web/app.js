@@ -236,7 +236,9 @@ function renderGameHistory() {
     const item = document.createElement("li");
     const number = Math.floor(i / 2) + 1;
     item.textContent = String(number) + ". " + state.history[i] +
-      (state.history[i + 1] ? "   " + state.history[i + 1] : "   …");
+      (state.history[i + 1]
+        ? "   " + state.history[i + 1]
+        : (state.gameStatus ? "" : "   …"));
     list.appendChild(item);
   }
   list.scrollTop = list.scrollHeight;
@@ -773,13 +775,18 @@ function clearAnalysis(message) {
   $("move-count").textContent = "0";
   $("move-list").className = "move-list empty";
   $("move-list").textContent = message || "اختر قطعة من الرقعة لبدء التحليل";
-  $("analysis-depth").textContent = "لم يبدأ التحليل";
+  $("analysis-depth").textContent = "لم يبدأ تحليل القطعة";
   $("analysis-warning").hidden = true;
   $("arrow-alternative-hint").hidden = true;
   $("move-detail").innerHTML =
     '<div class="panel-title"><h2>تفاصيل النقلة</h2></div>' +
     '<p class="empty-detail">اضغط على سهم أو نقلة في القائمة لعرض التقييم والخط الرئيسي والبديل الأفضل</p>';
   updateArrowToggle();
+}
+
+function setPieceAnalysisInactive(message) {
+  clearAnalysis(message);
+  $("analysis-depth").textContent = state.gameStatus ? "انتهى اللعب" : "متوقف أثناء اللعب";
 }
 
 async function analyzeBestMove() {
@@ -1127,7 +1134,7 @@ async function playMove(uci) {
   state.moves = [];
   state.selectedMove = null;
   setBusy(true);
-  clearAnalysis("تم إرسال النقلة إلى المحرك...");
+  setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
   $("status").textContent = "ينفّذ المحرك النقلة ويرد بالأسود...";
   renderBoard();
   try {
@@ -1164,11 +1171,15 @@ async function playMove(uci) {
       $("status").textContent = "لم يقدم المحرك ردًا؛ لم تُعتمد النقلة";
       throw new Error("لم يقدم المحرك ردًا قانونيًا؛ لم تُعتمد حالة اللعب.");
     }
+    setPieceAnalysisInactive(state.gameStatus
+      ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+      : "اللعب مستمر؛ انتقل إلى وضع التعلم والتحليل لفحص نقلات قطعة محددة.");
     renderClaimOptions(state.claimOptions);
     renderBoard();
   } catch (error) {
     if (request === state.requestId && !error.stale && error.name !== "AbortError") {
       $("status").textContent = error.message;
+      setPieceAnalysisInactive("تعذر إكمال طلب اللعب؛ تحليل نقلات القطعة المحددة غير نشط.");
     }
   } finally {
     if (request === state.requestId) {
@@ -1197,7 +1208,7 @@ async function undoLastTurn() {
   state.legalMoves = [];
   state.moves = [];
   state.selectedMove = null;
-  clearAnalysis("يجري استعادة الوضعية السابقة من سجل النقلات...");
+  setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء التراجع.");
   $("status").textContent = "يجري التراجع عن آخر دور...";
   setBusy(true);
   renderBoard();
@@ -1230,6 +1241,9 @@ async function undoLastTurn() {
     state.legalMoves = [];
     state.moves = [];
     state.selectedMove = null;
+    setPieceAnalysisInactive(state.gameStatus
+      ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+      : "تمت استعادة الوضعية؛ تحليل القطعة غير نشط أثناء اللعب.");
     renderClaimOptions(state.claimOptions);
     renderBoard();
     $("status").textContent = result.message || "تمت استعادة الوضعية السابقة.";
@@ -1400,7 +1414,10 @@ function setMode(mode) {
   state.legalMoves = [];
   state.selectedMove = null;
   state.arrowsVisible = true;
-  clearAnalysis(mode === "teach" ? "اختر قطعة من الرقعة لبدء التحليل" : "اختر قطعة بيضاء ثم مربعًا قانونيًا");
+  if (mode === "teach") clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  else setPieceAnalysisInactive(state.gameStatus
+    ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+    : "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
   clearBestMove();
   $("best-move-panel").hidden = mode !== "teach";
   $("mode-teach").classList.toggle("active", mode === "teach");
@@ -1437,7 +1454,8 @@ function resetBoard() {
   state.legalMoves = [];
   state.selectedMove = null;
   state.arrowsVisible = true;
-  clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  if (state.mode === "teach") clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  else setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
   clearBestMove();
   $("status").textContent = state.mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
