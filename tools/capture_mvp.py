@@ -694,7 +694,7 @@ def main():
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
             assert page.locator("#arrows .arrow-path").count() == 0
-            assert "اختر قطعة بيضاء ثم مربعًا قانونيًا" in page.locator("#move-list").inner_text()
+            assert page.locator("#move-list").inner_text() == "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب."
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
             # A delayed analysis response must not undo a Reset after it was completed.
