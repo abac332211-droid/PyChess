@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -6,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from educational_arrows.server import EngineBridge
+from educational_arrows.server import EngineBridge, ProcessTerminationError
 
 
 MOCK_ENGINE = r'''
@@ -358,6 +359,60 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertEqual(output[0][0], token)
         self.assertEqual(output[0][1], {})
         self.assertEqual(output[0][2], "0000")
+
+    def test_termination_failure_retains_session_and_prevents_replacement(self):
+        class UnkillableProcess:
+            stdin = None
+            stdout = None
+            stderr = None
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                return None
+
+            def kill(self):
+                return None
+
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired("mock-uci", timeout)
+
+        process = UnkillableProcess()
+        session = {
+            "process": process,
+            "process_id": 999,
+            "ready": True,
+            "reader_thread": None,
+            "active_search_id": "still-running",
+        }
+        with self.bridge.state_lock:
+            self.bridge.session = session
+            self.bridge.process = process
+            self.bridge.reader_thread = None
+            self.bridge.active_search_id = "still-running"
+            self.bridge.busy = True
+
+        with self.assertRaises(ProcessTerminationError):
+            self.bridge._shutdown_session(session)
+
+        self.assertIs(self.bridge.session, session)
+        self.assertIs(self.bridge.process, process)
+        self.assertFalse(session["ready"])
+        self.assertEqual(self.bridge.active_search_id, "still-running")
+        self.assertTrue(self.bridge.busy)
+
+        with patch("educational_arrows.server.subprocess.Popen") as start_process:
+            with self.assertRaises(ProcessTerminationError):
+                self.bridge._ensure_started()
+            start_process.assert_not_called()
+
+        # The fake process was not spawned; clear injected state for tearDown.
+        with self.bridge.state_lock:
+            self.bridge.session = None
+            self.bridge.process = None
+            self.bridge.active_search_id = None
+            self.bridge.busy = False
 
     def test_old_stdout_queue_is_isolated_after_process_restart(self):
         first = self.bridge._ensure_started()

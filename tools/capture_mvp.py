@@ -712,7 +712,8 @@ def main():
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
             assert page.locator("#arrows .arrow-path").count() == 0
-            assert page.locator("#analysis-depth").inner_text() == "متوقف أثناء اللعب"
+            # Legal-move facts are ready before the independent status request.
+            assert page.locator("#analysis-depth").inner_text() == "قانونية فقط"
             selected_legal_moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
             assert "e2e4" in selected_legal_moves
             assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
@@ -724,6 +725,7 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#sq-e4 .legal-dot").is_visible()
+            assert page.locator("#analysis-depth").inner_text() == "متوقف أثناء اللعب"
             assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
             assert page.locator("#move-count").inner_text() == str(len(page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")))
             evidence["status_revalidation_preserves_selected_piece_moves"] = {
@@ -1039,6 +1041,62 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#claim-draw").is_visible()
+
+            # A delayed claim response must be ignored after the originating
+            # play session is invalidated by switching into teaching mode.
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__claimRaceTest = {
+                hold: true, intercepted: false, release: null, released: false
+              };
+              window.fetch = async (...args) => {
+                const response = await originalFetch(...args);
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/claim' && window.__claimRaceTest.hold) {
+                  window.__claimRaceTest.hold = false;
+                  window.__claimRaceTest.intercepted = true;
+                  await new Promise(resolve => {
+                    window.__claimRaceTest.release = resolve;
+                  });
+                  window.__claimRaceTest.released = true;
+                }
+                return response;
+              };
+            }""")
+            page.locator("#claim-option").select_option("threefold_repetition|")
+            page.locator("#claim-draw").click()
+            page.wait_for_function(
+                "() => window.__claimRaceTest.intercepted === true", timeout=15000
+            )
+            page.locator("#mode-teach").click()
+            mode_switched = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert mode_switched["mode"] == "teach", mode_switched
+            assert mode_switched["gameStatus"] is None, mode_switched
+            page.evaluate("() => window.__claimRaceTest.release()")
+            page.wait_for_function(
+                "() => window.__claimRaceTest.released === true", timeout=15000
+            )
+            page.wait_for_timeout(100)
+            stale_claim_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert stale_claim_snapshot["mode"] == "teach", stale_claim_snapshot
+            assert stale_claim_snapshot["gameStatus"] is None, stale_claim_snapshot
+            assert stale_claim_snapshot["gameClaim"] is None, stale_claim_snapshot
+            evidence["stale_draw_claim_after_mode_switch"] = {
+                "delayed_response_released": True,
+                "mode_preserved": True,
+                "game_status_unchanged": True,
+            }
+
+            # Recreate the verified play position and confirm a fresh claim works.
+            page.evaluate(
+                "({fen, history}) => window.__PYCHESS_TEST__.setGameHistory(fen, history, 'play')",
+                {"fen": repetition_fen, "history": repetition_history},
+            )
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().claimOptions.some(" +
+                "option => option.claim === 'threefold_repetition' && option.move === null)",
+                timeout=15000,
+            )
             page.locator("#claim-option").select_option("threefold_repetition|")
             page.locator("#claim-draw").click()
             page.wait_for_function(
