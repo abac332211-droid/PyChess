@@ -1,0 +1,119 @@
+name: Android APK and emulator validation
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only one emulator boot per PR: avoid spending runner capacity on duplicate
+# push and pull_request workflows for the same source head.
+concurrency:
+  group: pychess-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Build PyChess APK and test on Android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python for Chaquopy build
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 emulator"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Verify embedded Android web assets match the PWA
+        run: |
+          cmp web/index.html android/app/src/main/assets/www/index.html
+          cmp web/app.js android/app/src/main/assets/www/app.js
+          cmp web/style.css android/app/src/main/assets/www/style.css
+
+      - name: Build debug APK and Android test APK
+        working-directory: android
+        run: gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: Calculate APK checksum
+        if: success()
+        working-directory: android
+        run: sha256sum app/build/outputs/apk/debug/app-debug.apk | tee app/build/outputs/apk/debug/SHA256SUMS.txt
+
+      # Publish the installable debug package immediately after a successful
+      # build so a tester can install it even while emulator coverage runs.
+      - name: Upload installable APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-android-debug-${{ github.sha }}
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Add ADB input-service readiness guard
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Run instrumentation test on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          # The hosted Linux runner has no /dev/kvm. Current emulator builds
+          # refuse -accel off unless TCG fallback is explicitly acknowledged.
+          ANDROID_I_WANT_MY_TCG: "yes"
+        with:
+          # The full API 35 Google APIs image repeatedly ANR'd core services
+          # under hosted TCG emulation. Google ATD is purpose-built to reduce
+          # emulator CPU/RAM use for instrumentation. Its API 30 x86 image is
+          # supported by this app's Python 3.11 x86 runtime ABI.
+          api-level: 30
+          target: google_atd
+          arch: x86
+          channel: canary
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          cores: 2
+          ram-size: 2048M
+          heap-size: 512M
+          emulator-boot-timeout: 1200
+          # The hosted TCG emulator lost ADB while the action was issuing its
+          # post-boot animation-scale commands. Tests use bounded waits, so do
+          # not add those non-essential ADB writes before instrumentation.
+          disable-animations: false
+          working-directory: android
+          # The action splits its script input into separate shell commands.
+          # Keep this as one invocation; the multiline logic lives in the file.
+          script: bash ../.github/scripts/run-android-instrumentation.sh
+
+      - name: Upload Android instrumentation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-android-test-reports-${{ github.sha }}
+          path: |
+            android/app/build/reports/androidTests/
+            android/app/build/reports/manualInstrumentation/
+            android/app/build/outputs/androidTest-results/
+          if-no-files-found: warn
+          retention-days: 14

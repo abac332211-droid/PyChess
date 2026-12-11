@@ -10,6 +10,19 @@ INF = 10**9
 MATE = 100000
 MATE_THRESHOLD = MATE - 1000
 MAX_PLY = 128
+
+# Keep every static evaluation strictly below the mate-score band. The limits
+# below also bound a worst-case 64-square board with two kings:
+# 62 * (1200 piece + 200 PST) + 2 * 200 king PST = 87,200 CP.
+MAX_PIECE_VALUE_CP = 1200
+MAX_PST_VALUE_CP = 200
+MAX_STATIC_EVAL_CP = 90000
+MAX_KING_VALUE_CP = 20000  # retained for EvalFile compatibility; king material is not evaluated
+
+# A tablebase win/loss is not checkmate. Keep its internal ordering score below
+# MATE_THRESHOLD so UCI reports centipawns instead of a false mate distance.
+TABLEBASE_WIN_SCORE = MATE_THRESHOLD - MAX_PLY - 1
+
 HISTORY_CAP = 600000
 TOTAL_PHASE = 24
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"

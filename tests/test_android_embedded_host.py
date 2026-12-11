@@ -1,0 +1,99 @@
+import http.client
+import json
+import queue
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from educational_arrows import android_host
+from educational_arrows import server as app
+from educational_arrows.android_host import _InProcessUCIProcess, _OUTPUT_END, _QueueReader
+
+
+class TestAndroidEmbeddedHost(unittest.TestCase):
+    def test_queue_reader_close_unblocks_a_waiting_consumer(self):
+        reader = _QueueReader(queue.Queue(), _OUTPUT_END)
+        finished = threading.Event()
+        outcomes = []
+
+        def consume():
+            try:
+                next(reader)
+            except StopIteration:
+                outcomes.append("closed")
+            finally:
+                finished.set()
+
+        worker = threading.Thread(target=consume, daemon=True)
+        worker.start()
+        reader.close()
+        self.assertTrue(finished.wait(2), "close must unblock Queue.get()")
+        worker.join(timeout=2)
+        self.assertEqual(outcomes, ["closed"])
+
+    def test_embedded_process_kill_stops_an_active_search_before_quit(self):
+        process = _InProcessUCIProcess()
+        process.stdin.write("uci\nisready\nposition startpos\ngo infinite\n")
+        process.stdin.flush()
+
+        saw_search_info = False
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                item = process._output_items.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if item is _OUTPUT_END:
+                break
+            if isinstance(item, str) and item.startswith("info depth "):
+                saw_search_info = True
+                break
+
+        self.assertTrue(saw_search_info, "The embedded UCI engine did not start searching")
+        process.kill()
+        self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_embedded_server_and_uci_engine(self):
+        web_root = Path(__file__).resolve().parents[1] / "web"
+        base_url = android_host.start(str(web_root), 0)
+        port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            connection.request("GET", "/api/health")
+            health_response = connection.getresponse()
+            health = json.loads(health_response.read())
+            connection.close()
+            self.assertEqual(health_response.status, 200)
+            self.assertTrue(health["ok"])
+
+            payload = json.dumps({
+                "fen": app.START_FEN,
+                "history": [],
+                "from": "e2",
+                "depth": 1,
+                "clientId": "android-embedded-test",
+                "requestId": 1,
+            })
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            connection.request(
+                "POST",
+                "/api/analyze",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            result = json.loads(response.read())
+            connection.close()
+
+            self.assertEqual(response.status, 200, result)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["legalMoveCount"], 2)
+            self.assertGreaterEqual(len(result["moves"]), 1)
+            self.assertTrue(all(item.get("uci") for item in result["moves"]))
+        finally:
+            android_host.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

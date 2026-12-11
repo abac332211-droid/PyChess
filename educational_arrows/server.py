@@ -18,18 +18,16 @@ WEB_ROOT = ROOT / "web"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pychess_engine.position import Position, move_to_uci, uci_to_move
+from pychess_engine.position import Position, clone_position, move_to_uci, uci_to_move
+from educational_arrows.explain import build_move_explanation
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 SQUARE_RE = re.compile(r"^[a-h][1-8]$")
 MAX_REQUEST_BYTES = 32768
+MAX_GAME_HISTORY_PLY = 2048
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
-
-PIECE_AR = {
-    "P": "بيدق", "N": "حصان", "B": "فيل", "R": "قلعة", "Q": "وزير", "K": "ملك",
-    "p": "بيدق", "n": "حصان", "b": "فيل", "r": "قلعة", "q": "وزير", "k": "ملك",
-}
+MAX_BEST_MOVE_COMPARISON_LINES = 2
 
 
 def build_uci_position_command(
@@ -37,33 +35,41 @@ def build_uci_position_command(
     moves: list[str],
     expected_fen: str | None = None,
 ) -> str:
-    """Build a validated UCI position command with its complete move history."""
-    if not isinstance(start_fen, str):
-        raise ValueError("startFen must be a FEN string")
-    if not isinstance(moves, list) or len(moves) > 2048:
-        raise ValueError("moves must be a complete UCI history of at most 2048 moves")
+    """Build a UCI position command from a declared origin and validated history."""
+    if not isinstance(start_fen, str) or not start_fen or len(start_fen) > 160:
+        raise ValueError("startFen must be a non-empty FEN string of at most 160 characters")
+    if not isinstance(moves, list) or len(moves) > MAX_GAME_HISTORY_PLY:
+        raise ValueError(
+            f"moves must be a complete UCI history of at most {MAX_GAME_HISTORY_PLY} plies"
+        )
 
-    pos = Position(start_fen, strict_fen=True)
-    fen_fields = pos.to_fen().split()
+    position = Position(start_fen, strict_fen=True)
+    initial_fields = position.to_fen().split()
     normalized = []
-    for index, raw_move in enumerate(moves):
-        if not isinstance(raw_move, str) or not re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", raw_move):
+    for index, token in enumerate(moves):
+        if not isinstance(token, str) or re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", token) is None:
             raise ValueError(f"Invalid UCI move at history index {index}")
-        if automatic_game_status(pos) is not None:
+        if position.automatic_draw_status() is not None:
             raise ValueError("Game history contains moves after the game already ended")
-        move = uci_to_move(pos, raw_move)
+        move = uci_to_move(position, token)
         if move is None:
-            raise ValueError(f"Illegal UCI move at history index {index}: {raw_move}")
+            raise ValueError(f"Illegal UCI move at history index {index}: {token}")
         normalized.append(move_to_uci(move))
-        pos.make_move(move)
+        position.make_move(move)
 
-    if expected_fen is not None and pos.to_fen() != expected_fen:
+    if expected_fen is not None and position.to_fen() != expected_fen:
         raise ValueError("FEN does not match the supplied complete move history")
 
-    command = "position fen " + " ".join(fen_fields)
+    command = "position fen " + " ".join(initial_fields)
     if normalized:
         command += " moves " + " ".join(normalized)
     return command
+
+
+PIECE_AR = {
+    "P": "بيدق", "N": "حصان", "B": "فيل", "R": "قلعة", "Q": "وزير", "K": "ملك",
+    "p": "بيدق", "n": "حصان", "b": "فيل", "r": "قلعة", "q": "وزير", "k": "ملك",
+}
 
 
 def square_index(square: str) -> int:
@@ -87,8 +93,13 @@ def legal_moves_for_square(fen: str, square: str) -> tuple[Position, list[tuple]
 def score_order_key(score: dict) -> tuple[int, int]:
     """Order outcomes without treating mate distances as centipawns."""
     kind = score.get("kind")
-    value = int(score.get("value", 0))
+    raw_value = score.get("value")
+    if not isinstance(raw_value, int) or isinstance(raw_value, bool):
+        raise ValueError("UCI score value must be an integer")
+    value = raw_value
     if kind == "mate":
+        if value == 0:
+            raise ValueError("Ambiguous mate score 0 cannot be ranked")
         if value > 0:
             return (2, -value)
         return (0, abs(value))
@@ -101,10 +112,10 @@ def score_text(score: dict) -> str:
     if score.get("kind") == "mate":
         value = int(score.get("value", 0))
         if value > 0:
-            return f"مات لصالحك خلال {value} نقلة"
+            return f"مات لصالح صاحب الدور خلال {value} نقلة"
         if value == 0:
-            return "مات ضدك الآن"
-        return f"مات ضدك خلال {abs(value)} نقلة"
+            return "نتيجة مات غير حاسمة (0)"
+        return f"مات ضد صاحب الدور خلال {abs(value)} نقلة"
     cp = int(score.get("value", 0))
     return f"{cp / 100:+.2f}"
 
@@ -142,17 +153,17 @@ def classify_candidates(candidates: list[dict]) -> list[dict]:
             if best_value > 0:
                 gap = max(0, value - best_value)
                 item["relativeText"] = (
-                    "المسافة إلى المات لصالحك مماثلة لأفضل خط مات لهذه القطعة."
+                    "المسافة إلى المات لصالح صاحب الدور مماثلة لأفضل خط مات لهذه القطعة."
                     if gap == 0 else
-                    f"المات لصالحك أبعد بنحو {gap} نقلة من أفضل خط مات لهذه القطعة."
+                    f"المات لصالح صاحب الدور أبعد بنحو {gap} نقلة من أفضل خط مات لهذه القطعة."
                 )
                 item["relativeLabel"] = "مسافة المات مماثلة" if gap == 0 else f"مات أبطأ بـ{gap}"
             else:
                 gap = max(0, abs(best_value) - abs(value))
                 item["relativeText"] = (
-                    "مسافة المات ضدك مماثلة لأفضل خط مقاومة لهذه القطعة."
+                    "مسافة المات ضد صاحب الدور مماثلة لأفضل خط مقاومة لهذه القطعة."
                     if gap == 0 else
-                    f"هذا البديل يسمح بمات ضدك قبل أفضل خط مقاومة بنحو {gap} نقلة."
+                    f"هذا البديل يسمح بمات ضد صاحب الدور قبل أفضل خط مقاومة بنحو {gap} نقلة."
                 )
                 item["relativeLabel"] = "مسافة المات مماثلة" if gap == 0 else f"مات أسرع بـ{gap}"
             item["gapMate"] = gap
@@ -161,15 +172,15 @@ def classify_candidates(candidates: list[dict]) -> list[dict]:
             item["color"] = "yellow"
             item["relativeLabel"] = "لا يثبت المات"
             item["relativeText"] = (
-                "أفضل خط لهذه القطعة يثبت ماتًا لصالحك؛ هذا البديل لا يثبت المات "
+                "أفضل خط لهذه القطعة يثبت ماتًا لصالح صاحب الدور؛ هذا البديل لا يثبت المات "
                 "ضمن العمق الحالي. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
             )
-        elif kind == "mate" and value <= 0:
+        elif kind == "mate" and value < 0:
             item["color"] = "red"
-            item["relativeLabel"] = "مات ضدك"
+            item["relativeLabel"] = "مات ضد صاحب الدور"
             item["relativeText"] = (
-                "هذا الخط يؤدي إلى مات ضدك، بينما أفضل نتيجة لهذه القطعة لا تُظهر "
-                "ماتًا ضدك. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
+                "هذا الخط يؤدي إلى مات ضد صاحب الدور، بينما أفضل نتيجة لهذه القطعة لا تُظهر "
+                "ماتًا ضد صاحب الدور. لا يُحوّل اختلاف نوع النتيجة إلى فارق CP."
             )
         else:
             item["color"] = "yellow"
@@ -182,31 +193,68 @@ def classify_candidates(candidates: list[dict]) -> list[dict]:
 
 
 def move_facts(pos: Position, move: tuple) -> str:
+    if not isinstance(move, tuple) or move not in pos.legal_moves():
+        raise ValueError("Move facts require a legal move in the supplied position")
     frm, to, promo = move
     moving_piece = pos.board[frm]
     captured = pos.board[to]
-    if moving_piece.upper() == "P" and to == pos.ep and captured == ".":
-        captured = "p" if moving_piece.isupper() else "P"
+    capture_square = to
+    is_en_passant = (
+        moving_piece.upper() == "P" and to == pos.ep and captured == "."
+    )
+    if is_en_passant:
+        capture_square = to + (8 if moving_piece.isupper() else -8)
+        captured = pos.board[capture_square]
+
     castle = moving_piece.upper() == "K" and abs(to - frm) == 2
     undo = pos.make_move(move)
     try:
         gives_check = pos.in_check()
-        has_legal_reply = pos.has_legal_move()
+        terminal_status = pos.automatic_draw_status()
     finally:
         pos.unmake_move(move, undo)
 
     facts = []
     if captured != ".":
-        facts.append("تلتقط " + PIECE_AR.get(captured, "قطعة"))
+        if is_en_passant:
+            facts.append(
+                "تلتقط " + PIECE_AR.get(captured, "بيدق")
+                + " بالتجاوز من " + move_square_name(capture_square)
+                + " إلى " + move_square_name(to)
+            )
+        else:
+            facts.append(
+                "تلتقط " + PIECE_AR.get(captured, "قطعة")
+                + " على المربع " + move_square_name(to)
+            )
     if promo:
         facts.append("ترقية البيدق إلى " + PIECE_AR.get(promo, "قطعة"))
     if castle:
         facts.append("تنفيذ التبييت")
-    if gives_check:
-        facts.append("كش مات" if not has_legal_reply else "إعطاء كش")
-    elif not has_legal_reply:
+    if terminal_status == "checkmate":
+        facts.append("كش مات")
+    elif gives_check:
+        facts.append("إعطاء كش")
+    if terminal_status == "stalemate":
         facts.append("التسبب في جمود")
-    return "؛ ".join(facts) if facts else "لا توجد سمة تكتيكية مباشرة ضمن هذه الوقائع؛ الأفضلية هنا مستندة إلى تقييم المحرك وخطّه الرئيسي."
+    elif terminal_status in ("dead_position", "fivefold_repetition", "seventyfive_moves"):
+        draw_facts = {
+            "dead_position": "تعادل تلقائي؛ وضعية ميتة بحسب كاشف المحرك",
+            "fivefold_repetition": "تعادل تلقائي بالتكرار الخماسي",
+            "seventyfive_moves": "تعادل تلقائي بقاعدة الخمس والسبعين نقلة",
+        }
+        facts.append(draw_facts[terminal_status])
+    return "؛ ".join(facts) if facts else (
+        "لم تثبت الوقائع القانونية المباشرة سمة تكتيكية محددة لهذه النقلة؛ "
+        "ولا يكفي تقييم المحرك أو الخط الرئيسي وحدهما لإسناد سبب تكتيكي أو استراتيجي."
+    )
+
+
+def move_square_name(square: int) -> str:
+    """Return algebraic notation for an engine-square index."""
+    if isinstance(square, bool) or not isinstance(square, int) or not 0 <= square < 64:
+        raise ValueError("Invalid board square")
+    return chr(ord("a") + square % 8) + str(8 - square // 8)
 
 def parse_info_line(line: str) -> dict | None:
     tokens = line.strip().split()
@@ -487,8 +535,17 @@ class EngineBridge:
         searchmoves: list[str] | None,
         multipv: int,
         expected_token: int,
-        position_command: str | None = None,
+        history: list[str] | None = None,
+        start_fen: str | None = None,
     ):
+        if history is None:
+            position_command = "position fen " + fen
+        else:
+            position_command = build_uci_position_command(
+                start_fen or START_FEN,
+                history,
+                expected_fen=fen,
+            )
         with self.search_lock:
             with self.state_lock:
                 if expected_token != self.generation:
@@ -512,7 +569,7 @@ class EngineBridge:
                         started = True
                     proc = session["process"]
                     proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
-                    proc.stdin.write((position_command or ("position fen " + fen)) + "\n")
+                    proc.stdin.write(position_command + "\n")
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
 
@@ -606,14 +663,18 @@ class EngineBridge:
                         session["active_search_id"] = None
                         self._cancel_deadlines.pop(expected_token, None)
 
-    def analyze_moves(self, fen: str, moves: list[tuple], depth: int, client_id=None, request_id=None) -> dict:
+    def analyze_moves(
+        self, fen: str, moves: list[tuple], depth: int,
+        client_id=None, request_id=None, history=None, start_fen=None,
+    ) -> dict:
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             return {"stale": True, "generation": self.generation}
         uci_moves = [move_to_uci(move) for move in moves]
         try:
             search_token, infos, bestmove = self._run_search(
-                fen, depth, uci_moves, len(uci_moves), token
+                fen, depth, uci_moves, len(uci_moves), token,
+                history=history, start_fen=start_fen,
             )
         finally:
             if request_key is not None:
@@ -622,15 +683,30 @@ class EngineBridge:
                         self.request_search_ids.pop(request_key, None)
         if search_token != token or not self.token_is_current(token):
             return {"stale": True, "generation": token}
+        ambiguous_mate_zero = any(
+            isinstance(info.get("score"), dict)
+            and info["score"].get("kind") == "mate"
+            and info["score"].get("value") == 0
+            for info in infos.values()
+        )
         allowed = set(uci_moves)
         candidates = []
-        pos = Position(fen, strict_fen=True)
+        pos, _normalized_history = _game_position(
+            fen, history, start_fen or START_FEN
+        )
         seen = set()
         for multipv in sorted(infos):
             info = infos[multipv]
-            if not info["pv"]:
+            raw_pv = info.get("pv")
+            if not isinstance(raw_pv, list) or not raw_pv:
                 continue
-            first = info["pv"][0]
+            validated_pv = _validated_pv(pos, raw_pv)
+            if len(validated_pv) != len(raw_pv):
+                # A partial legal prefix is not a complete engine line. Do not
+                # classify a candidate whose PV contains an illegal or
+                # post-terminal continuation.
+                continue
+            first = validated_pv[0]
             if first not in allowed or first in seen:
                 continue
             move = next((candidate for candidate in moves if move_to_uci(candidate) == first), None)
@@ -651,7 +727,7 @@ class EngineBridge:
                 "scoreText": score_text(score),
                 "scoreShort": score_short,
                 "depth": info["depth"],
-                "pv": info["pv"],
+                "pv": validated_pv,
                 "reason": move_facts(pos, move),
             })
         complete = (
@@ -663,6 +739,7 @@ class EngineBridge:
         # Never color/rank an incomplete or duplicate-root subset as a final
         # MultiPV comparison. The independent UCI bestmove remains available
         # to play mode when it is legal.
+        complete = complete and not ambiguous_mate_zero
         candidates = classify_candidates(candidates) if complete else []
         selected_best = bestmove if bestmove in allowed else (candidates[0]["uci"] if candidates else None)
         return {
@@ -674,31 +751,29 @@ class EngineBridge:
             "bestmove": selected_best,
             "legalMoveCount": len(moves),
             "moves": candidates,
-            "warning": None if complete else "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا.",
+            "warning": (
+                "أعاد المحرك نتيجة mate=0 ملتبسة لأحد البدائل؛ أُخفيت مقارنة النقلات منعًا لتفسير غير موثوق."
+                if ambiguous_mate_zero else
+                None if complete else
+                "لم تكتمل مجموعة MultiPV عند عمق واحد؛ النتائج المعروضة جزئية ولا تمثل تصنيفًا نهائيًا."
+            ),
         }
 
     def best_move(
-        self,
-        fen: str,
-        depth: int = 4,
-        client_id=None,
-        request_id=None,
-        moves: list[str] | None = None,
-        start_fen: str | None = None,
+        self, fen: str, depth: int = 4, client_id=None, request_id=None,
+        history=None, start_fen=None, moves=None,
     ) -> str | None:
-        position_command = None
-        if moves is not None:
-            position_command = build_uci_position_command(
-                start_fen or START_FEN,
-                moves,
-                expected_fen=fen,
-            )
+        if history is not None and moves is not None and history != moves:
+            raise ValueError("history and moves aliases must contain the same move list")
+        if history is None:
+            history = moves
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
             raise StaleRequestError("Request was cancelled before it started")
         try:
             search_token, _infos, bestmove = self._run_search(
-                fen, depth, None, 1, token, position_command=position_command
+                fen, depth, None, 1, token,
+                history=history, start_fen=start_fen,
             )
         finally:
             if request_key is not None:
@@ -708,6 +783,42 @@ class EngineBridge:
         if search_token != token or not self.token_is_current(token):
             raise StaleRequestError("Search was superseded")
         return None if bestmove in ("0000", "(none)") else bestmove
+
+    def best_move_analysis(
+        self, fen: str, depth: int = 4, client_id=None, request_id=None,
+        history=None, start_fen=None, moves=None, multipv: int = 1,
+    ) -> dict:
+        """Return a root move and complete same-depth MultiPV lines when requested."""
+        if history is not None and moves is not None and history != moves:
+            raise ValueError("history and moves aliases must contain the same move list")
+        if history is None:
+            history = moves
+        if isinstance(multipv, bool) or not isinstance(multipv, int) or not 1 <= multipv <= MAX_BEST_MOVE_COMPARISON_LINES:
+            raise ValueError(
+                f"multipv must be an integer between 1 and {MAX_BEST_MOVE_COMPARISON_LINES}"
+            )
+        token, request_key, cancelled = self._begin_client_request(client_id, request_id)
+        if cancelled:
+            raise StaleRequestError("Request was cancelled before it started")
+        try:
+            search_token, infos, bestmove = self._run_search(
+                fen, depth, None, multipv, token,
+                history=history, start_fen=start_fen,
+            )
+        finally:
+            if request_key is not None:
+                with self.state_lock:
+                    if self.request_search_ids.get(request_key) == token:
+                        self.request_search_ids.pop(request_key, None)
+        if search_token != token or not self.token_is_current(token):
+            raise StaleRequestError("Search was superseded")
+        return {
+            "bestmove": None if bestmove in ("0000", "(none)") else bestmove,
+            "info": infos.get(1),
+            "infos": infos,
+            "multipv": multipv,
+            "generation": token,
+        }
 
     def close(self):
         # Invalidate first; if a search owns the protocol, it alone consumes
@@ -781,245 +892,836 @@ def analyze_payload(payload: dict) -> dict:
         raise ValueError("fen and from must be strings")
     depth = parse_request_depth(payload, DEFAULT_DEPTH)
     client_id, request_id = request_identity(payload)
-    pos, moves = legal_moves_for_square(fen, square)
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    terminal = pos.automatic_draw_status()
+    if terminal is not None:
+        terminal_text = {
+            "checkmate": "كش مات: انتهت المباراة ولا توجد نقلة قانونية.",
+            "stalemate": "جمود: انتهت المباراة ولا توجد نقلة قانونية.",
+            "dead_position": "تعادل تلقائي: الوضعية ميتة بحسب كاشف المحرك.",
+            "fivefold_repetition": "تعادل تلقائي: انتهت المباراة بسبب التكرار الخماسي.",
+            "seventyfive_moves": "تعادل تلقائي: انتهت المباراة بقاعدة الخمس والسبعين نقلة.",
+        }.get(terminal, "انتهت المباراة؛ لا يمكن تحليل نقلات إضافية.")
+        return {
+            "stale": False,
+            "fen": pos.to_fen(),
+            "startFen": start_fen,
+            "from": square,
+            "terminal": terminal,
+            "terminalText": terminal_text,
+            "requestedDepth": depth,
+            "depth": 0,
+            "complete": True,
+            "legalMoveCount": 0,
+            "moves": [],
+            "warning": terminal_text,
+        }
+    origin = square_index(square)
+    piece = pos.board[origin]
+    if piece == ".":
+        raise ValueError("No piece on selected square")
+    if piece.isupper() != (pos.turn == "w"):
+        raise ValueError("Select a piece belonging to the side to move")
+    moves = [move for move in pos.legal_moves() if move[0] == origin]
     if not moves:
         return {
-            "stale": False, "fen": fen, "from": square, "depth": depth,
+            "stale": False, "fen": fen, "from": square,
+            "requestedDepth": depth, "depth": 0,
             "complete": True, "legalMoveCount": 0, "moves": [], "warning": None,
         }
-    result = ENGINE.analyze_moves(fen, moves, depth, client_id=client_id, request_id=request_id)
+    result = ENGINE.analyze_moves(
+        fen, moves, depth, client_id=client_id, request_id=request_id,
+        history=history, start_fen=start_fen,
+    )
+    result["startFen"] = start_fen
     result["from"] = square
     return result
 
 
-DRAW_MESSAGES = {
-    "checkmate": "انتهت المباراة بكش مات",
-    "stalemate": "تعادل بالجمود",
-    "insufficient_material": "تعادل: لا توجد مادة كافية لإمكان المات",
-    "fivefold_repetition": "تعادل تلقائي: تكررت الوضعية خمس مرات",
-    "seventyfive_moves": "تعادل تلقائي: اكتملت 75 نقلة لكل لاعب دون أسر أو نقلة بيدق",
-    "threefold_claim": "قُبلت مطالبة التعادل بسبب تكرار الوضعية ثلاث مرات",
-    "fifty_move_claim": "قُبلت مطالبة التعادل وفق قاعدة الخمسين نقلة",
-}
+class GameFinishedError(Exception):
+    def __init__(self, status):
+        super().__init__(f"Game is already finished: {status}")
+        self.status = status
 
 
-def automatic_game_status(pos: Position) -> str | None:
-    """Return a mandatory game result, in checkmate-precedence order."""
-    legal = pos.legal_moves()
-    if not legal:
-        return "checkmate" if pos.in_check() else "stalemate"
-    if pos.is_insufficient_material():
-        return "insufficient_material"
-    if pos.repetition_count() >= 5:
-        return "fivefold_repetition"
-    if pos.halfmove >= 150:
-        return "seventyfive_moves"
-    return None
+class DrawClaimError(ValueError):
+    """A legal-request validation error that maps to HTTP 409 for claim APIs."""
+    pass
 
 
-def draw_claim_options(pos: Position) -> dict:
-    """Find claims available now or by declaring a specific next move."""
-    if automatic_game_status(pos) is not None:
-        return {
-            "claimable": {"threefold": False, "fiftyMove": False},
-            "claimMoves": {"threefold": [], "fiftyMove": []},
-        }
+def _payload_history(payload: dict):
+    """Read the current history field or the legacy UCI-move-list alias."""
+    if "history" in payload and "moves" in payload:
+        if payload["history"] != payload["moves"]:
+            raise ValueError("history and moves aliases must contain the same move list")
+        return payload["history"]
+    return payload.get("history", payload.get("moves"))
 
-    claimable = {
-        "threefold": pos.repetition_count() >= 3,
-        "fiftyMove": pos.halfmove >= 100,
-    }
+
+def replay_game_history(moves, start_fen: str = START_FEN):
+    """Compatibility API: replay a complete UCI history from its declared origin."""
+    if moves is None:
+        raise ValueError("A complete game history is required")
+    if not isinstance(moves, list) or len(moves) > MAX_GAME_HISTORY_PLY:
+        raise ValueError(f"Game history is too long or invalid (maximum {MAX_GAME_HISTORY_PLY} plies)")
+    position = Position(start_fen, strict_fen=True)
+    normalized = []
+    for index, token in enumerate(moves):
+        if not isinstance(token, str):
+            raise ValueError(f"Invalid UCI move at history index {index}")
+        if position.automatic_draw_status() is not None:
+            raise ValueError("Game history contains moves after the game already ended")
+        move = uci_to_move(position, token)
+        if move is None:
+            raise ValueError(f"Illegal UCI move at history index {index}: {token}")
+        canonical = move_to_uci(move)
+        position.make_move(move)
+        normalized.append(canonical)
+    return position, normalized
+
+
+def automatic_game_status(position: Position):
+    """Compatibility wrapper for checkmate/stalemate and automatic draw results."""
+    return position.automatic_draw_status()
+
+
+def draw_claim_options(position: Position) -> dict:
+    """Expose the legacy claimable/claimMoves shape without weakening rule checks."""
+    claimable = {"threefold": False, "fiftyMove": False}
     claim_moves = {"threefold": [], "fiftyMove": []}
-    if claimable["threefold"] and claimable["fiftyMove"]:
+    if automatic_game_status(position) is not None:
         return {"claimable": claimable, "claimMoves": claim_moves}
-
-    for move in pos.legal_moves():
-        uci = move_to_uci(move)
-        undo = pos.make_move(move)
-        try:
-            # A declared move cannot claim a draw if it actually ends the
-            # game (checkmate, stalemate, or an automatic draw) instead.
-            if automatic_game_status(pos) is None:
-                if not claimable["threefold"] and pos.repetition_count() >= 3:
-                    claim_moves["threefold"].append(uci)
-                if not claimable["fiftyMove"] and pos.halfmove >= 100:
-                    claim_moves["fiftyMove"].append(uci)
-        finally:
-            pos.unmake_move(move, undo)
-
+    for option in position.draw_claim_options():
+        if option["claim"] == "threefold_repetition":
+            key = "threefold"
+        elif option["claim"] == "fifty_moves":
+            key = "fiftyMove"
+        else:
+            continue
+        if option["move"] is None:
+            claimable[key] = True
+        else:
+            claim_moves[key].append(option["move"])
     return {"claimable": claimable, "claimMoves": claim_moves}
 
 
-def _message_for_status(status: str | None) -> str | None:
-    return DRAW_MESSAGES.get(status) if status else None
+def _request_start_fen(payload: dict) -> str:
+    start_fen = payload.get("startFen", START_FEN)
+    if not isinstance(start_fen, str) or not start_fen or len(start_fen) > 160:
+        raise ValueError("startFen must be a non-empty FEN string of at most 160 characters")
+    # A start FEN is authoritative only when a complete move list is supplied.
+    # FEN-only study requests remain compatible and use their current FEN directly.
+    return start_fen
 
 
-def _game_state_response(
-    pos: Position, moves: list[str], status: str | None = None,
-    start_fen: str = START_FEN,
-) -> dict:
-    if status is None:
-        status = automatic_game_status(pos)
-    options = draw_claim_options(pos) if status is None else {
+def _game_position(fen: str, history, start_fen: str = START_FEN):
+    """Rebuild a game from its declared origin and full UCI history."""
+    if not isinstance(start_fen, str) or not start_fen or len(start_fen) > 160:
+        raise ValueError("startFen must be a non-empty FEN string of at most 160 characters")
+    if history is None:
+        return Position(fen, strict_fen=True), None
+    pos, copied = replay_game_history(history, start_fen=start_fen)
+    if pos.to_fen() != fen:
+        raise ValueError("FEN does not match the supplied game move history")
+    return pos, copied
+
+
+def _game_status(pos):
+    automatic = automatic_game_status(pos)
+    return {
+        "status": automatic,
+        "claimOptions": pos.draw_claim_options() if automatic is None else [],
+    }
+
+
+def game_state_payload(payload: dict) -> dict:
+    """Compatibility endpoint shape used by clients predating /api/status."""
+    fen = payload.get("fen", START_FEN)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    start_fen = _request_start_fen(payload)
+    history = _payload_history(payload)
+    pos, normalized = _game_position(fen, history, start_fen)
+    status = automatic_game_status(pos)
+    engine_claim_status = payload.get("status") == "draw_claimed_by_engine"
+    claim = (
+        payload.get("drawClaimedByEngine", payload.get("claim"))
+        if engine_claim_status else payload.get("claim")
+    )
+    validated_claim = None
+    if engine_claim_status and pos.turn != "b":
+        raise ValueError("An engine draw claim can only be restored on the engine's turn")
+    if engine_claim_status and claim is None:
+        raise ValueError("A saved engine draw claim record is required")
+    if claim is not None:
+        if not isinstance(claim, dict):
+            raise ValueError("claim must be a claim record")
+        kind = claim.get("kind", claim.get("claim"))
+        move = claim.get("intendedMove", claim.get("move"))
+        translated = {
+            "threefold": "threefold_repetition",
+            "threefold_repetition": "threefold_repetition",
+            "fiftyMove": "fifty_moves",
+            "fifty_moves": "fifty_moves",
+        }.get(kind)
+        if translated is None or (move is not None and not isinstance(move, str)):
+            raise ValueError("Invalid saved draw claim")
+        if move is not None:
+            parsed_move = uci_to_move(pos, move)
+            if parsed_move is None:
+                raise ValueError("Invalid saved draw claim move")
+            move = move_to_uci(parsed_move)
+        options = pos.draw_claim_options()
+        if status is not None or not any(
+            option["claim"] == translated and option["move"] == move
+            for option in options
+        ):
+            raise ValueError("Saved claimed draw is not valid in this position")
+        validated_claim = {"claim": translated, "move": move}
+        status = (
+            "draw_claimed_by_engine" if engine_claim_status else
+            ("threefold_claim" if translated == "threefold_repetition" else "fifty_moves_claim")
+        )
+    legacy_claims = draw_claim_options(pos) if status is None else {
         "claimable": {"threefold": False, "fiftyMove": False},
         "claimMoves": {"threefold": [], "fiftyMove": []},
+    }
+    messages = {
+        "checkmate": "انتهت المباراة بكش مات",
+        "stalemate": "وصلت المباراة إلى جمود",
+        "dead_position": "تعادل تلقائي: وضعية ميتة",
+        "fivefold_repetition": "تعادل تلقائي: تكررت الوضعية خمس مرات",
+        "seventyfive_moves": "تعادل تلقائي: اكتملت خمس وسبعون نقلة لكل لاعب دون أخذ أو تحريك بيدق",
+        "threefold_claim": "تم قبول مطالبة التعادل بالتكرار الثلاثي",
+        "fifty_moves_claim": "تم قبول مطالبة التعادل بقاعدة الخمسين نقلة",
+        "draw_claimed_by_engine": "طالب المحرك بالتعادل وفق قواعد المباراة",
     }
     return {
         "fen": pos.to_fen(),
         "startFen": start_fen,
-        "moves": list(moves),
+        "history": normalized,
+        "moves": normalized,
         "status": status,
-        "message": _message_for_status(status),
-        "halfmoveClock": pos.halfmove,
-        "repetitionCount": pos.repetition_count(),
-        "claimable": options["claimable"],
-        "claimMoves": options["claimMoves"],
+        "message": messages.get(status),
+        "claimable": legacy_claims["claimable"],
+        "claimMoves": legacy_claims["claimMoves"],
+        "claim": claim,
+        "drawClaimedByEngine": validated_claim if engine_claim_status else None,
     }
 
 
-def replay_game_history(moves, start_fen: str = START_FEN) -> tuple[Position, list[str]]:
-    """Rebuild a game from its declared start position and complete UCI move list."""
-    if not isinstance(start_fen, str):
-        raise ValueError("startFen must be a FEN string")
-    if not isinstance(moves, list):
-        raise ValueError("moves must be an array containing the complete game history")
-    if len(moves) > 2048:
-        raise ValueError("Game history is too long")
-    pos = Position(start_fen, strict_fen=True)
-    normalized = []
-    for index, uci in enumerate(moves):
-        if not isinstance(uci, str) or not re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", uci):
-            raise ValueError(f"Invalid UCI move at history index {index}")
-        if automatic_game_status(pos) is not None:
-            raise ValueError("Game history contains moves after the game already ended")
-        move = uci_to_move(pos, uci)
+def best_move_score_text(score: dict) -> str:
+    """Describe UCI scores relative to the side to move, including black-to-move roots."""
+    if score.get("kind") == "mate":
+        value = int(score["value"])
+        if value > 0:
+            return f"مات لصالح صاحب الدور خلال {value} نقلة"
+        if value == 0:
+            return "نتيجة مات غير حاسمة (0)"
+        return f"مات ضد صاحب الدور خلال {abs(value)} نقلة"
+    return f"{int(score['value']) / 100:+.2f}"
+
+
+def _validated_pv(position: Position, pv: list[str]) -> list[str]:
+    """Return only a sequentially legal PV that stops at any automatic result."""
+    cursor = clone_position(position)
+    validated = []
+    for token in pv:
+        if cursor.automatic_draw_status() is not None:
+            break
+        if not isinstance(token, str):
+            break
+        move = uci_to_move(cursor, token)
         if move is None:
-            raise ValueError(f"Illegal UCI move at history index {index}: {uci}")
-        normalized_uci = move_to_uci(move)
-        pos.make_move(move)
-        normalized.append(normalized_uci)
-    return pos, normalized
+            break
+        cursor.make_move(move)
+        validated.append(token)
+    return validated
 
 
-def _validated_history_position(payload: dict) -> tuple[Position, list[str], str]:
+def _comparison_score_difference(best_score: dict, alternative_score: dict) -> dict | None:
+    """Describe a score gap only when both MultiPV scores are directly comparable."""
+    best_kind = best_score.get("kind")
+    alternative_kind = alternative_score.get("kind")
+    best_value = best_score.get("value")
+    alternative_value = alternative_score.get("value")
+
+    if best_kind == alternative_kind == "cp":
+        gap = best_value - alternative_value
+        if gap < 0:
+            return None
+        text = (
+            "لا يظهر فرق تقييمي بين الخطين عند هذا العمق."
+            if gap == 0 else
+            f"تقييم البديل أقل من تقييم النقلة المختارة بمقدار {gap} سنتيبيدق "
+            f"({gap / 100:.2f} بيدق) في هذا البحث."
+        )
+        return {"kind": "cp", "value": gap, "text": text}
+
+    if best_kind == alternative_kind == "mate":
+        if best_value > 0 and alternative_value > 0:
+            gap = alternative_value - best_value
+            if gap < 0:
+                return None
+            text = (
+                "يعرض الخطان مسافة مات متساوية لصالح صاحب الدور."
+                if gap == 0 else
+                f"يؤخر خط البديل المات لصالح صاحب الدور بنحو {gap} نقلة مقارنة بالخط الأول."
+            )
+            return {"kind": "mate_distance", "value": gap, "text": text}
+        if best_value < 0 and alternative_value < 0:
+            gap = abs(best_value) - abs(alternative_value)
+            if gap < 0:
+                return None
+            text = (
+                "يعرض الخطان مسافة مات متساوية ضد صاحب الدور."
+                if gap == 0 else
+                f"يسمح خط البديل بمات ضد صاحب الدور أسرع بنحو {gap} نقلة؛ "
+                "والخط الأول يطيل المقاومة وفق هذا البحث."
+            )
+            return {"kind": "mate_distance", "value": gap, "text": text}
+
+    return {
+        "kind": "incomparable",
+        "value": None,
+        "text": (
+            "اختلف نوع التقييم بين الخطين؛ لذلك لا نحسب فرقاً رقمياً بين CP ونتيجة المات. "
+            "تُعرض كل نتيجة بنوعها فقط."
+        ),
+    }
+
+
+def _build_best_move_comparison(
+    position: Position,
+    infos: dict,
+    bestmove: str,
+    requested_depth: int,
+    requested_lines: int,
+) -> dict:
+    """Expose only two distinct, legal, same-depth, correctly ranked MultiPV lines."""
+    if requested_lines < 2:
+        return {
+            "available": False,
+            "status": "no_competitor",
+            "note": "لا توجد نقلة قانونية ثانية للمقارنة في هذه الوضعية.",
+        }
+    if not isinstance(infos, dict):
+        infos = {}
+
+    first = infos.get(1)
+    second = infos.get(2)
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return {
+            "available": False,
+            "status": "incomplete",
+            "note": "لم يكتمل خطان من MultiPV؛ لذلك لم نعرض مقارنة تخمينية.",
+        }
+
+    common_depth = first.get("depth")
+    if (
+        type(common_depth) is not int
+        or not 0 < common_depth <= requested_depth
+        or type(second.get("depth")) is not int
+        or second.get("depth") != common_depth
+    ):
+        return {
+            "available": False,
+            "status": "depth_mismatch",
+            "note": "لم تتوفر نتيجتا بحث مكتملتان بالعمق نفسه؛ أُخفيت المقارنة.",
+        }
+
+    candidates = []
+    for rank, info in ((1, first), (2, second)):
+        if type(info.get("multipv")) is not int or info.get("multipv") != rank:
+            return {
+                "available": False,
+                "status": "rank_mismatch",
+                "note": "ترتيب خطوط MultiPV غير متسق؛ أُخفيت المقارنة.",
+            }
+        raw_pv = info.get("pv")
+        score = info.get("score")
+        if (
+            not isinstance(raw_pv, list)
+            or not raw_pv
+            or not isinstance(raw_pv[0], str)
+            or not isinstance(score, dict)
+            or score.get("kind") not in ("cp", "mate")
+            or not isinstance(score.get("value"), int)
+            or isinstance(score.get("value"), bool)
+            or (score.get("kind") == "mate" and score.get("value") == 0)
+        ):
+            return {
+                "available": False,
+                "status": "invalid_line",
+                "note": "بيانات أحد الخطين ناقصة أو ملتبسة؛ أُخفيت المقارنة.",
+            }
+
+        token = raw_pv[0]
+        move = uci_to_move(position, token)
+        validated_pv = _validated_pv(position, raw_pv)
+        if (
+            move is None
+            or len(validated_pv) != len(raw_pv)
+            or validated_pv[0] != token
+        ):
+            return {
+                "available": False,
+                "status": "illegal_line",
+                "note": "لم يجتز أحد الخطين التحقق القانوني الكامل؛ أُخفيت المقارنة.",
+            }
+
+        try:
+            score_order_key(score)
+        except ValueError:
+            return {
+                "available": False,
+                "status": "invalid_score",
+                "note": "تعذر ترتيب نتيجة أحد الخطين بثقة؛ أُخفيت المقارنة.",
+            }
+
+        candidates.append({
+            "rank": rank,
+            "uci": token,
+            "score": dict(score),
+            "scoreText": best_move_score_text(score),
+            "depth": common_depth,
+            "pv": validated_pv,
+            "reply": validated_pv[1] if len(validated_pv) > 1 else None,
+            "facts": move_facts(position, move),
+        })
+
+    if candidates[0]["uci"] != bestmove:
+        return {
+            "available": False,
+            "status": "bestmove_mismatch",
+            "note": "لم يطابق أفضل خط MultiPV النقلة النهائية التي أعادها المحرك؛ أُخفيت المقارنة.",
+        }
+    if score_order_key(candidates[0]["score"]) < score_order_key(candidates[1]["score"]):
+        return {
+            "available": False,
+            "status": "score_order_mismatch",
+            "note": "ترتيب الخطين لا يطابق ترتيب التقييم؛ أُخفيت المقارنة.",
+        }
+
+    difference = _comparison_score_difference(
+        candidates[0]["score"], candidates[1]["score"]
+    )
+    if difference is None:
+        return {
+            "available": False,
+            "status": "score_order_mismatch",
+            "note": "تعذر إثبات اتساق الفارق بين الخطين؛ أُخفيت المقارنة.",
+        }
+
+    return {
+        "available": True,
+        "status": "complete",
+        "method": "MultiPV",
+        "depth": common_depth,
+        "alternative": candidates[1],
+        "difference": difference,
+        "note": (
+            "هذه مقارنة بين أفضل خطين أعادهما المحرك في بحث واحد وبالعمق نفسه. "
+            "فرق التقييم يثبت تفضيل المحرك في هذا البحث، ولا يثبت وحده سبباً تكتيكياً "
+            "أو خطة استراتيجية."
+        ),
+    }
+
+
+def best_move_payload(payload: dict) -> dict:
+    """Analyse every legal root move and return only a legal, internally matched result."""
     fen = payload.get("fen", START_FEN)
-    start_fen = payload.get("startFen", START_FEN)
     if not isinstance(fen, str):
         raise ValueError("fen must be a string")
-    if not isinstance(start_fen, str):
-        raise ValueError("startFen must be a FEN string")
-    pos, moves = replay_game_history(payload.get("moves", []), start_fen)
-    if pos.to_fen() != fen:
-        raise ValueError("FEN does not match the supplied complete move history")
-    return pos, moves, start_fen
+    depth = parse_request_depth(payload, DEFAULT_DEPTH)
+    client_id, request_id = request_identity(payload)
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
 
+    terminal = pos.automatic_draw_status()
+    legal_moves = pos.legal_moves()
+    if terminal is None and not legal_moves:
+        terminal = "checkmate" if pos.in_check() else "stalemate"
+    if terminal is not None:
+        terminal_text = {
+            "checkmate": "كش مات: لا توجد نقلة قانونية.",
+            "stalemate": "جمود: لا توجد نقلة قانونية.",
+            "dead_position": "تعادل تلقائي: وضعية ميتة.",
+            "fivefold_repetition": "تعادل تلقائي: التكرار الخماسي.",
+            "seventyfive_moves": "تعادل تلقائي: قاعدة الخمس والسبعين نقلة.",
+        }.get(terminal, "الوضعية منتهية؛ لا يلزم إجراء بحث.")
+        return {
+            "stale": False, "fen": pos.to_fen(), "startFen": start_fen, "terminal": terminal,
+            "terminalText": terminal_text, "requestedDepth": depth, "depth": 0,
+            "bestMove": None, "uci": None, "from": None, "to": None,
+            "promotion": None, "score": None, "scoreText": None, "pv": [],
+            "reason": None, "comparison": None, "source": "PyChess UCI", "warning": None,
+        }
 
-def game_state_payload(payload: dict) -> dict:
-    pos, moves, start_fen = _validated_history_position(payload)
-    claim = payload.get("claim")
-    if claim is None:
-        return _game_state_response(pos, moves, start_fen=start_fen)
-    if not isinstance(claim, dict):
-        raise ValueError("claim must be an object")
-    return claim_draw_payload({
+    claim_options = pos.draw_claim_options()
+    requested_lines = min(MAX_BEST_MOVE_COMPARISON_LINES, len(legal_moves))
+    search = ENGINE.best_move_analysis(
+        pos.to_fen(), depth=depth, client_id=client_id,
+        request_id=request_id, history=history, start_fen=start_fen,
+        multipv=requested_lines,
+    )
+    bestmove = search.get("bestmove")
+    if not bestmove:
+        raise RuntimeError("Engine did not return a best move for a non-terminal position")
+    move = uci_to_move(pos, bestmove)
+    if move is None:
+        raise RuntimeError("Engine returned a move that is not legal in the supplied position")
+
+    info = search.get("info") or {}
+    raw_pv = info.get("pv") if isinstance(info, dict) else None
+    score = info.get("score") if isinstance(info, dict) else None
+    validated_pv = _validated_pv(pos, raw_pv) if isinstance(raw_pv, list) else []
+    ambiguous_mate_zero = (
+        isinstance(score, dict)
+        and score.get("kind") == "mate"
+        and score.get("value") == 0
+    )
+    score_valid = (
+        isinstance(score, dict)
+        and score.get("kind") in ("cp", "mate")
+        and isinstance(score.get("value"), int)
+        and not isinstance(score.get("value"), bool)
+        and not ambiguous_mate_zero
+    )
+    line_matches = (
+        bool(raw_pv)
+        and raw_pv[0] == bestmove
+        and len(validated_pv) == len(raw_pv)
+        and score_valid
+        and type(info.get("depth")) is int
+        and 0 < info["depth"] <= depth
+        and type(info.get("multipv", 1)) is int
+        and info.get("multipv", 1) == 1
+    )
+    if not line_matches:
+        score = None
+        validated_pv = []
+        actual_depth = 0
+        score_label = None
+        warning = (
+            "أعاد المحرك نتيجة mate=0 ملتبسة من الوضعية الجذرية؛ أُخفي التقييم والخط الرئيسي "
+            "لأن الصفر لا يحدد مسافة مات صالحة لهذا الشرح."
+            if ambiguous_mate_zero else
+            "أعاد المحرك نقلة قانونية، لكن بيانات التقييم والخط الرئيسي لم تتطابق "
+            "معها أو لم تجتز التحقق؛ أُخفيت هذه البيانات منعًا لعرض نتيجة مضللة."
+        )
+    else:
+        actual_depth = info["depth"]
+        score_label = best_move_score_text(score)
+        warning = None
+
+    claim_preferred_or_unverified = bool(claim_options) and (
+        not line_matches
+        or (score["kind"] == "cp" and score["value"] <= 0)
+        or (score["kind"] == "mate" and score["value"] < 0)
+    )
+    if claim_preferred_or_unverified:
+        message = (
+            "تتوفر مطالبة قانونية بالتعادل، ولم يثبت البحث المكتمل نقلة تتفوق على قبولها. "
+            "لذلك لم نعرض النقلة الاحتياطية التي قد يعيدها بروتوكول UCI على أنها أفضل نقلة."
+            if line_matches else
+            "تتوفر مطالبة قانونية بالتعادل، لكن بيانات البحث لم تجتز شروط التحقق؛ "
+            "لذلك امتنعنا عن عرض نقلة احتياطية بوصفها أفضل نقلة."
+        )
+        return {
+            "stale": False,
+            "fen": pos.to_fen(),
+            "startFen": start_fen,
+            "terminal": None,
+            "noRecommendation": True,
+            "decision": "draw_claim_available" if line_matches else "insufficient_search_evidence",
+            "requestedDepth": depth,
+            "depth": actual_depth,
+            "bestMove": None,
+            "uci": None,
+            "from": None,
+            "to": None,
+            "promotion": None,
+            "score": None,
+            "scoreText": None,
+            "pv": [],
+            "reason": None,
+            "explanation": None,
+            "comparison": {
+                "available": False,
+                "status": "draw_claim_preferred" if line_matches else "search_unverified",
+                "note": message,
+            },
+            "claimOptions": claim_options,
+            "message": message,
+            "source": "PyChess UCI",
+            "warning": message,
+        }
+
+    explanation = build_move_explanation(pos, move, validated_pv, score, actual_depth)
+    if ambiguous_mate_zero:
+        explanation["scoreWarning"] = warning
+    comparison = _build_best_move_comparison(
+        pos, search.get("infos"), bestmove, depth, requested_lines
+    )
+
+    return {
+        "stale": False,
         "fen": pos.to_fen(),
         "startFen": start_fen,
-        "moves": moves,
-        "kind": claim.get("kind"),
-        "intendedMove": claim.get("intendedMove"),
-    })
+        "terminal": None,
+        "requestedDepth": depth,
+        "depth": actual_depth,
+        "bestMove": bestmove,
+        "uci": bestmove,
+        "from": bestmove[:2],
+        "to": bestmove[2:4],
+        "promotion": bestmove[4:] if len(bestmove) == 5 else None,
+        "score": score,
+        "scoreText": score_label,
+        "pv": validated_pv,
+        "reason": move_facts(pos, move),
+        "explanation": explanation,
+        "comparison": comparison,
+        "source": "PyChess UCI",
+        "warning": warning,
+    }
+
+
+def game_status_payload(payload: dict) -> dict:
+    fen = payload.get("fen", START_FEN)
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    return {
+        "fen": pos.to_fen(),
+        "startFen": start_fen,
+        "history": history,
+        "moves": history,
+        **_game_status(pos),
+    }
+
+
+def claim_draw_payload(payload: dict) -> dict:
+    fen = payload.get("fen", START_FEN)
+    legacy = "kind" in payload or "intendedMove" in payload
+    raw_claim = payload.get("claim", payload.get("kind", ""))
+    move = payload.get("move", payload.get("intendedMove"))
+    if not isinstance(fen, str):
+        raise ValueError("fen must be a string")
+    if isinstance(raw_claim, dict):
+        move = raw_claim.get("move", raw_claim.get("intendedMove", move))
+        raw_claim = raw_claim.get("claim", raw_claim.get("kind", ""))
+        legacy = True
+    claim = {
+        "threefold": "threefold_repetition",
+        "fiftyMove": "fifty_moves",
+    }.get(raw_claim, raw_claim)
+    if not isinstance(claim, str) or claim not in ("threefold_repetition", "fifty_moves"):
+        raise ValueError("Unsupported draw claim")
+    if move is not None and not isinstance(move, str):
+        raise ValueError("move must be a UCI string")
+
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    if pos.turn != "w":
+        raise DrawClaimError("Only the human player's turn can claim a draw")
+
+    # Check the current position first. When a claim is announced by a move,
+    # separately verify that the move is legal and does not end the game.
+    if automatic_game_status(pos) is not None:
+        raise DrawClaimError("The requested draw claim is not available in this position")
+    if move is None:
+        available = any(
+            option["claim"] == claim and option["move"] is None
+            for option in pos.draw_claim_options()
+        )
+    else:
+        announced = uci_to_move(pos, move)
+        if announced is None:
+            raise DrawClaimError("The announced move is not legal")
+        undo = pos.make_move(announced)
+        try:
+            announced_status = automatic_game_status(pos)
+            if announced_status is not None:
+                raise DrawClaimError("لا تتوفر شروط المطالبة بعد نقلة تنهي المباراة")
+            available = (
+                pos.is_threefold() if claim == "threefold_repetition"
+                else pos.halfmove >= 100
+            )
+        finally:
+            pos.unmake_move(announced, undo)
+
+    if not available:
+        raise DrawClaimError("The requested draw claim is not available in this position")
+
+    if legacy:
+        kind = "threefold" if claim == "threefold_repetition" else "fiftyMove"
+        status = "threefold_claim" if claim == "threefold_repetition" else "fifty_moves_claim"
+        claim_record = {"kind": kind, "intendedMove": move}
+        message = (
+            "تم قبول مطالبة التعادل بالتكرار الثلاثي"
+            if claim == "threefold_repetition"
+            else "تم قبول مطالبة التعادل بقاعدة الخمسين نقلة"
+        )
+        return {
+            "fen": pos.to_fen(),
+            "startFen": start_fen,
+            "history": history,
+            "moves": history,
+            "status": status,
+            "claim": claim_record,
+            "message": message,
+            **draw_claim_options(pos),
+        }
+
+    return {
+        "fen": pos.to_fen(),
+        "startFen": start_fen,
+        "history": history,
+        "status": claim,
+        "claim": claim,
+        "announcedMove": move,
+        "message": (
+            "تم قبول مطالبة التعادل بالتكرار الثلاثي"
+            if claim == "threefold_repetition"
+            else "تم قبول مطالبة التعادل بقاعدة الخمسين نقلة"
+        ),
+        "claimOptions": [],
+    }
+
+def _reject_continuation_after_claim(pos: Position, claim_record):
+    """Revalidate a saved claim and prevent moves after a claimed terminal draw."""
+    if claim_record is None:
+        return
+    if not isinstance(claim_record, dict):
+        raise ValueError("Saved draw claim is invalid")
+    kind = claim_record.get("kind", claim_record.get("claim"))
+    move = claim_record.get("intendedMove", claim_record.get("move"))
+    normalized = {
+        "threefold": "threefold_repetition",
+        "threefold_repetition": "threefold_repetition",
+        "fiftyMove": "fifty_moves",
+        "fifty_moves": "fifty_moves",
+    }.get(kind)
+    if normalized is None or (move is not None and not isinstance(move, str)):
+        raise ValueError("Saved draw claim is invalid")
+    if automatic_game_status(pos) is not None:
+        raise ValueError("Saved draw claim is invalid in an automatically finished game")
+    available = any(
+        option["claim"] == normalized and option["move"] == move
+        for option in pos.draw_claim_options()
+    )
+    if not available:
+        raise ValueError("Saved claimed draw is no longer available in this position")
+    raise ValueError("Cannot continue after a previously claimed draw")
 
 
 def play_payload(payload: dict) -> dict:
-    pos, moves, start_fen = _validated_history_position(payload)
-    if payload.get("claim") is not None:
-        restored_state = game_state_payload(payload)
-        if restored_state.get("status") in ("threefold_claim", "fifty_move_claim"):
-            raise ValueError("Game has already ended by a claimed draw")
-    if automatic_game_status(pos) is not None:
-        raise ValueError("Game has already ended")
-    if pos.turn != "w":
-        raise ValueError("وضع اللعب الحالي مخصص للاعب الأبيض ضد المحرك الأسود")
-
+    fen = payload.get("fen", START_FEN)
     uci = payload.get("move", "")
-    if not isinstance(uci, str):
-        raise ValueError("move must be a string")
+    if not isinstance(fen, str) or not isinstance(uci, str):
+        raise ValueError("fen and move must be strings")
     depth = parse_request_depth(payload, 4)
     client_id, request_id = request_identity(payload)
+    start_fen = _request_start_fen(payload)
+    pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    _reject_continuation_after_claim(pos, payload.get("claim"))
+    terminal = pos.automatic_draw_status()
+    if terminal is not None:
+        raise GameFinishedError(terminal)
+    if pos.turn != "w":
+        raise ValueError("وضع اللعب الحالي مخصص للاعب الأبيض ضد المحرك الأسود")
     move = uci_to_move(pos, uci)
     if move is None:
         raise ValueError("Illegal move")
 
-    human_uci = move_to_uci(move)
+    canonical_human_move = move_to_uci(move)
     pos.make_move(move)
-    moves.append(human_uci)
-    status = automatic_game_status(pos)
+    next_history = None if history is None else history + [canonical_human_move]
+    status = pos.automatic_draw_status()
     engine_move = None
+    draw_claimed_by_engine = None
 
     if status is None:
-        engine_move = ENGINE.best_move(
-            pos.to_fen(),
-            depth=depth,
-            client_id=client_id,
-            request_id=request_id,
-            moves=list(moves),
-            start_fen=start_fen,
-        )
-        if not engine_move or engine_move == "0000":
-            raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
-        reply = uci_to_move(pos, engine_move)
-        if reply is None:
-            raise RuntimeError("Engine returned a move that is not legal in the current position")
-        engine_uci = move_to_uci(reply)
-        pos.make_move(reply)
-        moves.append(engine_uci)
-        status = automatic_game_status(pos)
+        black_claims = pos.draw_claim_options()
+        if black_claims:
+            # A draw claim is an option, not an automatic result. Let the engine
+            # search the position and claim only when its best completed score
+            # is not better than a draw.
+            engine_history = None if next_history is None else list(next_history)
+            analysis = ENGINE.best_move_analysis(
+                pos.to_fen(), depth=depth,
+                client_id=client_id, request_id=request_id,
+                history=engine_history, moves=engine_history, start_fen=start_fen,
+            )
+            engine_move = analysis.get("bestmove")
+            info = analysis.get("info")
+            score = info.get("score") if isinstance(info, dict) else None
+            score_is_valid = (
+                isinstance(score, dict)
+                and score.get("kind") in ("cp", "mate")
+                and type(score.get("value")) is int
+                and not (score.get("kind") == "mate" and score.get("value") == 0)
+                and type(info.get("depth")) is int
+                and info["depth"] == depth
+                and type(info.get("multipv", 1)) is int
+                and info.get("multipv", 1) == 1
+            )
+            if score_is_valid and score["value"] <= 0:
+                draw_claimed_by_engine = black_claims[0]
+                engine_move = None
+                status = "draw_claimed_by_engine"
+        else:
+            engine_history = None if next_history is None else list(next_history)
+            engine_move = ENGINE.best_move(
+                pos.to_fen(), depth=depth,
+                client_id=client_id, request_id=request_id,
+                history=engine_history, moves=engine_history, start_fen=start_fen,
+            )
 
-    response = _game_state_response(pos, moves, status, start_fen)
-    response.update({"humanMove": human_uci, "engineMove": engine_move})
-    return response
+        if status is None:
+            if not engine_move:
+                raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
+            reply = uci_to_move(pos, engine_move)
+            if reply is None:
+                raise RuntimeError("Engine returned a move that is not legal in the current position")
+            pos.make_move(reply)
+            if next_history is not None:
+                next_history.append(engine_move)
+            status = pos.automatic_draw_status()
 
-
-def claim_draw_payload(payload: dict) -> dict:
-    pos, moves, start_fen = _validated_history_position(payload)
-    if automatic_game_status(pos) is not None:
-        raise ValueError("Game has already ended")
-    if pos.turn != "w":
-        raise ValueError("مطالبة التعادل متاحة للاعب الأبيض عند حلول دوره")
-
-    kind = payload.get("kind")
-    if kind not in ("threefold", "fiftyMove"):
-        raise ValueError("kind must be 'threefold' or 'fiftyMove'")
-    intended = payload.get("intendedMove")
-    available = pos.repetition_count() >= 3 if kind == "threefold" else pos.halfmove >= 100
-
-    if intended is not None:
-        if not isinstance(intended, str):
-            raise ValueError("intendedMove must be a UCI string")
-        move = uci_to_move(pos, intended)
-        if move is None:
-            raise ValueError("Illegal intended move")
-        undo = pos.make_move(move)
-        try:
-            if automatic_game_status(pos) is None:
-                available = (
-                    pos.repetition_count() >= 3
-                    if kind == "threefold"
-                    else pos.halfmove >= 100
-                )
-            else:
-                available = False
-        finally:
-            pos.unmake_move(move, undo)
-
-    if not available:
-        raise ValueError("لا تتوفر شروط المطالبة بهذا التعادل في الوضعية الحالية")
-
-    status = "threefold_claim" if kind == "threefold" else "fifty_move_claim"
-    response = _game_state_response(pos, moves, status, start_fen)
-    response["claim"] = {"kind": kind, "intendedMove": intended}
-    response["claimedByIntendedMove"] = intended is not None
-    return response
+    game = _game_status(pos) if status is None else {"status": status, "claimOptions": []}
+    legacy_draws = draw_claim_options(pos) if status is None else {
+        "claimable": {"threefold": False, "fiftyMove": False},
+        "claimMoves": {"threefold": [], "fiftyMove": []},
+    }
+    messages = {
+        "checkmate": "انتهت المباراة بكش مات",
+        "stalemate": "وصلت المباراة إلى جمود",
+        "dead_position": "تعادل تلقائي: وضعية ميتة لا يمكن فيها فرض كش مات",
+        "fivefold_repetition": "تعادل تلقائي: تكررت الوضعية خمس مرات",
+        "seventyfive_moves": "تعادل تلقائي: اكتملت خمس وسبعون نقلة لكل لاعب دون أخذ أو تحريك بيدق",
+        "draw_claimed_by_engine": "طالب المحرك بالتعادل وفق قواعد المباراة",
+    }
+    return {
+        "fen": pos.to_fen(),
+        "startFen": start_fen,
+        "history": next_history,
+        "moves": next_history,
+        "humanMove": canonical_human_move,
+        "engineMove": engine_move,
+        "status": status,
+        "message": messages.get(status),
+        "drawClaimedByEngine": draw_claimed_by_engine,
+        "claimOptions": game.get("claimOptions", []),
+        "halfmoveClock": pos.halfmove,
+        "repetitionCount": pos.repetition_count(),
+        "claimable": legacy_draws["claimable"],
+        "claimMoves": legacy_draws["claimMoves"],
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1104,7 +1806,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/legal", "/api/analyze", "/api/play", "/api/claim", "/api/game-state", "/api/cancel"):
+        if path not in ("/api/legal", "/api/analyze", "/api/best-move", "/api/play", "/api/cancel", "/api/status", "/api/game-state", "/api/claim"):
             self._json(404, {"error": "Not found"})
             return
         if not self._local_headers_allowed():
@@ -1141,12 +1843,23 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/analyze":
                 result = analyze_payload(payload)
                 self._json(409 if result.get("stale") else 200, result)
+            elif path == "/api/best-move":
+                result = best_move_payload(payload)
+                self._json(409 if result.get("stale") else 200, result)
+            elif path == "/api/status":
+                self._json(200, game_status_payload(payload))
             elif path == "/api/game-state":
                 self._json(200, game_state_payload(payload))
             elif path == "/api/claim":
-                self._json(200, claim_draw_payload(payload))
+                try:
+                    self._json(200, claim_draw_payload(payload))
+                except DrawClaimError as exc:
+                    self._json(409, {"error": str(exc)})
             else:
-                self._json(200, play_payload(payload))
+                try:
+                    self._json(200, play_payload(payload))
+                except GameFinishedError as exc:
+                    self._json(409, {"finished": True, "status": exc.status})
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
         except StaleRequestError as exc:

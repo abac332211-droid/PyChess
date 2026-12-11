@@ -1,0 +1,108 @@
+# Android release gate
+
+## Current status: Android Runtime acceptance blocked — instrumentation process crashed
+
+Latest completed exact-head run: [Actions run 48498776983](https://github.com/abac332211-droid/PyChess/actions/runs/48498776983), PR head `687b8cd2bd1de975794b17e7da671f39d3eeb3c0`, merge ref `5a463302b65124b79fefc9ba57c51aeb92970de7`.
+
+- Embedded Android web-asset parity: passed.
+- Debug APK and Android test APK build: passed.
+- APK checksum and artifact upload: passed.
+- Emulator boot, Android 15/API 35 identity, WebView provider detection, and Package Manager readiness: passed.
+- Installation of both application and instrumentation APKs: passed.
+- Instrumentation: **failed**. AndroidJUnitRunner returned `INSTRUMENTATION_RESULT: shortMsg=Process crashed.` followed by `INSTRUMENTATION_CODE: 0`. The wrapper correctly rejected this result because no non-zero successful test count was present.
+- Debug APK artifact: [16380455524](https://github.com/abac332211-droid/PyChess/actions/runs/48498776983/artifacts/16380455524), SHA-256 `f051364197fc82915b102618fe3bc6138885eabb8450913aaafc6dbe35fb0fbb`.
+- Instrumentation report artifact: [16381435369](https://github.com/abac332211-droid/PyChess/actions/runs/48498776983/artifacts/16381435369), ZIP SHA-256 `5132d4ca95a7abd38bf633f3d252fa2d63ca6ee0d9ee141946d62c5e0463ce9f`, size 1,047 bytes.
+
+The report from run 48498776983 does not contain Android `logcat`, process-state dumps, or process exit history. The available output proves that Android reported an instrumentation process crash, but does not identify whether the failure originated in the instrumentation runner, Android test process, application startup, WebView, or embedded Python engine. Do not assign an application-level cause without that evidence.
+
+The instrumentation script has now been updated on the PR branch to clear logcat immediately before the test and, on any non-zero exit or fail-closed instrumentation result, upload:
+- `failure-logcat.log`: the recent Android log buffers in threadtime format.
+- `failure-device-state.log`: emulator identity, ADB state, relevant processes, activity process state, package process exit history, package state, and WebView provider state.
+
+These files are collected by the existing `always()` report-upload step. This is diagnostic instrumentation only; it does not weaken the non-zero-test acceptance gate or infer a cause.
+
+The unified integration candidate carries the Java WebView host, embedded
+Python UCI engine, loopback-only network policy, bounded renderer recovery,
+and an instrumentation test that deliberately terminates the WebView renderer,
+verifies one replacement WebView, then confirms a second renderer failure is
+reported without another retry.
+
+An earlier candidate run built and uploaded the APK and test APK, but
+instrumentation failed before any test started. The install log reported
+`Can't find service: package`; the report recorded zero tests. This is not
+evidence that the application passed or failed at runtime. The workflow now
+waits for Android boot completion and successful Package Manager readiness
+before invoking instrumentation, and exits explicitly if the service never
+becomes available. A fresh run on the exact integrated head is still required.
+
+A separate older #9 attempt did reach its instrumentation test and reported
+two renderer exits during initial page startup, before the test's deliberate
+renderer-termination checks. That signal is not erased by the later
+Package-Manager startup failure; the unified candidate must demonstrate that
+the WebView startup path now passes on an exact-head run.
+
+The Android project embeds the Python UCI engine through Chaquopy and hosts
+the Arabic WebView interface on loopback. CI compares the packaged
+`assets/www` files byte-for-byte with the PWA files. The APK remains an
+experimental debug package, not a release-signed stable build. Physical-device
+testing and stable-release signing remain separate gates.
+
+## Prior debug artifact (historical; not evidence for this integration candidate)
+
+- Workflow: [Android APK and emulator validation](../.github/workflows/android-apk.yml)
+- Build/test run: [Actions run #39](https://github.com/abac332211-droid/PyChess/actions/runs/48267856999)
+- Artifact: `pychess-android-debug-75f66001f08ad646978c6af15f2a65f92bd23698`
+- Artifact ID: `16265734298`
+- Artifact ZIP SHA-256: `2c22c9920057c7664409dc969661e846e9724d03f78ad5b4989a6a1a3c724691`
+- APK SHA-256: `35ae73c06c077217394ce9ec5eeca10f6f1bbfa16211543c8e78497e0da8b3f6`
+- APK size: 47,206,791 bytes.
+- Package ID: `org.pychess.educational.debug`
+- Version: `0.1.0-alpha.1-debug`; min SDK 24; target SDK 35.
+- ABIs: `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
+
+The artifact metadata below belongs to an earlier #14 workflow run, not to
+the unified integration candidate. Its checksum is historical packaging
+evidence only; it does not close the current emulator or physical-device gate.
+
+The APK was extracted from the GitHub Actions artifact. Its SHA-256 was
+recomputed independently and matched both the archived `SHA256SUMS.txt` and
+the build manifest; `unzip -t` reported no archive errors.
+
+The successful Gradle build proves packaging completed. It does not prove
+successful installation, app startup, embedded-engine operation, emulator
+instrumentation, or physical-device compatibility.
+
+## Required before Android acceptance
+
+1. Complete emulator instrumentation on the exact reviewed PR head and retain
+   the reports, confirming WebView startup, `/api/health`, and a completed
+   depth-1 analysis from the embedded UCI engine.
+2. Install and exercise the debug APK on at least one physical Android device;
+   emulator success alone does not establish device compatibility.
+3. Before stable release, produce a release variant with documented signing
+   provenance, versioning, ABI coverage, and artifact SHA-256.
+4. Keep human review of the source and remaining chess-rule/search limitations
+   separate from CI success.
+
+A Python-only workflow is not Android instrumentation evidence. APK assembly is
+not proof of successful application startup. Android release acceptance stays
+blocked until emulator instrumentation, physical-device coverage, and the
+separately reviewed release process are complete.
+
+
+## Instrumentation startup diagnosis — 10 December 2026
+
+The exact-head run [48526485695](https://github.com/abac332211-droid/PyChess/actions/runs/48526485695) built and installed both APKs, but Android killed the target process with `reason=6 (ANR)` and `description=bg anr: ... failed to complete startup state=empty`. The log shows AndroidJUnitRunner entering its default `TestRequestBuilder` class-path scan immediately before the process was killed. At the same time, emulator CPU pressure reached approximately 98–99%, and several unrelated system processes also recorded startup ANRs. The app Activity's `PyChessStartup` lifecycle logs and any test-start event were absent, so this run does not demonstrate that `MainActivity.onCreate`, Chaquopy startup, WebView initialization, or the engine caused the delay.
+
+The instrumentation wrapper now selects `org.pychess.educational.MainActivitySmokeTest` explicitly with AndroidJUnitRunner's `-e class` argument. This bypasses broad class-path test discovery while retaining the same end-to-end test assertions: Activity launch, embedded Python host readiness, loopback health endpoint, loaded Arabic WebView, depth-1 engine analysis, and bounded renderer recovery. The failure collector additionally records `dumpsys activity lastanr`, `data_app_anr` DropBox entries, and application memory state.
+
+This is a test-startup/hosted-emulator mitigation based on observed logs, not a claim that Android runtime acceptance has passed. The exact-head retry must still return a non-zero successful test count before the gate can pass.
+
+
+## Hosted-emulator system-service failure and optimized retry — 10 December 2026
+
+The exact-head Android run [48577859323](https://github.com/abac332211-droid/PyChess/actions/runs/48577859323) built both APKs and passed embedded web-asset parity, but failed before installation. The uploaded logcat shows that this was not an application crash: the Android 15 / API 35 Google APIs emulator was running without KVM hardware acceleration (TCG). Core services repeatedly hit startup ANRs under severe emulator CPU pressure (99% total CPU in the recorded interval). In particular, the Network Stack's Tethering service exceeded its startup deadline, was killed, and then Android's `system_server` terminated after reporting the resulting lost Network Stack. Package Manager and Activity Manager were consequently unavailable when APK installation began.
+
+The workflow is being moved to the resource-optimized Google Android Test Device (ATD) image at API 30, using its x86 system image and the app's Python 3.11 x86 runtime. Chaquopy supports x86 for Python 3.11; this adds x86 to the debug/release ABI package set. The readiness gate now requires four consecutive successful responses from Package Manager and Activity Manager, including a real Package Manager package query and an Activity Manager user query, before installation. This prevents the prior false-positive readiness check.
+
+This is a CI emulator stability adjustment. It does not change the app's Android minimum API (24), target API (35), or runtime engine. A new non-zero instrumentation pass on the exact updated PR head is still required; no Android runtime acceptance is claimed until that passes. Physical-device validation and release signing remain separate gates.

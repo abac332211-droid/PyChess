@@ -1,0 +1,68 @@
+plugins {
+    id "com.android.application"
+    id "com.chaquo.python"
+}
+
+android {
+    namespace "org.pychess.educational"
+    compileSdk 36
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    defaultConfig {
+        applicationId "org.pychess.educational"
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName "0.1.0-alpha.1"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            // Python 3.11 also supports x86, used by the resource-optimized
+            // Google ATD emulator in the Android instrumentation workflow.
+            abiFilters "arm64-v8a", "armeabi-v7a", "x86", "x86_64"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        animationsDisabled true
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        // Python 3.11 retains support for 32-bit ARM devices as well as 64-bit.
+        version = "3.11"
+        buildPython("python3.11")
+    }
+    sourceSets {
+        getByName("main") {
+            // Reuse the existing engine and HTTP handlers; do not fork the chess rules.
+            srcDir("../../")
+            include("engine.py", "pychess_engine/**/*.py", "educational_arrows/**/*.py")
+        }
+    }
+}
+
+dependencies {
+    androidTestImplementation "androidx.test:runner:1.6.2"
+    androidTestImplementation "androidx.test:core:1.6.1"
+    androidTestImplementation "androidx.test.ext:junit:1.2.1"
+}

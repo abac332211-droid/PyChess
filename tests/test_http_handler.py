@@ -7,6 +7,7 @@ from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 
 from educational_arrows import server as app
+from pychess_engine.position import Position, uci_to_move
 
 
 class TestHttpHandler(unittest.TestCase):
@@ -136,10 +137,157 @@ class TestHttpHandler(unittest.TestCase):
         self.assertEqual(status_502, 502)
         self.assertEqual(status_504, 504)
 
+    def test_http_best_move_uses_real_engine_and_returns_verified_multipv_comparison(self):
+        status, _, body = self.request(
+            "POST", "/api/best-move",
+            {"fen": app.START_FEN, "depth": 2},
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        result = json.loads(body)
+        self.assertTrue(result["uci"])
+        self.assertGreater(result["depth"], 0)
+        self.assertTrue(result["comparison"]["available"])
+        self.assertEqual(result["comparison"]["method"], "MultiPV")
+        self.assertEqual(result["comparison"]["depth"], result["depth"])
+        self.assertEqual(result["comparison"]["alternative"]["rank"], 2)
+
     def test_cancel_requires_request_identity(self):
         status, _, _ = self.request("POST", "/api/cancel", {})
         self.assertEqual(status, 400)
 
+
+    def test_http_game_status_and_claim_endpoints_use_complete_repetition_history(self):
+        history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 2
+        pos = Position(app.START_FEN)
+        for token in history:
+            pos.make_move(uci_to_move(pos, token))
+        payload = {"fen": pos.to_fen(), "history": history}
+
+        status, _, body = self.request("POST", "/api/status", payload)
+        self.assertEqual(status, 200)
+        status_data = json.loads(body)
+        self.assertIsNone(status_data["status"])
+        self.assertIn(
+            {"claim": "threefold_repetition", "move": None},
+            status_data["claimOptions"],
+        )
+
+        claim_payload = {**payload, "claim": "threefold_repetition", "move": None}
+        status, _, body = self.request("POST", "/api/claim", claim_payload)
+        self.assertEqual(status, 200)
+        claimed = json.loads(body)
+        self.assertEqual(claimed["status"], "threefold_repetition")
+        self.assertEqual(claimed["history"], history)
+
+    def test_http_claim_by_announced_fifty_move_move_is_validated(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        status, _, body = self.request("POST", "/api/status", {"fen": fen, "history": None})
+        self.assertEqual(status, 200)
+        options = json.loads(body)["claimOptions"]
+        self.assertIn(
+            {"claim": "fifty_moves", "move": "d2d3"},
+            options,
+        )
+
+        status, _, body = self.request(
+            "POST", "/api/claim",
+            {"fen": fen, "history": None, "claim": "fifty_moves", "move": "d2d3"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["announcedMove"], "d2d3")
+
+        status, _, _ = self.request(
+            "POST", "/api/claim",
+            {"fen": fen, "history": None, "claim": "fifty_moves", "move": "d2d2"},
+        )
+        self.assertEqual(status, 409)
+
+    def test_http_game_status_detects_fivefold_and_seventyfive_move_automatic_draws(self):
+        history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 4
+        pos = Position(app.START_FEN)
+        for token in history:
+            pos.make_move(uci_to_move(pos, token))
+        status, _, body = self.request(
+            "POST", "/api/status",
+            {"fen": pos.to_fen(), "history": history},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["status"], "fivefold_repetition")
+
+        status, _, body = self.request(
+            "POST", "/api/status",
+            {"fen": "4k3/8/8/8/8/8/3R4/4K3 w - - 150 80", "history": None},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["status"], "seventyfive_moves")
+
+    def test_http_history_mismatch_is_rejected_instead_of_losing_repetition_context(self):
+        status, _, body = self.request(
+            "POST", "/api/status",
+            {"fen": app.START_FEN, "history": ["g1f3"]},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("does not match", json.loads(body)["error"])
+
+    def test_http_play_checks_dead_position_before_asking_engine(self):
+        payload = {
+            "fen": "4k3/8/8/8/8/8/4p3/4K3 w - - 0 1",
+            "history": None,
+            "move": "e1e2",
+            "depth": 2,
+        }
+        with patch.object(app.ENGINE, "best_move", side_effect=AssertionError("must not search")):
+            status, _, body = self.request("POST", "/api/play", payload)
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["status"], "dead_position")
+        self.assertIsNone(result["engineMove"])
+        self.assertIn("history", result)
+
+    def test_http_play_reports_mate_and_stalemate_without_search(self):
+        cases = [
+            (
+                {"fen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1", "history": None, "move": "g6g7"},
+                "checkmate",
+            ),
+            (
+                {"fen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1", "history": None, "move": "b5b6"},
+                "stalemate",
+            ),
+        ]
+        with patch.object(app.ENGINE, "best_move", side_effect=AssertionError("must not search")):
+            for payload, expected in cases:
+                with self.subTest(expected=expected):
+                    status, _, body = self.request("POST", "/api/play", payload)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(body)["status"], expected)
+
+
+
+    def test_http_claim_rejects_a_draw_that_is_not_available(self):
+        status, _, body = self.request(
+            "POST",
+            "/api/claim",
+            {
+                "fen": app.START_FEN,
+                "history": [],
+                "claim": "threefold_repetition",
+                "move": None,
+            },
+        )
+        self.assertEqual(status, 409)
+        self.assertTrue(json.loads(body).get("error"))
+
+    def test_http_history_rejects_illegal_and_over_limit_move_lists(self):
+        for history in (["e2e5"], ["e2e4"] * (app.MAX_GAME_HISTORY_PLY + 1)):
+            with self.subTest(history_length=len(history)):
+                status, _, body = self.request(
+                    "POST",
+                    "/api/status",
+                    {"fen": app.START_FEN, "history": history},
+                )
+                self.assertEqual(status, 400)
+                self.assertTrue(json.loads(body).get("error"))
 
 if __name__ == "__main__":
     unittest.main()

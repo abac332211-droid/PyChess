@@ -1,7 +1,10 @@
 import random
 import unittest
 from pychess_engine.constants import START_FEN, compute_zobrist
-from pychess_engine.position import Position, move_to_uci
+from pychess_engine.position import (
+    Position, clone_position, move_to_uci,
+    repetition_context_reset, repetition_context_step,
+)
 
 try:
     import chess
@@ -28,7 +31,7 @@ class TestZobristAndMoves(unittest.TestCase):
     def test_forward_and_restore_all_legal_moves(self):
         for fen in self.FENS:
             pos = Position(fen)
-            h0, fen0, hist0 = pos.hash, pos.to_fen(), pos.history[:]
+            h0, fen0, hist0, context0 = pos.hash, pos.to_fen(), pos.history[:], pos.rep_context
             assert_full_state(self, pos, "init")
             legal = pos.legal_moves()
             self.assertEqual((pos.hash, pos.to_fen(), pos.history), (h0, fen0, hist0))
@@ -38,28 +41,49 @@ class TestZobristAndMoves(unittest.TestCase):
                 assert_full_state(self, pos, f"after make_move({u})")
                 pos.unmake_move(m, undo)
                 assert_full_state(self, pos, f"after unmake_move({u})")
-                self.assertEqual((pos.hash, pos.to_fen(), pos.history), (h0, fen0, hist0))
+                self.assertEqual((pos.hash, pos.to_fen(), pos.history, pos.rep_context),
+                                 (h0, fen0, hist0, context0))
+
+    @staticmethod
+    def _rebuild_context(segment):
+        context = repetition_context_reset(segment[0])
+        for position_hash in segment[1:]:
+            context = repetition_context_step(context, position_hash)
+        return context
 
     def test_random_playout_and_reverse_unmake(self):
         rng = random.Random(2026)
         for seed_fen in self.FENS:
             pos = Position(seed_fen)
+            reversible_segment = [pos.hash]
             snapshots, stack = [], []
             for _ in range(30):
                 legal = pos.legal_moves()
                 if not legal:
                     break
-                snapshots.append((pos.hash, pos.to_fen(), pos.history[:]))
-                m = rng.choice(legal)
-                undo = pos.make_move(m)
-                assert_full_state(self, pos, f"random step {move_to_uci(m)}")
-                stack.append((m, undo))
+                snapshots.append((
+                    pos.hash, pos.to_fen(), pos.history[:], pos.rep_context,
+                    reversible_segment[:],
+                ))
+                move = rng.choice(legal)
+                old_castling = pos.castling
+                undo = pos.make_move(move)
+                if pos.halfmove == 0 or pos.castling != old_castling:
+                    reversible_segment = [pos.hash]
+                else:
+                    reversible_segment.append(pos.hash)
+                assert_full_state(self, pos, f"random step {move_to_uci(move)}")
+                self.assertEqual(pos.rep_context, self._rebuild_context(reversible_segment))
+                stack.append((move, undo))
             while stack:
-                m, undo = stack.pop()
-                eh, ef, ehist = snapshots.pop()
-                pos.unmake_move(m, undo)
-                assert_full_state(self, pos, f"reverse unmake {move_to_uci(m)}")
-                self.assertEqual((pos.hash, pos.to_fen(), pos.history), (eh, ef, ehist))
+                move, undo = stack.pop()
+                eh, ef, ehist, econtext, old_segment = snapshots.pop()
+                pos.unmake_move(move, undo)
+                reversible_segment = old_segment
+                assert_full_state(self, pos, f"reverse unmake {move_to_uci(move)}")
+                self.assertEqual((pos.hash, pos.to_fen(), pos.history, pos.rep_context),
+                                 (eh, ef, ehist, econtext))
+                self.assertEqual(pos.rep_context, self._rebuild_context(reversible_segment))
 
     @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
     def test_random_games_match_python_chess(self):
@@ -78,6 +102,41 @@ class TestZobristAndMoves(unittest.TestCase):
                         pos.make_move(m)
                         break
                 board.push_uci(chosen)
+
+
+    def test_repetition_context_resets_when_castling_rights_are_lost(self):
+        pos = Position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 4 3")
+        old_context = pos.rep_context
+        move = next(m for m in pos.legal_moves() if move_to_uci(m) == "e1d1")
+        undo = pos.make_move(move)
+        self.assertEqual(pos.halfmove, 5)
+        self.assertNotIn("K", pos.castling)
+        self.assertNotIn("Q", pos.castling)
+        self.assertEqual(pos.rep_context, repetition_context_reset(pos.hash))
+        pos.unmake_move(move, undo)
+        self.assertEqual(pos.rep_context, old_context)
+
+    def test_cloned_position_preserves_repetition_context(self):
+        pos = Position()
+        for token in ("g1f3", "g8f6", "f3g1", "f6g8"):
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == token)
+            pos.make_move(move)
+        clone = clone_position(pos)
+        self.assertEqual(clone.rep_context, pos.rep_context)
+        self.assertEqual(clone.history, pos.history)
+
+    def test_failed_fen_load_restores_repetition_context(self):
+        pos = Position()
+        for token in ("g1f3", "g8f6", "f3g1"):
+            move = next(m for m in pos.legal_moves() if move_to_uci(m) == token)
+            pos.make_move(move)
+        state = (pos.to_fen(), pos.hash, pos.history[:], pos.rep_floor, pos.rep_context)
+        with self.assertRaisesRegex(ValueError, "Kings are adjacent"):
+            pos.load_fen("8/8/8/8/8/8/4k3/4K3 w - - 0 1", strict=True)
+        self.assertEqual(
+            (pos.to_fen(), pos.hash, pos.history, pos.rep_floor, pos.rep_context),
+            state,
+        )
 
     def test_en_passant_hash_requires_a_legal_capture(self):
         legal_ep = Position("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1")
