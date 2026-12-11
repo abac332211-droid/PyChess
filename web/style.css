@@ -240,3 +240,10 @@ button, select { font: inherit; }
 .game-moves li { color: #344c40; direction: ltr; text-align: left; font-size: 12px; font-variant-numeric: tabular-nums; }
 .game-moves .muted { color: #87928b; direction: rtl; text-align: right; list-style: none; }
 .game-result { border-top: 0; padding: 9px; background: #eef5ef; color: #285b3e; font-weight: 700; }
+
+.opponent-level-row { display: grid; grid-template-columns: 1fr minmax(132px, 1fr); align-items: center; gap: 10px; margin: 12px 0 0; color: #354943; font-size: 13px; }
+.opponent-level-row select { min-width: 0; width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 9px; background: #fff; color: var(--ink); font: inherit; }
+.opponent-level-note { margin: 6px 0 0; }
+.undo-button { width: 100%; margin-top: 10px; min-height: 44px; }
+.undo-hint { margin-top: 6px; }
+.undo-button:disabled { opacity: .45; cursor: not-allowed; }

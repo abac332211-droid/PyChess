@@ -943,6 +943,29 @@ def main():
                 "history_was_not_inferred_from_fen": True,
             }
 
+            # Undo after an accepted human draw claim must invalidate the saved
+            # claim, restore the earlier full turn, and survive a page reload.
+            assert page.locator("#undo-move").is_enabled()
+            page.locator("#undo-move").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 6 && s.gameClaim === null && " +
+                "s.gameStatus === null && !s.undoBusy; }",
+                timeout=30000,
+            )
+            claimed_undo = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert claimed_undo["history"] == repetition_history[:-2], claimed_undo
+            assert claimed_undo["gameClaim"] is None, claimed_undo
+            assert claimed_undo["gameStatus"] is None, claimed_undo
+            evidence["undo_clears_saved_draw_claim"] = True
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 6 && s.gameClaim === null && s.gameStatus === null; }",
+                timeout=30000,
+            )
+            evidence["undo_claim_state_survives_reload"] = True
+
             # A fifty-move claim can be made by announcing the legal non-zeroing
             # move which will reach the 100-ply halfmove clock.
             fifty_fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
@@ -1026,6 +1049,27 @@ def main():
                 "depth_selector_hidden_during_play": True,
                 "history_plies": len(level_snapshot["history"]),
             }
+            assert page.locator("#undo-move").is_enabled()
+            page.locator("#undo-move").click()
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && " +
+                "s.opponentLevel === 1 && !s.undoBusy; }",
+                arg=start_fen,
+                timeout=30000,
+            )
+            undone_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert undone_play["gameClaim"] is None, undone_play
+            assert page.locator("#undo-move").is_disabled()
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && s.opponentLevel === 1; }",
+                arg=start_fen,
+                timeout=30000,
+            )
+            evidence["undo_full_turn_restores_position_history_and_level"] = True
+            evidence["undo_full_turn_survives_reload"] = True
 
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))
