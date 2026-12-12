@@ -106,3 +106,14 @@ The exact-head Android run [48577859323](https://github.com/abac332211-droid/PyC
 The workflow is being moved to the resource-optimized Google Android Test Device (ATD) image at API 30, using its x86 system image and the app's Python 3.11 x86 runtime. Chaquopy supports x86 for Python 3.11; this adds x86 to the debug/release ABI package set. The readiness gate now requires four consecutive successful responses from Package Manager and Activity Manager, including a real Package Manager package query and an Activity Manager user query, before installation. This prevents the prior false-positive readiness check.
 
 This is a CI emulator stability adjustment. It does not change the app's Android minimum API (24), target API (35), or runtime engine. A new non-zero instrumentation pass on the exact updated PR head is still required; no Android runtime acceptance is claimed until that passes. Physical-device validation and release signing remain separate gates.
+
+
+## Native-library 16 KiB audit — 12 December 2026
+
+A static audit of the PR #23 debug APK artifact from Android run [48944118047](https://github.com/abac332211-droid/PyChess/actions/runs/48944118047) was performed on the extracted APK with ELF program-header inspection. The APK SHA-256 was `77a0fc8f123479f39cc849e28576c2b8282e5825d9eb551177c611a42dffe2c1`.
+
+- 84 packaged native `.so` entries were found.
+- All 84 native-library payloads are stored (not deflated) at 16 KiB-aligned ZIP offsets.
+- All 42 64-bit native libraries (arm64-v8a and x86_64, including Chaquopy bootstrap assets) have every ELF `PT_LOAD` segment aligned to at least `0x4000`, with file/virtual-address congruence verified.
+
+The same check is being added to the Android CI build so future APKs fail closed if native-library ZIP alignment or 64-bit ELF load alignment regresses. This is a static artifact check only: it does not replace running the package on a real 16 KiB-page Android device, nor does it validate release signing.

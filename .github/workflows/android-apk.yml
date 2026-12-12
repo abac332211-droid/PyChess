@@ -58,6 +58,9 @@ jobs:
         working-directory: android
         run: gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
 
+      - name: Verify 16 KiB alignment of native Android libraries
+        run: python tools/check_android_apk_16kb.py android/app/build/outputs/apk/debug/app-debug.apk
+
       - name: Calculate APK checksum
         if: success()
         working-directory: android
