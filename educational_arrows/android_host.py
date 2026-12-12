@@ -13,7 +13,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from http.server import ThreadingHTTPServer
 
 from . import server as app
 
@@ -209,7 +208,7 @@ def start(web_root: str, port: int = 18765) -> str:
 
         app.WEB_ROOT = root
         app.EngineBridge._ensure_started = _ensure_started_in_process
-        httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
+        httpd = app.BoundedThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
         httpd.daemon_threads = True
         thread = threading.Thread(
             target=httpd.serve_forever,

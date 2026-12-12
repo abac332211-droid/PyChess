@@ -6,6 +6,7 @@ import hashlib
 import json
 import queue
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -25,6 +26,7 @@ from educational_arrows.explain import build_move_explanation
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 SQUARE_RE = re.compile(r"^[a-h][1-8]$")
 MAX_REQUEST_BYTES = 32768
+MAX_ACTIVE_HTTP_REQUESTS = 16
 MAX_GAME_HISTORY_PLY = 2048
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
@@ -2005,6 +2007,13 @@ def play_payload(payload: dict) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "PyChessEducationalArrows/0.1"
+    REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
+
+    def setup(self):
+        super().setup()
+        # Bound slow headers and request bodies so one local client cannot pin
+        # a handler thread indefinitely while advertising a small Content-Length.
+        self.connection.settimeout(self.REQUEST_BODY_READ_TIMEOUT_SECONDS)
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[PyChess MVP] " + (fmt % args) + "\n")
@@ -2106,7 +2115,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "Invalid request size"})
             return
         try:
-            raw_body = self.rfile.read(length)
+            try:
+                raw_body = self.rfile.read(length)
+            except socket.timeout:
+                self.close_connection = True
+                try:
+                    self._json(408, {"error": "Timed out while reading request body"})
+                except OSError:
+                    pass
+                return
             if len(raw_body) != length:
                 raise ValueError("Incomplete request body")
             payload = json.loads(raw_body.decode("utf-8"))
@@ -2151,6 +2168,46 @@ class Handler(BaseHTTPRequestHandler):
             self._json(502, {"error": "Engine/API failure", "detail": str(exc)})
 
 
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server with a hard cap on concurrent handler threads."""
+
+    MAX_ACTIVE_REQUESTS = MAX_ACTIVE_HTTP_REQUESTS
+
+    def __init__(self, *args, **kwargs):
+        self._request_slots = threading.BoundedSemaphore(self.MAX_ACTIVE_REQUESTS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            body = b'{"error":"Server is busy; retry shortly"}'
+            response = (
+                b"HTTP/1.1 503 Service Unavailable\r\n"
+                b"Content-Type: application/json; charset=utf-8\r\n"
+                + f"Content-Length: {len(body)}\r\n".encode("ascii")
+                + b"Connection: close\r\nRetry-After: 1\r\n\r\n"
+                + body
+            )
+            try:
+                request.sendall(response)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description="PyChess Educational Arrows MVP")
@@ -2160,7 +2217,7 @@ def main():
     if args.host not in ("127.0.0.1", "localhost"):
         parser.error("For safety, the MVP server only binds to localhost")
     import signal
-    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    httpd = BoundedThreadingHTTPServer((args.host, args.port), Handler)
     print(f"PyChess Educational Arrows: http://{args.host}:{args.port}", flush=True)
 
     previous_sigterm = signal.getsignal(signal.SIGTERM)
