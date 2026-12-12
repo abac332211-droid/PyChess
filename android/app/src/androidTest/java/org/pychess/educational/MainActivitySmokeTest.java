@@ -31,6 +31,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class MainActivitySmokeTest {
     private static final long WEB_STARTUP_TIMEOUT_SECONDS = 300;
     private static final long ENGINE_API_TIMEOUT_SECONDS = 180;
+    // Hosted TCG emulators can pause the WebView renderer for several seconds
+    // under CPU pressure. Keep callback waits bounded, but do not mistake a
+    // transient scheduling delay for a renderer failure.
+    private static final long WEBVIEW_CALLBACK_TIMEOUT_SECONDS = 30;
+    private static final long UI_RENDER_TIMEOUT_SECONDS = 120;
 
     private static String probeLocalHealthEndpoint() throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(
@@ -214,9 +219,8 @@ public final class MainActivitySmokeTest {
                         }
                     );
                 });
-                assertTrue(
-                    "Timed out while polling the asynchronous WebView/engine result",
-                    probeCompleted.await(5, TimeUnit.SECONDS)
+                awaitWebViewCallback(
+                    probeCompleted, "asynchronous WebView/engine result poll", activity
                 );
                 if (result.get() == null) Thread.sleep(250);
             }
@@ -266,12 +270,12 @@ public final class MainActivitySmokeTest {
                     }
                 );
             });
-            assertTrue("Best-move button click was not dispatched",
-                uiClickCompleted.await(5, TimeUnit.SECONDS));
+            awaitWebViewCallback(uiClickCompleted, "best-move button click", activity);
             assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
                 uiClickResult.get().contains("clicked"));
 
-            long uiDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            long uiDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(UI_RENDER_TIMEOUT_SECONDS);
             AtomicReference<String> uiState = new AtomicReference<>("not inspected");
             while (System.nanoTime() < uiDeadline) {
                 CountDownLatch uiProbeCompleted = new CountDownLatch(1);
@@ -308,8 +312,7 @@ public final class MainActivitySmokeTest {
                         }
                     );
                 });
-                assertTrue("WebView UI probe did not complete",
-                    uiProbeCompleted.await(5, TimeUnit.SECONDS));
+                awaitWebViewCallback(uiProbeCompleted, "Arabic best-move UI probe", activity);
                 if (uiState.get().contains("READY:11111")) break;
                 Thread.sleep(250);
             }
@@ -357,6 +360,34 @@ public final class MainActivitySmokeTest {
         assertNull(
             "WebView must be detached from its parent before Activity teardown completes",
             retainedWebView.get().getParent()
+        );
+    }
+
+
+    private static void awaitWebViewCallback(
+            CountDownLatch completed,
+            String operation,
+            MainActivity activity
+    ) throws InterruptedException {
+        long timeoutNanos = TimeUnit.SECONDS.toNanos(WEBVIEW_CALLBACK_TIMEOUT_SECONDS);
+        long deadline = System.nanoTime() + timeoutNanos;
+        while (completed.getCount() != 0 && System.nanoTime() < deadline) {
+            if (activity.getPageLoadError() != null) {
+                throw new AssertionError(
+                    operation + " aborted because the WebView reported a page failure ("
+                        + describeActivity(activity) + ")"
+                );
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) break;
+            completed.await(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)),
+                TimeUnit.NANOSECONDS);
+        }
+        assertTrue(
+            operation + " callback did not complete within "
+                + WEBVIEW_CALLBACK_TIMEOUT_SECONDS + "s ("
+                + describeActivity(activity) + ")",
+            completed.getCount() == 0
         );
     }
 
