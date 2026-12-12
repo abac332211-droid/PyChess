@@ -7,9 +7,11 @@ on:
       - fix/engineering-remediation
       - hardening/tt-uci-atomic-2026-12-08
       - hardening/release-acceptance-gates-2026-12-08
+      - feat/opponent-levels-undo-2026-12-11
   pull_request:
     branches:
       - main
+      - fix/strict-fen-bounded-uci-stop-2026-12-11
   workflow_dispatch:
 
 permissions:

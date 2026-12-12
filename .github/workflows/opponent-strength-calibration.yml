@@ -1,0 +1,90 @@
+name: opponent-strength-calibration
+
+on:
+  push:
+    branches:
+      - feat/opponent-levels-undo-2026-12-11
+  workflow_dispatch:
+    inputs:
+      pair:
+        description: Adjacent difficulty levels to compare
+        required: true
+        type: choice
+        options:
+          - 1-2
+          - 2-3
+          - 3-4
+          - 4-5
+        default: 1-2
+      pairs:
+        description: Number of unique paired openings (2-20)
+        required: true
+        type: number
+        default: 20
+      max_plies:
+        description: Maximum total plies per game; capped games invalidate the conclusion
+        required: true
+        type: number
+        default: 300
+
+permissions:
+  contents: read
+
+jobs:
+  calibration:
+    name: Paired-opening engine match
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned engine test dependencies
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Select smoke or full calibration parameters
+        id: parameters
+        shell: bash
+        env:
+          INPUT_PAIR: ${{ inputs.pair }}
+          INPUT_PAIRS: ${{ inputs.pairs }}
+          INPUT_MAX_PLIES: ${{ inputs.max_plies }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            pair="1-2"
+            pairs="2"
+            max_plies="180"
+          else
+            pair="$INPUT_PAIR"
+            pairs="$INPUT_PAIRS"
+            max_plies="$INPUT_MAX_PLIES"
+          fi
+          if ! [[ "$pairs" =~ ^[0-9]+$ ]] || (( pairs < 2 || pairs > 20 )); then
+            echo "pairs must be an integer from 2 to 20" >&2
+            exit 2
+          fi
+          if ! [[ "$max_plies" =~ ^[0-9]+$ ]] || (( max_plies < 40 || max_plies > 500 )); then
+            echo "max_plies must be an integer from 40 to 500" >&2
+            exit 2
+          fi
+          echo "pair=$pair" >> "$GITHUB_OUTPUT"
+          echo "pairs=$pairs" >> "$GITHUB_OUTPUT"
+          echo "max_plies=$max_plies" >> "$GITHUB_OUTPUT"
+      - name: Run isolated, color-swapped real-engine matches
+        run: |
+          python tools/benchmark_opponent_strength.py \
+            --pair "${{ steps.parameters.outputs.pair }}" \
+            --pairs "${{ steps.parameters.outputs.pairs }}" \
+            --max-plies "${{ steps.parameters.outputs.max_plies }}" \
+            --seed 20261209 \
+            --output artifacts/opponent-calibration.json
+      - name: Upload raw match log and confidence interval
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opponent-calibration-${{ github.sha }}-${{ steps.parameters.outputs.pair }}
+          path: artifacts/opponent-calibration.json
+          if-no-files-found: warn
+          retention-days: 30
