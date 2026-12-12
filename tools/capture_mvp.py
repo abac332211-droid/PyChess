@@ -1101,8 +1101,8 @@ def main():
                 "mode_and_game_status_preserved": True,
             }
 
-            # A pending claim must not overwrite a new game position after a
-            # legal human move and the engine reply have both been committed.
+            # A pending claim must not mutate the old position while a legal human
+            # move request has completed at the server but is not yet committed by the UI.
             page.evaluate(
                 "({fen, history}) => window.__PYCHESS_TEST__.setGameHistory(fen, history, 'play')",
                 {"fen": repetition_fen, "history": repetition_history},
