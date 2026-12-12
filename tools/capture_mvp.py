@@ -1084,21 +1084,37 @@ def main():
             assert mode_switched["fen"] == mode_before_claim["fen"], mode_switched
             assert mode_switched["history"] == mode_before_claim["history"], mode_switched
             assert mode_switched["gameStatus"] is None, mode_switched
+            # Return to play before releasing the old response. The fresh
+            # /api/status generation must invalidate the earlier claim.
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.mode === 'play' && s.gameStatus === null && " +
+                "s.claimOptions.some(option => option.claim === 'threefold_repetition'); }",
+                timeout=15000,
+            )
+            returned_to_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert returned_to_play["fen"] == mode_switched["fen"], returned_to_play
+            assert returned_to_play["history"] == mode_switched["history"], returned_to_play
             page.evaluate("() => window.__claimRaceTest.release()")
             page.wait_for_function(
                 "() => window.__claimRaceTest.released === true", timeout=15000
             )
             page.wait_for_timeout(100)
             stale_claim_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert stale_claim_snapshot["mode"] == "teach", stale_claim_snapshot
-            assert stale_claim_snapshot["fen"] == mode_switched["fen"], stale_claim_snapshot
-            assert stale_claim_snapshot["history"] == mode_switched["history"], stale_claim_snapshot
+            assert stale_claim_snapshot["mode"] == "play", stale_claim_snapshot
+            assert stale_claim_snapshot["fen"] == returned_to_play["fen"], stale_claim_snapshot
+            assert stale_claim_snapshot["history"] == returned_to_play["history"], stale_claim_snapshot
             assert stale_claim_snapshot["gameStatus"] is None, stale_claim_snapshot
             assert stale_claim_snapshot["gameClaim"] is None, stale_claim_snapshot
-            evidence["stale_draw_claim_after_mode_switch"] = {
-                "delayed_response_released": True,
+            assert any(
+                option["claim"] == "threefold_repetition"
+                for option in stale_claim_snapshot["claimOptions"]
+            ), stale_claim_snapshot
+            evidence["stale_draw_claim_after_mode_round_trip"] = {
+                "delayed_response_released_after_return_to_play": True,
                 "fen_and_history_preserved": True,
-                "mode_and_game_status_preserved": True,
+                "fresh_status_claim_options_preserved": True,
             }
 
             # A pending claim must not mutate the old position while a legal human
