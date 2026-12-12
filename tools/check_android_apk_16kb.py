@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 PAGE_SIZE = 16 * 1024
-ELF_MAGIC = b"\\x7fELF"
+ELF_MAGIC = b"\x7fELF"
 PT_LOAD = 1
 
 
@@ -118,7 +118,7 @@ def verify_apk(apk_path: Path) -> tuple[int, int]:
     if native_64_count == 0:
         failures.append("APK contains no 64-bit native .so libraries")
     if failures:
-        raise ValueError("\\n".join(failures))
+        raise ValueError("\n".join(failures))
     return native_count, native_64_count
 
 
