@@ -1141,6 +1141,9 @@ async function playMove(uci) {
     return;
   }
   cancelActiveRequest();
+  // Invalidate a pending draw-claim response as soon as a move begins,
+  // before the asynchronous /api/play response commits the next position.
+  state.statusRequestId += 1;
   clearBestMove();
   const request = ++state.requestId;
   const oldFen = state.fen;
