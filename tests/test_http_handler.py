@@ -97,16 +97,18 @@ class TestHttpHandler(unittest.TestCase):
         self.assertIn(" 413 ", response)
 
     def test_partial_request_body_times_out_with_408(self):
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
-        sock.settimeout(3)
+        sock = None
         try:
+            # Patch before connect so the accepted handler always sees the short timeout.
             with patch.object(app.Handler, "REQUEST_BODY_READ_TIMEOUT_SECONDS", 0.1):
+                sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+                sock.settimeout(3)
                 request = (
-                    "POST /api/legal HTTP/1.1\r\n"
-                    f"Host: 127.0.0.1:{self.port}\r\n"
-                    "Content-Type: application/json\r\n"
-                    "Content-Length: 12\r\n"
-                    "Connection: close\r\n\r\n"
+                    "POST /api/legal HTTP/1.1\\r\\n"
+                    f"Host: 127.0.0.1:{self.port}\\r\\n"
+                    "Content-Type: application/json\\r\\n"
+                    "Content-Length: 12\\r\\n"
+                    "Connection: close\\r\\n\\r\\n"
                 ).encode("ascii") + b'{"'
                 sock.sendall(request)
                 response = bytearray()
@@ -115,23 +117,24 @@ class TestHttpHandler(unittest.TestCase):
                     if not chunk:
                         break
                     response.extend(chunk)
-                    if b"\r\n\r\n" in response:
-                        header, body = bytes(response).split(b"\r\n\r\n", 1)
+                    if b"\\r\\n\\r\\n" in response:
+                        header, body = bytes(response).split(b"\\r\\n\\r\\n", 1)
                         length_line = next(
-                            line for line in header.split(b"\r\n")
+                            line for line in header.split(b"\\r\\n")
                             if line.lower().startswith(b"content-length:")
                         )
                         expected = int(length_line.split(b":", 1)[1].strip())
                         if len(body) >= expected:
                             break
-            header, body = bytes(response).split(b"\r\n\r\n", 1)
-            self.assertIn(b" 408 ", header.split(b"\r\n", 1)[0])
-            self.assertEqual(
-                json.loads(body),
-                {"error": "Timed out while reading request body"},
-            )
+                header, body = bytes(response).split(b"\\r\\n\\r\\n", 1)
+                self.assertIn(b" 408 ", header.split(b"\\r\\n", 1)[0])
+                self.assertEqual(
+                    json.loads(body),
+                    {"error": "Timed out while reading request body"},
+                )
         finally:
-            sock.close()
+            if sock is not None:
+                sock.close()
 
     def test_http_server_rejects_connections_above_admission_limit(self):
         request_started = threading.Event()
