@@ -2,9 +2,9 @@ import http.client
 import json
 import socket
 import threading
+import time
 import unittest
 from unittest.mock import patch
-from http.server import ThreadingHTTPServer
 
 from educational_arrows import server as app
 from pychess_engine.position import Position, uci_to_move
@@ -103,11 +103,11 @@ class TestHttpHandler(unittest.TestCase):
         try:
             with patch.object(app.Handler, "REQUEST_BODY_READ_TIMEOUT_SECONDS", 0.1):
                 request = (
-                    "POST /api/legal HTTP/1.1\\r\\n"
-                    f"Host: 127.0.0.1:{self.port}\\r\\n"
-                    "Content-Type: application/json\\r\\n"
-                    "Content-Length: 12\\r\\n"
-                    "Connection: close\\r\\n\\r\\n"
+                    "POST /api/legal HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.port}\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Content-Length: 12\r\n"
+                    "Connection: close\r\n\r\n"
                 ).encode("ascii") + b'{"'
                 sock.sendall(request)
                 response = bytearray()
@@ -116,17 +116,17 @@ class TestHttpHandler(unittest.TestCase):
                     if not chunk:
                         break
                     response.extend(chunk)
-                    if b"\\r\\n\\r\\n" in response:
-                        header, body = bytes(response).split(b"\\r\\n\\r\\n", 1)
+                    if b"\r\n\r\n" in response:
+                        header, body = bytes(response).split(b"\r\n\r\n", 1)
                         length_line = next(
-                            line for line in header.split(b"\\r\\n")
+                            line for line in header.split(b"\r\n")
                             if line.lower().startswith(b"content-length:")
                         )
                         expected = int(length_line.split(b":", 1)[1].strip())
                         if len(body) >= expected:
                             break
-            header, body = bytes(response).split(b"\\r\\n\\r\\n", 1)
-            self.assertIn(b" 408 ", header.split(b"\\r\\n", 1)[0])
+            header, body = bytes(response).split(b"\r\n\r\n", 1)
+            self.assertIn(b" 408 ", header.split(b"\r\n", 1)[0])
             self.assertEqual(
                 json.loads(body),
                 {"error": "Timed out while reading request body"},
@@ -148,23 +148,23 @@ class TestHttpHandler(unittest.TestCase):
             port = httpd.server_address[1]
             first = socket.create_connection(("127.0.0.1", port), timeout=3)
             first.sendall((
-                "POST /api/legal HTTP/1.1\\r\\n"
-                f"Host: 127.0.0.1:{port}\\r\\n"
-                "Content-Type: application/json\\r\\n"
-                "Content-Length: 12\\r\\n"
-                "Connection: close\\r\\n\\r\\n"
+                "POST /api/legal HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Content-Type: application/json\r\n"
+                "Content-Length: 12\r\n"
+                "Connection: close\r\n\r\n"
                 '{"'
             ).encode("ascii"))
             # Let the first handler consume the headers and occupy the only slot.
             time.sleep(0.05)
             second = socket.create_connection(("127.0.0.1", port), timeout=3)
             second.sendall((
-                "GET /api/health HTTP/1.1\\r\\n"
-                f"Host: 127.0.0.1:{port}\\r\\n"
-                "Connection: close\\r\\n\\r\\n"
+                "GET /api/health HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Connection: close\r\n\r\n"
             ).encode("ascii"))
             response = second.recv(4096)
-            self.assertIn(b" 503 ", response.split(b"\\r\\n", 1)[0])
+            self.assertIn(b" 503 ", response.split(b"\r\n", 1)[0])
             self.assertIn(b"Server is busy", response)
         finally:
             if second is not None:
