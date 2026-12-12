@@ -31,10 +31,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class MainActivitySmokeTest {
     private static final long WEB_STARTUP_TIMEOUT_SECONDS = 300;
     private static final long ENGINE_API_TIMEOUT_SECONDS = 180;
-    // Hosted TCG emulators can pause the WebView renderer for several seconds
-    // under CPU pressure. Keep callback waits bounded, but do not mistake a
-    // transient scheduling delay for a renderer failure.
-    private static final long WEBVIEW_CALLBACK_TIMEOUT_SECONDS = 30;
+    // Hosted TCG emulators can pause the WebView renderer under CPU pressure.
+    // Each logical probe uses one overall deadline; individual callbacks must
+    // not introduce a shorter timeout that defeats that deadline.
+    private static final long UI_CLICK_TIMEOUT_SECONDS = 30;
     private static final long UI_RENDER_TIMEOUT_SECONDS = 120;
 
     private static String probeLocalHealthEndpoint() throws Exception {
@@ -220,7 +220,8 @@ public final class MainActivitySmokeTest {
                     );
                 });
                 awaitWebViewCallback(
-                    probeCompleted, "asynchronous WebView/engine result poll", activity
+                    probeCompleted, "asynchronous WebView/engine result poll",
+                    activity, apiDeadline
                 );
                 if (result.get() == null) Thread.sleep(250);
             }
@@ -270,7 +271,11 @@ public final class MainActivitySmokeTest {
                     }
                 );
             });
-            awaitWebViewCallback(uiClickCompleted, "best-move button click", activity);
+            long uiClickDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(UI_CLICK_TIMEOUT_SECONDS);
+            awaitWebViewCallback(
+                uiClickCompleted, "best-move button click", activity, uiClickDeadline
+            );
             assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
                 uiClickResult.get().contains("clicked"));
 
@@ -312,7 +317,9 @@ public final class MainActivitySmokeTest {
                         }
                     );
                 });
-                awaitWebViewCallback(uiProbeCompleted, "Arabic best-move UI probe", activity);
+                awaitWebViewCallback(
+                    uiProbeCompleted, "Arabic best-move UI probe", activity, uiDeadline
+                );
                 if (uiState.get().contains("READY:11111")) break;
                 Thread.sleep(250);
             }
@@ -367,25 +374,23 @@ public final class MainActivitySmokeTest {
     private static void awaitWebViewCallback(
             CountDownLatch completed,
             String operation,
-            MainActivity activity
+            MainActivity activity,
+            long deadlineNanos
     ) throws InterruptedException {
-        long timeoutNanos = TimeUnit.SECONDS.toNanos(WEBVIEW_CALLBACK_TIMEOUT_SECONDS);
-        long deadline = System.nanoTime() + timeoutNanos;
-        while (completed.getCount() != 0 && System.nanoTime() < deadline) {
+        while (completed.getCount() != 0) {
             if (activity.getPageLoadError() != null) {
                 throw new AssertionError(
                     operation + " aborted because the WebView reported a page failure ("
                         + describeActivity(activity) + ")"
                 );
             }
-            long remaining = deadline - System.nanoTime();
+            long remaining = deadlineNanos - System.nanoTime();
             if (remaining <= 0) break;
             completed.await(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)),
                 TimeUnit.NANOSECONDS);
         }
         assertTrue(
-            operation + " callback did not complete within "
-                + WEBVIEW_CALLBACK_TIMEOUT_SECONDS + "s ("
+            operation + " callback did not complete before its overall deadline ("
                 + describeActivity(activity) + ")",
             completed.getCount() == 0
         );
@@ -467,6 +472,8 @@ public final class MainActivitySmokeTest {
             + ", pageLoadError=" + activity.getPageLoadError()
             + ", consoleError=" + activity.getPageConsoleError()
             + ", currentPageUrl=" + activity.getCurrentPageUrl()
-            + ", rendererRestarts=" + activity.getRendererRestartCount();
+            + ", rendererRestarts=" + activity.getRendererRestartCount()
+            + ", webViewAttached=" + (activity.getGameWebView() != null)
+            + ", pageProgress=" + activity.getPageProgress();
     }
 }
