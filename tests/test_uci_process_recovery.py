@@ -13,12 +13,15 @@ from pychess_engine.uci import UCI_STOP_TIMEOUT_SECONDS
 
 UCI_CHILD = r"""
 import os
+import sys
 import time
 from pathlib import Path
 
+root = Path(os.environ["PYCHESS_RECOVERY_TEST_ROOT"])
+(root / "script-started").write_text("started", encoding="utf-8")
+
 from pychess_engine.uci import EngineState, Searcher, uci_loop
 
-root = Path(os.environ["PYCHESS_RECOVERY_TEST_ROOT"])
 starts_file = root / "starts"
 try:
     starts = int(starts_file.read_text(encoding="utf-8"))
@@ -37,8 +40,15 @@ if starts == 1:
 
     Searcher.search_with_pv = non_cooperative_search
 
+class LoggedInput:
+    def __iter__(self):
+        for line in sys.stdin:
+            with (root / "uci-input.log").open("a", encoding="utf-8") as log:
+                log.write(line)
+            yield line
+
 with (root / "uci-errors.log").open("w", encoding="utf-8") as error_stream:
-    uci_loop(EngineState(), error_stream=error_stream)
+    uci_loop(EngineState(), input_stream=LoggedInput(), error_stream=error_stream)
 
 if starts == 1:
     (root / "uci-loop-exited").write_text("exited", encoding="utf-8")
@@ -46,13 +56,31 @@ if starts == 1:
 
 
 class TestUCIProcessRecovery(unittest.TestCase):
-    def _wait_for_file(self, path: Path, timeout: float = 5.0):
+    def _wait_for_worker(self, path, bridge, search_thread, output, errors, root, timeout=10.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if path.exists():
                 return
+            if not search_thread.is_alive():
+                session = bridge.session
+                diagnostics = {
+                    "errors": [repr(error) for error in errors],
+                    "output": output,
+                    "process_exit": (
+                        session["process"].poll() if session is not None else None
+                    ),
+                    "script_started": (root / "script-started").exists(),
+                    "starts": (root / "starts").read_text(encoding="utf-8")
+                        if (root / "starts").exists() else None,
+                    "uci_input": (root / "uci-input.log").read_text(encoding="utf-8")
+                        if (root / "uci-input.log").exists() else None,
+                    "uci_errors": (root / "uci-errors.log").read_text(encoding="utf-8")
+                        if (root / "uci-errors.log").exists() else None,
+                }
+                self.fail(f"Parent search returned before worker entered: {diagnostics}")
             time.sleep(0.01)
-        self.fail(f"Timed out waiting for child-process marker: {path.name}")
+        self.fail(f"Timed out waiting for child-process marker: {path.name}; "
+                  f"thread_alive={search_thread.is_alive()}, errors={errors}, output={output}")
 
     @staticmethod
     def _run_search(bridge, token, output, errors):
@@ -92,7 +120,9 @@ class TestUCIProcessRecovery(unittest.TestCase):
 
                 try:
                     search_thread.start()
-                    self._wait_for_file(root / "worker-entered")
+                    self._wait_for_worker(
+                        root / "worker-entered", bridge, search_thread, output, errors, root
+                    )
 
                     old_session = bridge.session
                     self.assertIsNotNone(old_session)
