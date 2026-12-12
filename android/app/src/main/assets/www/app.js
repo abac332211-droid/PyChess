@@ -1417,6 +1417,8 @@ async function claimDraw() {
     !picker ||
     !picker.value ||
     state.mode !== "play" ||
+    state.busy ||
+    state.undoBusy ||
     state.gameStatus !== null ||
     state.playHistoryUnavailable ||
     !Array.isArray(state.history)
