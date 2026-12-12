@@ -100,7 +100,7 @@ class TestUCIProcessRecovery(unittest.TestCase):
                     old_reader = old_session["reader_thread"]
                     old_process_id = old_session["process_id"]
                     old_queue = old_session["output_queue"]
-                    self.assertIsNotNone(old_process.poll())
+                    self.assertIsNone(old_process.poll())
 
                     # Cancellation sends UCI stop. The child worker ignores it,
                     # so the UCI loop must fail closed after its 1.5 s deadline.
