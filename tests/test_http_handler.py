@@ -2,7 +2,6 @@ import http.client
 import json
 import socket
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -135,10 +134,17 @@ class TestHttpHandler(unittest.TestCase):
             sock.close()
 
     def test_http_server_rejects_connections_above_admission_limit(self):
+        request_started = threading.Event()
+
+        class TrackingHandler(app.Handler):
+            def do_POST(self):
+                request_started.set()
+                super().do_POST()
+
         class OneSlotServer(app.BoundedThreadingHTTPServer):
             MAX_ACTIVE_REQUESTS = 1
 
-        httpd = OneSlotServer(("127.0.0.1", 0), app.Handler)
+        httpd = OneSlotServer(("127.0.0.1", 0), TrackingHandler)
         httpd.daemon_threads = True
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
@@ -155,8 +161,10 @@ class TestHttpHandler(unittest.TestCase):
                 "Connection: close\r\n\r\n"
                 '{"'
             ).encode("ascii"))
-            # Let the first handler consume the headers and occupy the only slot.
-            time.sleep(0.05)
+            self.assertTrue(
+                request_started.wait(2),
+                "The first connection did not reach its handler",
+            )
             second = socket.create_connection(("127.0.0.1", port), timeout=3)
             second.sendall((
                 "GET /api/health HTTP/1.1\r\n"
