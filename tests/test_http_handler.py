@@ -12,7 +12,7 @@ from pychess_engine.position import Position, uci_to_move
 
 class TestHttpHandler(unittest.TestCase):
     def setUp(self):
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.httpd = app.BoundedThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -96,6 +96,84 @@ class TestHttpHandler(unittest.TestCase):
         response = sock.recv(4096).decode("latin-1")
         sock.close()
         self.assertIn(" 413 ", response)
+
+    def test_partial_request_body_times_out_with_408(self):
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        sock.settimeout(3)
+        try:
+            with patch.object(app.Handler, "REQUEST_BODY_READ_TIMEOUT_SECONDS", 0.1):
+                request = (
+                    "POST /api/legal HTTP/1.1\\r\\n"
+                    f"Host: 127.0.0.1:{self.port}\\r\\n"
+                    "Content-Type: application/json\\r\\n"
+                    "Content-Length: 12\\r\\n"
+                    "Connection: close\\r\\n\\r\\n"
+                ).encode("ascii") + b'{"'
+                sock.sendall(request)
+                response = bytearray()
+                while True:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    response.extend(chunk)
+                    if b"\\r\\n\\r\\n" in response:
+                        header, body = bytes(response).split(b"\\r\\n\\r\\n", 1)
+                        length_line = next(
+                            line for line in header.split(b"\\r\\n")
+                            if line.lower().startswith(b"content-length:")
+                        )
+                        expected = int(length_line.split(b":", 1)[1].strip())
+                        if len(body) >= expected:
+                            break
+            header, body = bytes(response).split(b"\\r\\n\\r\\n", 1)
+            self.assertIn(b" 408 ", header.split(b"\\r\\n", 1)[0])
+            self.assertEqual(
+                json.loads(body),
+                {"error": "Timed out while reading request body"},
+            )
+        finally:
+            sock.close()
+
+    def test_http_server_rejects_connections_above_admission_limit(self):
+        class OneSlotServer(app.BoundedThreadingHTTPServer):
+            MAX_ACTIVE_REQUESTS = 1
+
+        httpd = OneSlotServer(("127.0.0.1", 0), app.Handler)
+        httpd.daemon_threads = True
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        first = None
+        second = None
+        try:
+            port = httpd.server_address[1]
+            first = socket.create_connection(("127.0.0.1", port), timeout=3)
+            first.sendall((
+                "POST /api/legal HTTP/1.1\\r\\n"
+                f"Host: 127.0.0.1:{port}\\r\\n"
+                "Content-Type: application/json\\r\\n"
+                "Content-Length: 12\\r\\n"
+                "Connection: close\\r\\n\\r\\n"
+                '{"'
+            ).encode("ascii"))
+            # Let the first handler consume the headers and occupy the only slot.
+            time.sleep(0.05)
+            second = socket.create_connection(("127.0.0.1", port), timeout=3)
+            second.sendall((
+                "GET /api/health HTTP/1.1\\r\\n"
+                f"Host: 127.0.0.1:{port}\\r\\n"
+                "Connection: close\\r\\n\\r\\n"
+            ).encode("ascii"))
+            response = second.recv(4096)
+            self.assertIn(b" 503 ", response.split(b"\\r\\n", 1)[0])
+            self.assertIn(b"Server is busy", response)
+        finally:
+            if second is not None:
+                second.close()
+            if first is not None:
+                first.close()
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
 
     def test_unknown_route_returns_404(self):
         status, _, _ = self.request("POST", "/api/no-such-route", {})
