@@ -277,5 +277,6 @@ button, select { font: inherit; }
 
 .board-heading .storage-warning {
   margin-top: 8px;
+  color: #9a5a18;
   line-height: 1.6;
 }
