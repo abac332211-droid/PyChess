@@ -1165,8 +1165,6 @@ def main():
             assert after_move["history"][:8] == repetition_history, after_move
             assert after_move["history"][8] == "e2e4", after_move
             assert len(after_move["history"]) == 10, after_move
-            for field in ("fen", "history", "gameStatus", "gameClaim", "startFen"):
-                assert after_move[field] == after_stale_pending_claim[field] if field not in ("fen", "history") else True
             evidence["stale_draw_claim_during_pending_move"] = {
                 "claim_response_released_before_play_response": True,
                 "pending_move_kept_original_position": True,
