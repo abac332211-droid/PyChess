@@ -31,6 +31,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class MainActivitySmokeTest {
     private static final long WEB_STARTUP_TIMEOUT_SECONDS = 300;
     private static final long ENGINE_API_TIMEOUT_SECONDS = 180;
+    // Hosted TCG emulators can pause the WebView renderer under CPU pressure.
+    // Each logical probe uses one overall deadline; individual callbacks must
+    // not introduce a shorter timeout that defeats that deadline.
+    private static final long UI_CLICK_TIMEOUT_SECONDS = 30;
+    private static final long UI_RENDER_TIMEOUT_SECONDS = 120;
 
     private static String probeLocalHealthEndpoint() throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(
@@ -154,27 +159,42 @@ public final class MainActivitySmokeTest {
                     "window.__PYCHESS_ANDROID_SMOKE_RESULT__ = null;" +
                     "(async () => {" +
                     " const health = await fetch('/api/health').then(r => r.json());" +
-                    " const analysis = await fetch('/api/analyze', {" +
+                    " const fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';" +
+                    " const analysisResponse = await fetch('/api/analyze', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
-                    "   body: JSON.stringify({" +
-                    "     fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'," +
-                    "     history: [], from: 'e2', depth: 1," +
-                    "     clientId: 'android-emulator-smoke', requestId: 1" +
-                    "   })" +
-                    " }).then(r => r.json());" +
-                    " const bestMove = await fetch('/api/best-move', {" +
+                    "   body: JSON.stringify({fen, history: [], from: 'e2', depth: 1," +
+                    "     clientId: 'android-emulator-smoke', requestId: 1})" +
+                    " });" +
+                    " const analysis = await analysisResponse.json();" +
+                    " const legalResponse = await fetch('/api/legal', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
-                    "   body: JSON.stringify({" +
-                    "     fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'," +
-                    "     history: [], depth: 1," +
-                    "     clientId: 'android-best-move-smoke', requestId: 1" +
-                    "   })" +
-                    " }).then(r => r.json());" +
+                    "   body: JSON.stringify({fen, from: 'e2'})" +
+                    " });" +
+                    " const legal = await legalResponse.json();" +
+                    " const bestMoveResponse = await fetch('/api/best-move', {" +
+                    "   method: 'POST'," +
+                    "   headers: {'Content-Type': 'application/json'}," +
+                    "   body: JSON.stringify({fen, history: [], depth: 1," +
+                    "     clientId: 'android-best-move-smoke', requestId: 1})" +
+                    " });" +
+                    " const bestMove = await bestMoveResponse.json();" +
                     " return {title: document.title, health: health.ok," +
+                    "         analysisHttpStatus: analysisResponse.status," +
+                    "         analysisOk: analysisResponse.ok," +
+                    "         analysisError: analysis.error || null," +
+                    "         analysisDetail: analysis.detail || null," +
+                    "         analysisStale: analysis.stale === true," +
+                    "         analysisPayload: analysis," +
+                    "         legalHttpStatus: legalResponse.status," +
+                    "         legalMoveCountFromApi: Array.isArray(legal.moves) ? legal.moves.length : null," +
+                    "         legalMoveUci: Array.isArray(legal.moves) ? legal.moves.map(move => move.uci) : []," +
                     "         legalMoveCount: analysis.legalMoveCount," +
                     "         complete: analysis.complete," +
+                    "         bestMoveHttpStatus: bestMoveResponse.status," +
+                    "         bestMoveError: bestMove.error || null," +
+                    "         bestMoveDetail: bestMove.detail || null," +
                     "         bestMove: bestMove.uci," +
                     "         comparisonAvailable: !!(bestMove.comparison && bestMove.comparison.available)," +
                     "         comparisonMethod: bestMove.comparison ? bestMove.comparison.method : null," +
@@ -214,9 +234,9 @@ public final class MainActivitySmokeTest {
                         }
                     );
                 });
-                assertTrue(
-                    "Timed out while polling the asynchronous WebView/engine result",
-                    probeCompleted.await(5, TimeUnit.SECONDS)
+                awaitWebViewCallback(
+                    probeCompleted, "asynchronous WebView/engine result poll",
+                    activity, apiDeadline
                 );
                 if (result.get() == null) Thread.sleep(250);
             }
@@ -227,7 +247,9 @@ public final class MainActivitySmokeTest {
             );
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
-            assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
+            assertTrue("Selected-piece analysis endpoint failed: " + output, output.contains("\"analysisOk\":true"));
+            assertTrue("Legal endpoint did not return both e2 pawn moves: " + output, output.contains("\"legalMoveCountFromApi\":2"));
+            assertTrue("Expected both legal pawn moves from analysis: " + output, output.contains("\"legalMoveCount\":2"));
             assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
             assertTrue("Expected a full-position best move: " + output, output.contains("\"bestMove\":\""));
             assertTrue("Expected a verified two-line comparison: " + output, output.contains("\"comparisonAvailable\":true"));
@@ -266,12 +288,16 @@ public final class MainActivitySmokeTest {
                     }
                 );
             });
-            assertTrue("Best-move button click was not dispatched",
-                uiClickCompleted.await(5, TimeUnit.SECONDS));
+            long uiClickDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(UI_CLICK_TIMEOUT_SECONDS);
+            awaitWebViewCallback(
+                uiClickCompleted, "best-move button click", activity, uiClickDeadline
+            );
             assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
                 uiClickResult.get().contains("clicked"));
 
-            long uiDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            long uiDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(UI_RENDER_TIMEOUT_SECONDS);
             AtomicReference<String> uiState = new AtomicReference<>("not inspected");
             while (System.nanoTime() < uiDeadline) {
                 CountDownLatch uiProbeCompleted = new CountDownLatch(1);
@@ -308,8 +334,9 @@ public final class MainActivitySmokeTest {
                         }
                     );
                 });
-                assertTrue("WebView UI probe did not complete",
-                    uiProbeCompleted.await(5, TimeUnit.SECONDS));
+                awaitWebViewCallback(
+                    uiProbeCompleted, "Arabic best-move UI probe", activity, uiDeadline
+                );
                 if (uiState.get().contains("READY:11111")) break;
                 Thread.sleep(250);
             }
@@ -357,6 +384,32 @@ public final class MainActivitySmokeTest {
         assertNull(
             "WebView must be detached from its parent before Activity teardown completes",
             retainedWebView.get().getParent()
+        );
+    }
+
+
+    private static void awaitWebViewCallback(
+            CountDownLatch completed,
+            String operation,
+            MainActivity activity,
+            long deadlineNanos
+    ) throws InterruptedException {
+        while (completed.getCount() != 0) {
+            if (activity.getPageLoadError() != null) {
+                throw new AssertionError(
+                    operation + " aborted because the WebView reported a page failure ("
+                        + describeActivity(activity) + ")"
+                );
+            }
+            long remaining = deadlineNanos - System.nanoTime();
+            if (remaining <= 0) break;
+            completed.await(Math.min(remaining, TimeUnit.SECONDS.toNanos(1)),
+                TimeUnit.NANOSECONDS);
+        }
+        assertTrue(
+            operation + " callback did not complete before its overall deadline ("
+                + describeActivity(activity) + ")",
+            completed.getCount() == 0
         );
     }
 
@@ -436,6 +489,8 @@ public final class MainActivitySmokeTest {
             + ", pageLoadError=" + activity.getPageLoadError()
             + ", consoleError=" + activity.getPageConsoleError()
             + ", currentPageUrl=" + activity.getCurrentPageUrl()
-            + ", rendererRestarts=" + activity.getRendererRestartCount();
+            + ", rendererRestarts=" + activity.getRendererRestartCount()
+            + ", webViewAttached=" + (activity.getGameWebView() != null)
+            + ", pageProgress=" + activity.getPageProgress();
     }
 }

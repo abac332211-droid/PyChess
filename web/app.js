@@ -314,6 +314,8 @@ function cancelActiveRequest() {
     state.requestController.abort();
     state.requestController = null;
   }
+  // Invalidate pending status and claim responses on every game transition.
+  state.statusRequestId += 1;
   state.requestId += 1;
   state.busy = false;
   state.undoBusy = false;
@@ -1139,6 +1141,9 @@ async function playMove(uci) {
     return;
   }
   cancelActiveRequest();
+  // Invalidate a pending draw-claim response as soon as a move begins,
+  // before the asynchronous /api/play response commits the next position.
+  state.statusRequestId += 1;
   clearBestMove();
   const request = ++state.requestId;
   const oldFen = state.fen;
@@ -1327,12 +1332,22 @@ async function refreshGameStatus() {
   ) return;
   const request = ++state.statusRequestId;
   const fen = state.fen;
-  const history = state.history;
+  const history = state.history.slice();
+  const startFen = state.gameStartFen;
   try {
     const result = await postJson("/api/status", {
-      fen, history, startFen: state.gameStartFen
+      fen, history, startFen
     });
-    if (request !== state.statusRequestId || state.mode !== "play" || state.fen !== fen) return;
+    const historyStillMatches = Array.isArray(state.history) &&
+      state.history.length === history.length &&
+      history.every((move, index) => state.history[index] === move);
+    if (
+      request !== state.statusRequestId ||
+      state.mode !== "play" ||
+      state.fen !== fen ||
+      state.gameStartFen !== startFen ||
+      !historyStillMatches
+    ) return;
     // Revalidate accepted claims and automatic terminal outcomes against the
     // server before trusting a localStorage terminal record.
     const savedClaim = state.gameClaim;
@@ -1398,20 +1413,43 @@ async function refreshGameStatus() {
 
 async function claimDraw() {
   const picker = $("claim-option");
-  if (!picker || !picker.value) return;
+  if (
+    !picker ||
+    !picker.value ||
+    state.mode !== "play" ||
+    state.busy ||
+    state.undoBusy ||
+    state.gameStatus !== null ||
+    state.playHistoryUnavailable ||
+    !Array.isArray(state.history)
+  ) return;
+
   const [claim, move] = picker.value.split("|");
   const request = ++state.statusRequestId;
+  const fenAtStart = state.fen;
+  const historyAtStart = state.history.slice();
+  const startFenAtStart = state.gameStartFen;
+  const isCurrentClaim = () => {
+    return request === state.statusRequestId &&
+      state.mode === "play" &&
+      state.fen === fenAtStart &&
+      state.gameStartFen === startFenAtStart &&
+      Array.isArray(state.history) &&
+      state.history.length === historyAtStart.length &&
+      historyAtStart.every((ply, index) => state.history[index] === ply);
+  };
+
   try {
     const result = await postJson("/api/claim", {
-      fen: state.fen,
-      history: state.history,
-      startFen: state.gameStartFen,
+      fen: fenAtStart,
+      history: historyAtStart,
+      startFen: startFenAtStart,
       claim,
       move: move || null
     });
-    if (request !== state.statusRequestId) return;
+    if (!isCurrentClaim()) return;
     state.gameStatus = result.status;
-    state.gameStartFen = result.startFen || state.gameStartFen;
+    state.gameStartFen = result.startFen || startFenAtStart;
     state.gameClaim = {claim: result.claim || claim, move: result.announcedMove || (move || null)};
     state.claimOptions = [];
     renderClaimOptions([]);
@@ -1419,7 +1457,7 @@ async function claimDraw() {
     $("status").textContent = result.message || terminalStatusText(result.status);
     renderBoard();
   } catch (error) {
-    if (request === state.statusRequestId && !error.stale) $("status").textContent = error.message;
+    if (isCurrentClaim() && !error.stale) $("status").textContent = error.message;
   }
 }
 
