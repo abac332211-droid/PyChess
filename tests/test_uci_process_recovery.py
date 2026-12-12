@@ -19,6 +19,9 @@ from pathlib import Path
 
 root = Path(os.environ["PYCHESS_RECOVERY_TEST_ROOT"])
 (root / "script-started").write_text("started", encoding="utf-8")
+# Executing a script by absolute path puts its directory, not the project
+# working directory, at sys.path[0]. Mirror the production engine entry point.
+sys.path.insert(0, os.getcwd())
 
 from pychess_engine.uci import EngineState, Searcher, uci_loop
 
