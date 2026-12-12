@@ -2182,10 +2182,10 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
         if not self._request_slots.acquire(blocking=False):
             body = b'{"error":"Server is busy; retry shortly"}'
             response = (
-                b"HTTP/1.1 503 Service Unavailable\\r\\n"
-                b"Content-Type: application/json; charset=utf-8\\r\\n"
-                + f"Content-Length: {len(body)}\\r\\n".encode("ascii")
-                + b"Connection: close\\r\\nRetry-After: 1\\r\\n\\r\\n"
+                b"HTTP/1.1 503 Service Unavailable\r\n"
+                b"Content-Type: application/json; charset=utf-8\r\n"
+                + f"Content-Length: {len(body)}\r\n".encode("ascii")
+                + b"Connection: close\r\nRetry-After: 1\r\n\r\n"
                 + body
             )
             try:
