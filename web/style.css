@@ -273,3 +273,9 @@ button, select { font: inherit; }
 @media (max-width: 380px) {
   .best-move-metrics { grid-template-columns: 1fr; }
 }
+
+
+.board-heading .storage-warning {
+  margin-top: 8px;
+  line-height: 1.6;
+}
