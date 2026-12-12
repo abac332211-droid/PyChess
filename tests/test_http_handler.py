@@ -138,11 +138,12 @@ class TestHttpHandler(unittest.TestCase):
 
     def test_http_server_rejects_connections_above_admission_limit(self):
         request_started = threading.Event()
+        release_first = threading.Event()
 
         class TrackingHandler(app.Handler):
             def do_POST(self):
                 request_started.set()
-                super().do_POST()
+                release_first.wait(3)
 
         class OneSlotServer(app.BoundedThreadingHTTPServer):
             MAX_ACTIVE_REQUESTS = 1
@@ -157,12 +158,10 @@ class TestHttpHandler(unittest.TestCase):
             port = httpd.server_address[1]
             first = socket.create_connection(("127.0.0.1", port), timeout=3)
             first.sendall((
-                "POST /api/legal HTTP/1.1\r\n"
-                f"Host: 127.0.0.1:{port}\r\n"
-                "Content-Type: application/json\r\n"
-                "Content-Length: 12\r\n"
-                "Connection: close\r\n\r\n"
-                '{"'
+                "POST /api/legal HTTP/1.1\\r\\n"
+                f"Host: 127.0.0.1:{port}\\r\\n"
+                "Content-Length: 0\\r\\n"
+                "Connection: close\\r\\n\\r\\n"
             ).encode("ascii"))
             self.assertTrue(
                 request_started.wait(2),
@@ -170,14 +169,15 @@ class TestHttpHandler(unittest.TestCase):
             )
             second = socket.create_connection(("127.0.0.1", port), timeout=3)
             second.sendall((
-                "GET /api/health HTTP/1.1\r\n"
-                f"Host: 127.0.0.1:{port}\r\n"
-                "Connection: close\r\n\r\n"
+                "GET /api/health HTTP/1.1\\r\\n"
+                f"Host: 127.0.0.1:{port}\\r\\n"
+                "Connection: close\\r\\n\\r\\n"
             ).encode("ascii"))
             response = second.recv(4096)
-            self.assertIn(b" 503 ", response.split(b"\r\n", 1)[0])
+            self.assertIn(b" 503 ", response.split(b"\\r\\n", 1)[0])
             self.assertIn(b"Server is busy", response)
         finally:
+            release_first.set()
             if second is not None:
                 second.close()
             if first is not None:
