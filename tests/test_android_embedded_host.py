@@ -57,6 +57,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
         base_url = android_host.start(str(web_root), 0)
+        self.assertIsInstance(android_host._HTTPD, app.BoundedThreadingHTTPServer)
         port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
         try:
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
