@@ -159,27 +159,42 @@ public final class MainActivitySmokeTest {
                     "window.__PYCHESS_ANDROID_SMOKE_RESULT__ = null;" +
                     "(async () => {" +
                     " const health = await fetch('/api/health').then(r => r.json());" +
-                    " const analysis = await fetch('/api/analyze', {" +
+                    " const fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';" +
+                    " const analysisResponse = await fetch('/api/analyze', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
-                    "   body: JSON.stringify({" +
-                    "     fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'," +
-                    "     history: [], from: 'e2', depth: 1," +
-                    "     clientId: 'android-emulator-smoke', requestId: 1" +
-                    "   })" +
-                    " }).then(r => r.json());" +
-                    " const bestMove = await fetch('/api/best-move', {" +
+                    "   body: JSON.stringify({fen, history: [], from: 'e2', depth: 1," +
+                    "     clientId: 'android-emulator-smoke', requestId: 1})" +
+                    " });" +
+                    " const analysis = await analysisResponse.json();" +
+                    " const legalResponse = await fetch('/api/legal', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
-                    "   body: JSON.stringify({" +
-                    "     fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'," +
-                    "     history: [], depth: 1," +
-                    "     clientId: 'android-best-move-smoke', requestId: 1" +
-                    "   })" +
-                    " }).then(r => r.json());" +
+                    "   body: JSON.stringify({fen, from: 'e2'})" +
+                    " });" +
+                    " const legal = await legalResponse.json();" +
+                    " const bestMoveResponse = await fetch('/api/best-move', {" +
+                    "   method: 'POST'," +
+                    "   headers: {'Content-Type': 'application/json'}," +
+                    "   body: JSON.stringify({fen, history: [], depth: 1," +
+                    "     clientId: 'android-best-move-smoke', requestId: 1})" +
+                    " });" +
+                    " const bestMove = await bestMoveResponse.json();" +
                     " return {title: document.title, health: health.ok," +
+                    "         analysisHttpStatus: analysisResponse.status," +
+                    "         analysisOk: analysisResponse.ok," +
+                    "         analysisError: analysis.error || null," +
+                    "         analysisDetail: analysis.detail || null," +
+                    "         analysisStale: analysis.stale === true," +
+                    "         analysisPayload: analysis," +
+                    "         legalHttpStatus: legalResponse.status," +
+                    "         legalMoveCountFromApi: Array.isArray(legal.moves) ? legal.moves.length : null," +
+                    "         legalMoveUci: Array.isArray(legal.moves) ? legal.moves.map(move => move.uci) : []," +
                     "         legalMoveCount: analysis.legalMoveCount," +
                     "         complete: analysis.complete," +
+                    "         bestMoveHttpStatus: bestMoveResponse.status," +
+                    "         bestMoveError: bestMove.error || null," +
+                    "         bestMoveDetail: bestMove.detail || null," +
                     "         bestMove: bestMove.uci," +
                     "         comparisonAvailable: !!(bestMove.comparison && bestMove.comparison.available)," +
                     "         comparisonMethod: bestMove.comparison ? bestMove.comparison.method : null," +
@@ -232,7 +247,9 @@ public final class MainActivitySmokeTest {
             );
             String output = result.get();
             assertTrue("Unexpected WebView/engine response: " + output, output.contains("\"health\":true"));
-            assertTrue("Expected both legal pawn moves: " + output, output.contains("\"legalMoveCount\":2"));
+            assertTrue("Selected-piece analysis endpoint failed: " + output, output.contains("\"analysisOk\":true"));
+            assertTrue("Legal endpoint did not return both e2 pawn moves: " + output, output.contains("\"legalMoveCountFromApi\":2"));
+            assertTrue("Expected both legal pawn moves from analysis: " + output, output.contains("\"legalMoveCount\":2"));
             assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
             assertTrue("Expected a full-position best move: " + output, output.contains("\"bestMove\":\""));
             assertTrue("Expected a verified two-line comparison: " + output, output.contains("\"comparisonAvailable\":true"));
