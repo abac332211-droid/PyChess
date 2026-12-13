@@ -14,7 +14,7 @@ Open http://127.0.0.1:8765. The runtime interface uses only the Python standard 
 
 For development validation (Python 3.11–3.12):
 
-~~~bash
+~~~
 python -m pip install --require-hashes -r requirements-test.txt
 python -m pip install -r requirements-browser.txt
 python -m compileall -q engine.py pychess_engine educational_arrows tests tools
@@ -58,3 +58,7 @@ The current engineering priorities, release gates, CI evidence, and staged stren
 ## Release acceptance gates
 
 The source-level Android release review and its known limitations are tracked in [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md). An APK built before that gate is completed is experimental only; CI success does not represent human review or stable-release approval.
+
+## Project organization
+
+The working rules, decision history, session log, and current handoff are collected in the [PyChess Project Hub](docs/PROJECT_HUB_AR.md). Start there when planning a task, recording a decision, or resuming work.
