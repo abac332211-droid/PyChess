@@ -236,101 +236,129 @@ public final class MainActivitySmokeTest {
             assertTrue("Expected best-move depth 1: " + output, output.contains("\"bestMoveDepth\":1"));
 
             // Exercise the real Arabic WebView UI, not only direct HTTP fetches.
-            // Install one MutationObserver before clicking. It reports through the
-            // debug WebChromeClient console bridge, avoiding a queue of JS callbacks
-            // while the emulator is rendering and running the embedded engine.
-            AtomicReference<String> uiClickResult = new AtomicReference<>("");
+            // No evaluateJavascript callback is requested: Android WebView 83
+            // executed the script but did not reliably deliver its ValueCallback.
+            // A single DOM observer reports click dispatch and rendered readiness
+            // through the debug WebChromeClient bridge instead.
+            AtomicReference<String> uiSetupError = new AtomicReference<>(null);
             activity.runOnUiThread(() -> {
                 WebView activeView = activity.getGameWebView();
                 if (activeView == null) {
-                    uiClickResult.set("webView=null");
+                    uiSetupError.set("webView=null");
                     return;
                 }
-                activeView.evaluateJavascript(
-                    "(() => {" +
-                    " const reset = document.getElementById('reset-board');" +
-                    " if (!reset) return 'reset-unavailable';" +
-                    " reset.click();" +
-                    " const depth = document.getElementById('depth');" +
-                    " if (!depth) return 'depth-unavailable';" +
-                    " depth.value = '2';" +
-                    " if (depth.value !== '2') return 'depth-option-unavailable';" +
-                    " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
-                    " const button = document.getElementById('best-move-button');" +
-                    " if (!button || button.disabled) return 'button-unavailable';" +
-                    " const prefix = 'PYCHESS_ANDROID_SMOKE_PROBE:';" +
-                    " let finished = false;" +
-                    " let frameScheduled = false;" +
-                    " let timer = null;" +
-                    " const observer = new MutationObserver(() => {" +
-                    "   if (finished || frameScheduled) return;" +
-                    "   frameScheduled = true;" +
-                    "   requestAnimationFrame(inspect);" +
-                    " });" +
-                    " const snapshot = () => {" +
-                    "   const panel = document.getElementById('best-move-result');" +
-                    "   const status = document.getElementById('status');" +
-                    "   const currentButton = document.getElementById('best-move-button');" +
-                    "   return JSON.stringify({" +
-                    "     panelText: panel ? String(panel.innerText || '').slice(0, 500) : 'missing-panel'," +
-                    "     statusText: status ? String(status.innerText || '').slice(0, 300) : 'missing-status'," +
-                    "     buttonDisabled: currentButton ? currentButton.disabled : null," +
-                    "     readyState: document.readyState" +
-                    "   });" +
-                    " };" +
-                    " const finish = (state, detail) => {" +
-                    "   if (finished) return;" +
-                    "   finished = true;" +
-                    "   observer.disconnect();" +
-                    "   if (timer !== null) clearTimeout(timer);" +
-                    "   console.info(prefix + state + ':' + detail);" +
-                    " };" +
-                    " function inspect() {" +
-                    "   frameScheduled = false;" +
-                    "   if (finished) return;" +
-                    "   const panel = document.getElementById('best-move-result');" +
-                    "   const selected = !!(panel && panel.querySelector('.best-move-uci'));" +
-                    "   const comparison = !!(panel && panel.querySelector('.best-move-comparison'));" +
-                    "   const explanation = !!(panel && panel.querySelector('.best-move-explanation'));" +
-                    "   const arrow = !!document.querySelector('#best-move-layer .best-move-path');" +
-                    "   const arabic = !!(panel && String(panel.innerText || '').includes('النقلة المختارة'));" +
-                    "   const flags = [selected, comparison, explanation, arrow, arabic]" +
-                    "     .map(value => value ? '1' : '0').join('');" +
-                    "   if (flags === '11111') finish('READY', flags + ':' + snapshot());" +
-                    " }" +
-                    " observer.observe(document.documentElement, {" +
-                    "   subtree: true, childList: true, attributes: true, characterData: true" +
-                    " });" +
-                    " timer = setTimeout(() => finish('TIMEOUT', snapshot()), 55000);" +
-                    " console.info(prefix + 'INSTALLED:' + document.readyState);" +
-                    " inspect();" +
-                    " button.click();" +
-                    " return 'clicked';" +
-                    "})()",
-                    value -> uiClickResult.set(value == null ? "" : value)
-                );
+                try {
+                    activeView.evaluateJavascript(
+                        "(() => {" +
+                        " const prefix = 'PYCHESS_ANDROID_SMOKE_PROBE:';" +
+                        " const reportError = value => {" +
+                        "   console.info(prefix + 'ERROR:' + value);" +
+                        "   return value;" +
+                        " };" +
+                        " const reset = document.getElementById('reset-board');" +
+                        " if (!reset) return reportError('reset-unavailable');" +
+                        " reset.click();" +
+                        " const depth = document.getElementById('depth');" +
+                        " if (!depth) return reportError('depth-unavailable');" +
+                        " depth.value = '2';" +
+                        " if (depth.value !== '2') return reportError('depth-option-unavailable');" +
+                        " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
+                        " const button = document.getElementById('best-move-button');" +
+                        " if (!button || button.disabled) return reportError('button-unavailable');" +
+                        " let finished = false;" +
+                        " let frameScheduled = false;" +
+                        " let timer = null;" +
+                        " const observer = new MutationObserver(() => {" +
+                        "   if (finished || frameScheduled) return;" +
+                        "   frameScheduled = true;" +
+                        "   requestAnimationFrame(inspect);" +
+                        " });" +
+                        " const snapshot = () => {" +
+                        "   const panel = document.getElementById('best-move-result');" +
+                        "   const status = document.getElementById('status');" +
+                        "   const currentButton = document.getElementById('best-move-button');" +
+                        "   return JSON.stringify({" +
+                        "     panelText: panel ? String(panel.innerText || '').slice(0, 500) : 'missing-panel'," +
+                        "     statusText: status ? String(status.innerText || '').slice(0, 300) : 'missing-status'," +
+                        "     buttonDisabled: currentButton ? currentButton.disabled : null," +
+                        "     readyState: document.readyState" +
+                        "   });" +
+                        " };" +
+                        " const finish = (state, detail) => {" +
+                        "   if (finished) return;" +
+                        "   finished = true;" +
+                        "   observer.disconnect();" +
+                        "   if (timer !== null) clearTimeout(timer);" +
+                        "   console.info(prefix + state + ':' + detail);" +
+                        " };" +
+                        " function inspect() {" +
+                        "   frameScheduled = false;" +
+                        "   if (finished) return;" +
+                        "   const panel = document.getElementById('best-move-result');" +
+                        "   const selected = !!(panel && panel.querySelector('.best-move-uci'));" +
+                        "   const comparison = !!(panel && panel.querySelector('.best-move-comparison'));" +
+                        "   const explanation = !!(panel && panel.querySelector('.best-move-explanation'));" +
+                        "   const arrow = !!document.querySelector('#best-move-layer .best-move-path');" +
+                        "   const arabic = !!(panel && String(panel.innerText || '').includes('النقلة المختارة'));" +
+                        "   const flags = [selected, comparison, explanation, arrow, arabic]" +
+                        "     .map(value => value ? '1' : '0').join('');" +
+                        "   if (flags === '11111') finish('READY', flags + ':' + snapshot());" +
+                        " }" +
+                        " observer.observe(document.documentElement, {" +
+                        "   subtree: true, childList: true, attributes: true, characterData: true" +
+                        " });" +
+                        " timer = setTimeout(() => finish('TIMEOUT', snapshot()), 55000);" +
+                        " console.info(prefix + 'INSTALLED:' + document.readyState);" +
+                        " try {" +
+                        "   button.click();" +
+                        " } catch (error) {" +
+                        "   finish('ERROR', 'button-click:' + String(error));" +
+                        "   return 'error';" +
+                        " }" +
+                        " console.info(prefix + 'CLICK_DISPATCHED');" +
+                        " inspect();" +
+                        " return 'scheduled';" +
+                        "})()",
+                        null
+                    );
+                } catch (Throwable error) {
+                    uiSetupError.set(error.getClass().getSimpleName() + ": "
+                        + String.valueOf(error.getMessage()));
+                }
             });
-            assertTrue("Best-move button click was not dispatched",
-                waitForValue(uiClickResult, "clicked", 5, TimeUnit.SECONDS));
-            assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
-                uiClickResult.get().contains("clicked"));
 
-            // A single JS observer owns the DOM wait. Poll only a Java volatile
-            // field, so a slow renderer cannot accumulate pending JS callbacks.
+            // The DOM observer owns one 55-second timer. Java enforces a real
+            // 60-second outer deadline and only polls a volatile native field.
             long uiDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             String probeMessage = null;
+            boolean clickDispatched = false;
             while (System.nanoTime() < uiDeadline) {
+                String setupError = uiSetupError.get();
+                if (setupError != null) break;
                 probeMessage = activity.getAndroidSmokeProbeMessage();
+                clickDispatched = activity.wasAndroidSmokeClickDispatched();
                 if (probeMessage != null
                         && (probeMessage.startsWith("READY:")
-                            || probeMessage.startsWith("TIMEOUT:"))) {
+                            || probeMessage.startsWith("TIMEOUT:")
+                            || probeMessage.startsWith("ERROR:"))) {
                     break;
                 }
                 Thread.sleep(100);
             }
+            assertNull(
+                "Could not schedule the WebView UI probe: " + uiSetupError.get(),
+                uiSetupError.get()
+            );
+            probeMessage = activity.getAndroidSmokeProbeMessage();
+            clickDispatched = activity.wasAndroidSmokeClickDispatched();
+            assertTrue(
+                "Best-move button click was not dispatched; last WebView signal="
+                    + probeMessage + "; " + describeActivity(activity),
+                clickDispatched
+            );
             assertNotNull(
-                "WebView UI observer sent no completion signal within 60s; "
-                    + describeActivity(activity),
+                "WebView UI observer sent no completion signal within 60s; last signal="
+                    + probeMessage + "; " + describeActivity(activity),
                 probeMessage
             );
             assertTrue(
@@ -378,20 +406,6 @@ public final class MainActivitySmokeTest {
             "WebView must be detached from its parent before Activity teardown completes",
             retainedWebView.get().getParent()
         );
-    }
-
-    private static boolean waitForValue(
-            AtomicReference<String> value,
-            String expected,
-            long timeout,
-            TimeUnit unit
-    ) throws InterruptedException {
-        long deadline = System.nanoTime() + unit.toNanos(timeout);
-        while (System.nanoTime() < deadline) {
-            if (expected.equals(value.get())) return true;
-            Thread.sleep(25);
-        }
-        return expected.equals(value.get());
     }
 
     private static boolean terminateActiveRenderer(
