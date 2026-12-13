@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     // Debug-only signal used by Android instrumentation to observe rendered UI
     // without repeatedly queueing evaluateJavascript callbacks on the renderer.
     private volatile String androidSmokeProbeMessage = null;
+    private volatile boolean androidSmokeClickDispatched = false;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
 
@@ -161,6 +162,9 @@ public final class MainActivity extends Activity {
                 String probePrefix = "PYCHESS_ANDROID_SMOKE_PROBE:";
                 if (BuildConfig.DEBUG && text.startsWith(probePrefix)) {
                     androidSmokeProbeMessage = text.substring(probePrefix.length());
+                    if (androidSmokeProbeMessage.startsWith("CLICK_DISPATCHED")) {
+                        androidSmokeClickDispatched = true;
+                    }
                     Log.i(TAG, "android-smoke-probe " + androidSmokeProbeMessage);
                     return true;
                 }
@@ -184,6 +188,7 @@ public final class MainActivity extends Activity {
                 pageLoaded = false;
                 pageLoadError = null;
                 androidSmokeProbeMessage = null;
+                androidSmokeClickDispatched = false;
                 Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
             }
 
@@ -540,6 +545,10 @@ public final class MainActivity extends Activity {
 
     public String getAndroidSmokeProbeMessage() {
         return androidSmokeProbeMessage;
+    }
+
+    public boolean wasAndroidSmokeClickDispatched() {
+        return androidSmokeClickDispatched;
     }
 
     public String getCurrentPageUrl() {
