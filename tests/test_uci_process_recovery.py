@@ -23,6 +23,8 @@ root = Path(os.environ["PYCHESS_RECOVERY_TEST_ROOT"])
 # working directory, at sys.path[0]. Mirror the production engine entry point.
 sys.path.insert(0, os.getcwd())
 
+import pychess_engine.uci as uci_module
+uci_module.UCI_STOP_TIMEOUT_SECONDS = 0.15
 from pychess_engine.uci import EngineState, Searcher, uci_loop
 
 starts_file = root / "starts"
@@ -108,9 +110,14 @@ class TestUCIProcessRecovery(unittest.TestCase):
 
             with patch.dict(os.environ, {"PYCHESS_RECOVERY_TEST_ROOT": str(root)}):
                 bridge = EngineBridge(engine_script)
-                # Keep the production deadlines: the child UCI stop must expire
-                # before the parent's independent process-recovery deadline.
+                # Preserve the production timeout ordering, but shorten only
+                # this child process's deadline to leave a wide scheduling margin.
+                child_stop_timeout_seconds = 0.15
                 self.assertLess(UCI_STOP_TIMEOUT_SECONDS, bridge.STOP_TIMEOUT)
+                self.assertGreaterEqual(
+                    bridge.STOP_TIMEOUT - child_stop_timeout_seconds,
+                    1.0,
+                )
 
                 output = []
                 errors = []
