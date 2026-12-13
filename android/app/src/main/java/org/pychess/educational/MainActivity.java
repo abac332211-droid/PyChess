@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
     // without repeatedly queueing evaluateJavascript callbacks on the renderer.
     private volatile String androidSmokeProbeMessage = null;
     private volatile boolean androidSmokeClickDispatched = false;
+    private volatile boolean androidSmokeClickReturned = false;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
 
@@ -162,8 +163,10 @@ public final class MainActivity extends Activity {
                 String probePrefix = "PYCHESS_ANDROID_SMOKE_PROBE:";
                 if (BuildConfig.DEBUG && text.startsWith(probePrefix)) {
                     androidSmokeProbeMessage = text.substring(probePrefix.length());
-                    if (androidSmokeProbeMessage.startsWith("CLICK_DISPATCHED")) {
+                    if (androidSmokeProbeMessage.startsWith("CLICK_ATTEMPT")) {
                         androidSmokeClickDispatched = true;
+                    } else if (androidSmokeProbeMessage.startsWith("CLICK_RETURNED")) {
+                        androidSmokeClickReturned = true;
                     }
                     Log.i(TAG, "android-smoke-probe " + androidSmokeProbeMessage);
                     return true;
@@ -189,6 +192,7 @@ public final class MainActivity extends Activity {
                 pageLoadError = null;
                 androidSmokeProbeMessage = null;
                 androidSmokeClickDispatched = false;
+                androidSmokeClickReturned = false;
                 Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
             }
 
@@ -549,6 +553,10 @@ public final class MainActivity extends Activity {
 
     public boolean wasAndroidSmokeClickDispatched() {
         return androidSmokeClickDispatched;
+    }
+
+    public boolean didAndroidSmokeClickReturn() {
+        return androidSmokeClickReturned;
     }
 
     public String getCurrentPageUrl() {
