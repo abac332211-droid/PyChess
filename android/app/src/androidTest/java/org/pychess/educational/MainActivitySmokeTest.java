@@ -267,6 +267,7 @@ public final class MainActivitySmokeTest {
                         " if (!button || button.disabled) return reportError('button-unavailable');" +
                         " let finished = false;" +
                         " let frameScheduled = false;" +
+                        " let clickStarted = false;" +
                         " let timer = null;" +
                         " const observer = new MutationObserver(() => {" +
                         "   if (finished || frameScheduled) return;" +
@@ -285,7 +286,7 @@ public final class MainActivitySmokeTest {
                         "   });" +
                         " };" +
                         " const finish = (state, detail) => {" +
-                        "   if (finished) return;" +
+                        "   if (finished || !clickStarted) return;" +
                         "   finished = true;" +
                         "   observer.disconnect();" +
                         "   if (timer !== null) clearTimeout(timer);" +
@@ -309,14 +310,17 @@ public final class MainActivitySmokeTest {
                         " });" +
                         " timer = setTimeout(() => finish('TIMEOUT', snapshot()), 55000);" +
                         " console.info(prefix + 'INSTALLED:' + document.readyState);" +
-                        " try {" +
-                        "   button.click();" +
-                        " } catch (error) {" +
-                        "   finish('ERROR', 'button-click:' + String(error));" +
-                        "   return 'error';" +
-                        " }" +
-                        " console.info(prefix + 'CLICK_DISPATCHED');" +
-                        " inspect();" +
+                        " window.setTimeout(() => {" +
+                        "   console.info(prefix + 'CLICK_ATTEMPT');" +
+                        "   clickStarted = true;" +
+                        "   try {" +
+                        "     button.click();" +
+                        "     console.info(prefix + 'CLICK_RETURNED');" +
+                        "     inspect();" +
+                        "   } catch (error) {" +
+                        "     finish('ERROR', 'button-click:' + String(error));" +
+                        "   }" +
+                        " }, 0);" +
                         " return 'scheduled';" +
                         "})()",
                         null
@@ -331,12 +335,14 @@ public final class MainActivitySmokeTest {
             // 60-second outer deadline and only polls a volatile native field.
             long uiDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             String probeMessage = null;
-            boolean clickDispatched = false;
+            boolean clickAttempted = false;
+            boolean clickReturned = false;
             while (System.nanoTime() < uiDeadline) {
                 String setupError = uiSetupError.get();
                 if (setupError != null) break;
                 probeMessage = activity.getAndroidSmokeProbeMessage();
-                clickDispatched = activity.wasAndroidSmokeClickDispatched();
+                clickAttempted = activity.wasAndroidSmokeClickDispatched();
+                clickReturned = activity.didAndroidSmokeClickReturn();
                 if (probeMessage != null
                         && (probeMessage.startsWith("READY:")
                             || probeMessage.startsWith("TIMEOUT:")
@@ -350,11 +356,13 @@ public final class MainActivitySmokeTest {
                 uiSetupError.get()
             );
             probeMessage = activity.getAndroidSmokeProbeMessage();
-            clickDispatched = activity.wasAndroidSmokeClickDispatched();
+            clickAttempted = activity.wasAndroidSmokeClickDispatched();
+            clickReturned = activity.didAndroidSmokeClickReturn();
             assertTrue(
-                "Best-move button click was not dispatched; last WebView signal="
-                    + probeMessage + "; " + describeActivity(activity),
-                clickDispatched
+                "Best-move button click attempt was not observed; returned="
+                    + clickReturned + "; last WebView signal=" + probeMessage
+                    + "; " + describeActivity(activity),
+                clickAttempted
             );
             assertNotNull(
                 "WebView UI observer sent no completion signal within 60s; last signal="
