@@ -56,6 +56,9 @@ public final class MainActivity extends Activity {
     private volatile String startupError = null;
     private volatile String pageLoadError = null;
     private volatile String pageConsoleError = null;
+    // Debug-only signal used by Android instrumentation to observe rendered UI
+    // without repeatedly queueing evaluateJavascript callbacks on the renderer.
+    private volatile String androidSmokeProbeMessage = null;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
 
@@ -152,10 +155,20 @@ public final class MainActivity extends Activity {
 
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {
+                // Instrumentation uses one console signal from a DOM MutationObserver
+                // instead of repeatedly requesting JS values from a busy renderer.
+                String text = message.message();
+                String probePrefix = "PYCHESS_ANDROID_SMOKE_PROBE:";
+                if (BuildConfig.DEBUG && text.startsWith(probePrefix)) {
+                    androidSmokeProbeMessage = text.substring(probePrefix.length());
+                    Log.i(TAG, "android-smoke-probe " + androidSmokeProbeMessage);
+                    return true;
+                }
+
                 // Capture the WebView instance: WebChromeClient doesn't pass it to this callback.
                 if (view == webView
                         && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                    pageConsoleError = message.message()
+                    pageConsoleError = text
                             + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
                 }
                 return true;
@@ -170,6 +183,7 @@ public final class MainActivity extends Activity {
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
                 pageLoadError = null;
+                androidSmokeProbeMessage = null;
                 Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
             }
 
@@ -522,6 +536,10 @@ public final class MainActivity extends Activity {
 
     public String getPageConsoleError() {
         return pageConsoleError;
+    }
+
+    public String getAndroidSmokeProbeMessage() {
+        return androidSmokeProbeMessage;
     }
 
     public String getCurrentPageUrl() {
