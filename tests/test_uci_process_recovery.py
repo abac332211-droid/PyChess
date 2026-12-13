@@ -111,7 +111,10 @@ class TestUCIProcessRecovery(unittest.TestCase):
             engine_script = root / "uci_child.py"
             engine_script.write_text(UCI_CHILD, encoding="utf-8")
 
-            with patch.dict(os.environ, {\n                "PYCHESS_RECOVERY_TEST_ROOT": str(root),\n                "PYCHESS_TEST_UCI_STOP_TIMEOUT": str(TEST_CHILD_STOP_TIMEOUT_SECONDS),\n            }):
+            with patch.dict(os.environ, {
+                "PYCHESS_RECOVERY_TEST_ROOT": str(root),
+                "PYCHESS_TEST_UCI_STOP_TIMEOUT": str(TEST_CHILD_STOP_TIMEOUT_SECONDS),
+            }):
                 bridge = EngineBridge(engine_script)
                 # Preserve the production timeout ordering, but shorten only
                 # this child process's deadline to leave a wide scheduling margin.
