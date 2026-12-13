@@ -11,6 +11,9 @@ from pychess_engine.position import Position, move_to_uci
 from pychess_engine.uci import UCI_STOP_TIMEOUT_SECONDS
 
 
+TEST_CHILD_STOP_TIMEOUT_SECONDS = 0.15
+
+
 UCI_CHILD = r"""
 import os
 import sys
@@ -24,7 +27,7 @@ root = Path(os.environ["PYCHESS_RECOVERY_TEST_ROOT"])
 sys.path.insert(0, os.getcwd())
 
 import pychess_engine.uci as uci_module
-uci_module.UCI_STOP_TIMEOUT_SECONDS = 0.15
+uci_module.UCI_STOP_TIMEOUT_SECONDS = float(os.environ["PYCHESS_TEST_UCI_STOP_TIMEOUT"])
 from pychess_engine.uci import EngineState, Searcher, uci_loop
 
 starts_file = root / "starts"
@@ -108,14 +111,13 @@ class TestUCIProcessRecovery(unittest.TestCase):
             engine_script = root / "uci_child.py"
             engine_script.write_text(UCI_CHILD, encoding="utf-8")
 
-            with patch.dict(os.environ, {"PYCHESS_RECOVERY_TEST_ROOT": str(root)}):
+            with patch.dict(os.environ, {\n                "PYCHESS_RECOVERY_TEST_ROOT": str(root),\n                "PYCHESS_TEST_UCI_STOP_TIMEOUT": str(TEST_CHILD_STOP_TIMEOUT_SECONDS),\n            }):
                 bridge = EngineBridge(engine_script)
                 # Preserve the production timeout ordering, but shorten only
                 # this child process's deadline to leave a wide scheduling margin.
-                child_stop_timeout_seconds = 0.15
                 self.assertLess(UCI_STOP_TIMEOUT_SECONDS, bridge.STOP_TIMEOUT)
                 self.assertGreaterEqual(
-                    bridge.STOP_TIMEOUT - child_stop_timeout_seconds,
+                    bridge.STOP_TIMEOUT - TEST_CHILD_STOP_TIMEOUT_SECONDS,
                     1.0,
                 )
 
@@ -143,7 +145,7 @@ class TestUCIProcessRecovery(unittest.TestCase):
                     self.assertIsNone(old_process.poll())
 
                     # Cancellation sends UCI stop. The child worker ignores it,
-                    # so the UCI loop must fail closed after its 1.5 s deadline.
+                    # so the UCI loop must fail closed after its injected 0.15 s deadline.
                     bridge.invalidate(token)
                     search_thread.join(timeout=6.0)
 
