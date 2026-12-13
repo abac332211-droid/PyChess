@@ -285,6 +285,10 @@ def parse_info_line(line: str) -> dict | None:
         return None
 
 
+class ProcessTerminationError(RuntimeError):
+    """Raised when the UCI child process or stdout reader cannot be proven stopped."""
+
+
 class EngineBridge:
     """Serialized UCI bridge with per-process output queues and search identities.
 
@@ -361,30 +365,73 @@ class EngineBridge:
         if session is None:
             return
         proc = session["process"]
+
         if proc.poll() is None and graceful_timeout > 0:
             try:
                 proc.wait(timeout=graceful_timeout)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, OSError):
                 pass
+
         if proc.poll() is None:
             try:
                 proc.terminate()
+            except OSError:
+                pass
+            try:
                 proc.wait(timeout=1.0)
             except (subprocess.TimeoutExpired, OSError):
-                try:
-                    proc.kill()
-                    proc.wait(timeout=1.0)
-                except (subprocess.TimeoutExpired, OSError):
-                    pass
+                pass
+
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+
+        # Retain every session reference unless poll() proves that the child
+        # has exited. _ensure_started() must not create an overlapping process.
+        if proc.poll() is None:
+            with self.state_lock:
+                if self.session is session:
+                    session["ready"] = False
+            raise ProcessTerminationError(
+                "UCI child process is still alive after terminate/kill; "
+                "retaining the session and refusing to start a replacement"
+            )
+
+        reader = session.get("reader_thread")
+        if reader is threading.current_thread():
+            with self.state_lock:
+                if self.session is session:
+                    session["ready"] = False
+            raise ProcessTerminationError(
+                "UCI stdout reader cannot reap itself; retaining the session"
+            )
+        if reader is not None:
+            reader.join(timeout=1.0)
+            if reader.is_alive():
+                # Do not close TextIOWrapper.stdout from another thread here:
+                # close() can wait on the same I/O lock held by a blocked read.
+                # Retain stdout and the reader reference and fail closed instead.
+                with self.state_lock:
+                    if self.session is session:
+                        session["ready"] = False
+                raise ProcessTerminationError(
+                    "UCI stdout reader did not stop after child exit; "
+                    "retaining the session and refusing a replacement"
+                )
+
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None:
                 try:
                     pipe.close()
-                except OSError:
+                except (OSError, ValueError):
                     pass
-        reader = session.get("reader_thread")
-        if reader is not None and reader is not threading.current_thread():
-            reader.join(timeout=1.0)
+
         with self.state_lock:
             if self.session is session:
                 self.session = None
