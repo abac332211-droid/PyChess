@@ -109,7 +109,8 @@ The repository's committed file "شطرنج PyChess v5.4.2.txt" contains the eng
 ## Current MVP limitations
 
 - Play mode is a local human-white vs engine-black flow. Game history is retained in that browser's local storage; it is not synced to another device or browser.
-- Search depth is configurable from 2 to 5 in the UI (server accepts 1–8). Play mode honours the selected value without a hidden minimum.
+- Educational analysis depth is configurable from 2 to 8; depth 3 remains the default. The server accepts 1–8. Play mode uses the independent opponent difficulty setting and hides analysis-depth controls.
+- The depth 6–8 performance protocol and physical-Android release gate are documented in [SEARCH_DEPTH_8.md](SEARCH_DEPTH_8.md).
 - MultiPV is limited to the selected piece's legal root moves and to the engine's supported maximum of 64.
 - Score bands are a clear comparison heuristic; a deeper search can reorder moves.
 - The current explanatory layer reports only observable tactical facts and the engine PV. It is not yet a full natural-language chess tutor.
