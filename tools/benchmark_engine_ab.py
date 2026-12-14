@@ -467,8 +467,7 @@ def validate_replayed_game_outcome(
             condition and re.search(pattern, reason_text, re.IGNORECASE)
             for condition, pattern in draw_reason_checks
         )
-        move_limit_draw = is_valid_maxmoves_adjudication(finished)
-        if expected_result == "1/2-1/2" and not reason_matches_draw and not move_limit_draw:
+        if expected_result == "1/2-1/2" and not reason_matches_draw:
             errors.append(
                 f"Game {game_id} draw reason {reason!r} is not supported by the replayed final position"
             )
