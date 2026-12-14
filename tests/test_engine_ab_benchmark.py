@@ -616,7 +616,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             },
             1,
         )
-        self.assertTrue(any("not supported by the replayed final position" in error for error in errors))
+        self.assertTrue(any("termination reason" in error for error in errors))
 
     def test_replayed_checkmate_with_matching_result_is_valid(self):
         with tempfile.TemporaryDirectory() as temp:
