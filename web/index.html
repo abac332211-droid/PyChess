@@ -143,6 +143,14 @@
       <div class="panel-foot">التقييم وخط النقلات صادران عن PyChess UCI. شرح الأسباب يقتصر على الوقائع التي يمكن التحقق منها من الوضع والنقلة.</div>
     </aside>
   </main>
+  <div id="game-notification" class="game-notification" role="alert" aria-atomic="true" hidden>
+    <span id="game-notification-icon" class="game-notification-icon" aria-hidden="true"></span>
+    <div class="game-notification-copy">
+      <strong id="game-notification-title"></strong>
+      <span id="game-notification-message"></span>
+    </div>
+    <button id="dismiss-game-notification" class="game-notification-dismiss" type="button" aria-label="إغلاق إشعار نهاية المباراة">×</button>
+  </div>
   <dialog id="promotion-picker" class="promotion-picker" aria-labelledby="promotion-title">
     <h2 id="promotion-title">اختر قطعة الترقية</h2>
     <div class="promotion-options">
