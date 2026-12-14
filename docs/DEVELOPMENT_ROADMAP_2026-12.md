@@ -5,7 +5,7 @@
 - **آخر تحديث للتحقق:** 14 ديسمبر 2026 (فحص حي من GitHub)
 - **الرأس المتكامل محل التحقق:** `42e99cab2a90f3207ee4165577f9624491db5a9a` في فرع #23.
 - **آخر تعديل لمدقق نتائج A/B:** `281f7bdc8f03fb594ada3a8e5facde8dbab8e446`.
-- **آخر تعديل لاختبارات A/B:** `89bce59f5979e77561bd0cbbd5ffa62160462139`.
+- **آخر تعديل لاختبارات A/B:** `d68c0132dd1118e4a3de984dadb1d3a4e3032e48`.
 - **آخر تحديث لمواصفة A/B:** `291af40595653f6f6f7da0f2673cd12ba07d4e40`.
 - **رأس main عند التحقق:** `d7440f6172ee2d530b4212e886a59ae02819c9b6`.
 - **نوع الوثيقة:** خطة عمل متدرجة قابلة للتحديث، وليست وعداً بموعد إصدار.
@@ -37,7 +37,7 @@
 | [#21](https://github.com/abac332211-droid/PyChess/pull/21) | 2946cc4… | #20 / 9ef08bf… | Python وBrowser 594، Android 286: نجاح | Draft، لا مراجعة رسمية |
 | [#22](https://github.com/abac332211-droid/PyChess/pull/22) | 3d29b16… | #21 / 2946cc4… | Python وBrowser [49228647640](https://github.com/abac332211-droid/PyChess/actions/runs/49228647640)، Android [49228647622](https://github.com/abac332211-droid/PyChess/actions/runs/49228647622): نجاح | Draft، لا مراجعة رسمية |
 | [#23](https://github.com/abac332211-droid/PyChess/pull/23) | 42e99ca… | #22 / 3d29b16… | Python وBrowser [49229122298](https://github.com/abac332211-droid/PyChess/actions/runs/49229122298)، Android [49229122365](https://github.com/abac332211-droid/PyChess/actions/runs/49229122365): نجاح | Draft، لا مراجعة رسمية |
-| [#26](https://github.com/abac332211-droid/PyChess/pull/26) | مدقق `281f7bd…` واختبارات `89bce59…` | #23 / 42e99ca… | إعادة CI بعد مطابقة ترتيب إنهاءات Fastchess بدقة؛ التحقق النهائي قيد التنفيذ | Draft، لا مراجعة رسمية |
+| [#26](https://github.com/abac332211-droid/PyChess/pull/26) | مدقق `281f7bd…` واختبارات `d68c013…` | #23 / 42e99ca… | إعادة CI على المحاكاة المطابقة لترتيب Fastchess واختبارات حدود المطالبة المبكرة؛ التحقق النهائي قيد التنفيذ | Draft، لا مراجعة رسمية |
 
 في تشغيل Android الخاص بـ#23، نجحت خطوة **Verify 16 KiB alignment of native Android libraries** وكذلك اختبار instrumentation على المحاكي. هذا دليل CI على الحزمة والرؤوس المحددة، وليس بديلًا عن تجربة جهاز Android فعلي.
 
