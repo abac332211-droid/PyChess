@@ -113,7 +113,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             "not_evaluable_invalid_measurement",
         )
 
-    def test_strength_summary_requires_both_modes_and_valid_evidence(self):
+    def test_strength_summary_requires_valid_both_modes(self):
         experiments = {
             "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
             "fixed_time": {"sprt": {"decision": "h1_accepted"}},
