@@ -42,6 +42,32 @@ class TestRulesAndDraws(unittest.TestCase):
         permissive = Position(" ".join(fields[:2]), strict_fen=False)
         self.assertEqual(permissive.to_fen(), complete_fen)
 
+    def test_rejected_fen_with_side_not_to_move_in_check_restores_position(self):
+        pos = Position()
+        for token in ("g1f3", "g8f6"):
+            pos.make_move(uci_to_move(pos, token))
+
+        before = (
+            pos.to_fen(),
+            pos.hash,
+            list(pos.history),
+            pos.rep_floor,
+            pos.rep_context,
+        )
+        # The black rook checks the white king while Black is to move.
+        invalid_fen = "k3r3/8/8/8/8/8/8/4K3 b - - 0 1"
+        with self.assertRaisesRegex(ValueError, "Side not to move is in check"):
+            pos.load_fen(invalid_fen, strict=True)
+
+        after = (
+            pos.to_fen(),
+            pos.hash,
+            list(pos.history),
+            pos.rep_floor,
+            pos.rep_context,
+        )
+        self.assertEqual(after, before)
+
     def test_castling_rights_lost_on_rook_capture(self):
         pos = Position("r3k2r/8/8/8/8/8/6b1/R3K2R b KQkq - 0 1")
         pos.make_move(uci_to_move(pos, "g2h1"))
