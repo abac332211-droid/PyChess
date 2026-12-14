@@ -102,11 +102,15 @@ Fastchess مثبت على v1.8.3-alpha. SHA-256 لأرشيف Linux x86-64:
 
 ## آخر تشغيل Smoke موثق على PR #26 — 14 ديسمبر 2026
 
-- Candidate: `1ea76bcee9463d04dcd12bfa8ec4cd3b3b1fd9b8`; baseline: `42e99cab2a90f3207ee4165577f9624491db5a9a`.
-- [تشغيل CI/A-B](https://github.com/abac332211-droid/PyChess/actions/runs/49278496449): نجاح؛ اختبارات أداة A/B: 30/30. كما نجحت اختبارات المشروع 360/360 على Python 3.11 و3.12، ونجح تكامل المتصفح في [تشغيل PR CI](https://github.com/abac332211-droid/PyChess/actions/runs/49278496551).
-- Fixed Nodes: 4/4 مباريات طبيعية، 244 ply؛ Fixed Time: 4/4 مباريات طبيعية، 340 ply. لم تظهر تحذيرات Fastchess أو أخطاء تحقق.
-- LLR=-0.01 في النمطين؛ SPRT `inconclusive`. `measurement_valid=true` لكن `strength_eligible=false` بسبب Smoke وجولتين وعدم تغير منطق قرار المحرك. هذه بيانات اختبار للأداة وليست قياس Elo أو دليل تحسن قوة.
-- [أرشيف الأدلة](https://github.com/abac332211-droid/PyChess/actions/runs/49278496449/artifacts/16748384284)، SHA-256: `133e43d0e9475a6c7e0ab07518cf440ed352d91157750a1fb74014e213548bf3`، صالح حتى 13 يناير 2027.
+- Candidate: `fc894a905a745e2a91d672f8abe540f36177c83b`; baseline: `42e99cab2a90f3207ee4165577f9624491db5a9a`.
+- نجحت فحوص Push CI `49311314551` وPR CI `49311328814`: Python 3.11 وPython 3.12 وBrowser integration.
+- اختبارات أداة A/B: 47/47 في تشغيل Fastchess؛ اختبارات المشروع: 377/377 على Python 3.11 و377/377 على Python 3.12.
+- Fixed Nodes: 4/4 مباريات طبيعية، 244 ply (64، 64، 58، 58). Fixed Time: 4/4 مباريات طبيعية، 366 ply (111، 113، 71، 71).
+- تحذيرات Fastchess: صفر؛ أخطاء التحقق: صفر في النمطين. انتهى Fastchess بنجاح ورفع جميع ملفات الأدلة.
+- LLR=-0.01 في النمطين؛ SPRT `inconclusive`. `measurement_status=valid` لكن `strength_eligible=false` بسبب `smoke_test_run` و`rounds_below_20` و`no_engine_decision_logic_files_changed`. هذا اختبار تشغيلي للأداة والمدقق، وليس قياس Elo ولا دليلًا على تحسن قوة اللعب.
+- [تشغيل Push CI](https://github.com/abac332211-droid/PyChess/actions/runs/49311314551)، [تشغيل PR CI](https://github.com/abac332211-droid/PyChess/actions/runs/49311328814)، [تشغيل A/B](https://github.com/abac332211-droid/PyChess/actions/runs/49311314729).
+- [أرشيف الأدلة](https://github.com/abac332211-droid/PyChess/actions/runs/49311314729/artifacts/16766650684)، SHA-256: `a7ee9b5ec56bbb5e36e38c46c368aa695a28c428b8c49402f6a3a26a3fecbf99`، صالح حتى 13 يناير 2027.
+
 
 ## تجربة سابقة كشفت قصور البوابة
 
