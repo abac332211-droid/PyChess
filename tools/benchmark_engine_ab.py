@@ -832,6 +832,8 @@ def main() -> int:
     all_valid = len(experiments) == 2 and all(bool(item.get("measurement_valid")) for item in experiments.values())
     decision_logic_changed_flag = bool(decision_changed)
     strength_exclusion_reasons: list[str] = []
+    if not all_valid:
+        strength_exclusion_reasons.append("invalid_or_incomplete_match_evidence")
     if args.smoke_test:
         strength_exclusion_reasons.append("smoke_test_run")
     if args.rounds < 20:
