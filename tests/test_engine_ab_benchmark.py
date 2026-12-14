@@ -15,6 +15,7 @@ from tools.benchmark_engine_ab import (
     build_fastchess_command,
     build_opening_epd,
     parse_sprt_summary,
+    summarize_strength_status,
     validate_fastchess_result,
     validate_sha,
 )
@@ -101,6 +102,26 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(parse_sprt_summary("LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "inconclusive")
         self.assertEqual(parse_sprt_summary("no summary")["decision"], "unavailable")
         self.assertEqual(parse_sprt_summary("LLR: nan (x) (-2.94, 2.94)")["decision"], "inconclusive")
+
+    def test_invalid_measurement_suppresses_any_sprt_strength_claim(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+        }
+        self.assertEqual(
+            summarize_strength_status(experiments, measurement_valid=False),
+            "not_evaluable_invalid_measurement",
+        )
+
+    def test_strength_summary_requires_both_modes_and_valid_evidence(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+        }
+        self.assertEqual(
+            summarize_strength_status(experiments, measurement_valid=True),
+            "candidate_h1_accepted_in_both_modes",
+        )
 
     def _write_valid_tournament(self, directory: Path, *, termination="normal", rounds=2, warning=False, llr="0.01"):
         directory.mkdir(parents=True, exist_ok=True)
