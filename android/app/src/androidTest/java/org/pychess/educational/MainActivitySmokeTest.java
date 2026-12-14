@@ -308,8 +308,13 @@ public final class MainActivitySmokeTest {
                         }
                     );
                 });
-                assertTrue("WebView UI probe did not complete",
-                    uiProbeCompleted.await(5, TimeUnit.SECONDS));
+                long remainingUiNanos = uiDeadline - System.nanoTime();
+                assertTrue(
+                    "WebView UI probe did not complete before the overall UI deadline; last state: "
+                        + uiState.get(),
+                    remainingUiNanos > 0
+                        && uiProbeCompleted.await(remainingUiNanos, TimeUnit.NANOSECONDS)
+                );
                 if (uiState.get().contains("READY:11111")) break;
                 Thread.sleep(250);
             }

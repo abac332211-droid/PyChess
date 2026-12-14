@@ -56,7 +56,12 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
 
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
+        previous_handshake_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
         base_url = android_host.start(str(web_root), 0)
+        session = app.ENGINE.session
+        self.assertIsNotNone(session, "Android host startup must prepare the embedded UCI engine")
+        self.assertTrue(session["ready"], "Android host must not report ready before UCI handshake")
+        self.assertIsNone(session["process"].poll(), "Prepared UCI session must still be alive")
         port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
         try:
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
@@ -93,6 +98,9 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             self.assertTrue(all(item.get("uci") for item in result["moves"]))
         finally:
             android_host.stop()
+            self.assertEqual(
+                app.ENGINE.HANDSHAKE_TIMEOUT, previous_handshake_timeout
+            )
 
 
 if __name__ == "__main__":

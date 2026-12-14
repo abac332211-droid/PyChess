@@ -11,7 +11,10 @@ from unittest.mock import patch
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
 from pychess_engine.tt import TT_EXACT
-from pychess_engine.uci import EngineState, handle_go, handle_setoption, parse_go, parse_position_command, stop_active_search, uci_loop
+from pychess_engine.uci import (
+    EngineState, SearchStopTimeout, handle_go, handle_setoption, parse_go,
+    parse_position_command, stop_active_search, uci_loop,
+)
 
 
 class _BlockingSyzygyReader:
@@ -141,6 +144,156 @@ class TestUCIConcurrency(unittest.TestCase):
                 self.assertTrue(s2.done_event.wait(timeout=2.0))
             stop_active_search(engine, superseded=True)
         self.assertEqual(len([ln for ln in buf.getvalue().splitlines() if ln.startswith("bestmove ")]), 10)
+
+    def test_completed_search_remains_registered_until_worker_thread_exits(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        search_entered = threading.Event()
+        release_search = threading.Event()
+        done_set_entered = threading.Event()
+        release_done_set = threading.Event()
+        replacement_started = threading.Event()
+        replacement_returned = threading.Event()
+        replacement_holder = {}
+
+        class BlockingDoneEvent:
+            def __init__(self):
+                self._event = threading.Event()
+
+            def set(self):
+                done_set_entered.set()
+                if not release_done_set.wait(timeout=3.0):
+                    raise TimeoutError("test did not release the worker completion gate")
+                self._event.set()
+
+            def wait(self, timeout=None):
+                return self._event.wait(timeout)
+
+            def is_set(self):
+                return self._event.is_set()
+
+        calls = 0
+
+        def controlled_search(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                search_entered.set()
+                if not release_search.wait(timeout=3.0):
+                    raise TimeoutError("test did not release the first search")
+                return None, []
+            replacement_started.set()
+            return None, []
+
+        launcher = None
+        try:
+            with patch("pychess_engine.uci.Searcher.search_with_pv", side_effect=controlled_search):
+                searcher = handle_go(
+                    engine, pos, parse_go(pos, "go depth 1".split()),
+                    output_stream=io.StringIO(),
+                )
+                self.assertTrue(search_entered.wait(timeout=1.0))
+                searcher.done_event = BlockingDoneEvent()
+                release_search.set()
+                self.assertTrue(done_set_entered.wait(timeout=1.0))
+                self.assertTrue(searcher.thread.is_alive())
+                self.assertIs(engine.active_searcher, searcher)
+
+                def launch_replacement():
+                    replacement_holder["searcher"] = handle_go(
+                        engine, pos, parse_go(pos, "go depth 1".split()),
+                        output_stream=io.StringIO(),
+                    )
+                    replacement_returned.set()
+
+                launcher = threading.Thread(target=launch_replacement, daemon=True)
+                launcher.start()
+                self.assertFalse(replacement_returned.wait(timeout=0.05))
+                self.assertFalse(replacement_started.is_set())
+
+                release_done_set.set()
+                launcher.join(timeout=2.0)
+                self.assertFalse(launcher.is_alive())
+                self.assertTrue(replacement_returned.is_set())
+                self.assertTrue(replacement_started.is_set())
+                self.assertFalse(searcher.thread.is_alive())
+                replacement = replacement_holder["searcher"]
+                self.assertTrue(replacement.done_event.wait(timeout=2.0))
+                self.assertFalse(replacement.thread.is_alive())
+                stop_active_search(engine, superseded=True)
+        finally:
+            release_search.set()
+            release_done_set.set()
+            if launcher is not None:
+                launcher.join(timeout=2.0)
+            if engine.active_searcher is not None:
+                try:
+                    stop_active_search(engine, superseded=True)
+                except SearchStopTimeout:
+                    pass
+
+    def test_stop_timeout_is_bounded_and_prevents_overlapping_searches(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        output = io.StringIO()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocked_search(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=2.0)
+            return None, []
+
+        try:
+            with patch("pychess_engine.uci.Searcher.search_with_pv", side_effect=blocked_search):
+                searcher = handle_go(
+                    engine, pos, parse_go(pos, "go depth 1".split()),
+                    output_stream=output,
+                )
+                self.assertTrue(entered.wait(timeout=1.0))
+                with patch("pychess_engine.uci.UCI_STOP_TIMEOUT_SECONDS", 0.05):
+                    started = time.monotonic()
+                    with self.assertRaises(SearchStopTimeout):
+                        stop_active_search(engine, superseded=True)
+                    elapsed = time.monotonic() - started
+                    self.assertLess(elapsed, 0.5)
+                    self.assertTrue(searcher.thread.is_alive())
+                    self.assertTrue(searcher.superseded)
+                    self.assertIs(engine.active_searcher, searcher)
+
+                    # A replacement go must fail closed rather than overlap the
+                    # worker that ignored cancellation.
+                    with self.assertRaises(SearchStopTimeout):
+                        handle_go(
+                            engine, pos, parse_go(pos, "go depth 1".split()),
+                            output_stream=output,
+                        )
+                    self.assertIs(engine.active_searcher, searcher)
+                    self.assertTrue(searcher.thread.is_alive())
+
+                    # A process-local UCI loop must stop accepting commands
+                    # after a timeout instead of advertising readiness while
+                    # the old worker still owns engine resources.
+                    loop_output = io.StringIO()
+                    loop_errors = io.StringIO()
+                    uci_loop(
+                        engine,
+                        input_stream=io.StringIO("stop\nisready\n"),
+                        output_stream=loop_output,
+                        error_stream=loop_errors,
+                    )
+                    self.assertIn("fatal UCI search stop timeout", loop_output.getvalue())
+                    self.assertNotIn("readyok", loop_output.getvalue())
+                    self.assertIn("fatal UCI search stop timeout", loop_errors.getvalue())
+        finally:
+            release.set()
+        self.assertTrue(searcher.done_event.wait(timeout=2.0))
+        self.assertFalse(searcher.thread.is_alive())
+        stop_active_search(engine, superseded=True)
+        self.assertIsNone(engine.active_searcher)
+        self.assertFalse(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
 
     def test_ponder_and_infinite_wait_without_sleep(self):
         engine = EngineState()

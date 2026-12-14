@@ -44,6 +44,10 @@ class Position:
         parts = fen.split()
         if len(parts) < 2 or len(parts) > 6:
             raise ValueError(f"Invalid FEN field count: {len(parts)}")
+        if strict and len(parts) != 6:
+            raise ValueError(
+                f"Strict FEN requires exactly 6 fields: got {len(parts)}"
+            )
         rows = parts[0].split("/")
         if len(rows) != 8:
             raise ValueError("FEN board must have 8 ranks")
