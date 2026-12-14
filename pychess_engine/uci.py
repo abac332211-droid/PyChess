@@ -44,6 +44,11 @@ class EngineState:
         self.book = OpeningBook()
         self.config = SearchConfig()
         self.active_searcher = None
+        # Keep thread objects until a process owner has joined them.  The active
+        # search reference alone is insufficient because the worker clears it
+        # in its finalizer just before the Python thread actually exits.
+        self.worker_threads = set()
+        self.shutdown_timed_out = False
         self.lock = threading.Lock()
 
 
@@ -266,9 +271,6 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
         real_budget=go_info["real_budget"] if is_ponder else None,
         output_stream=output_stream,
     )
-    with engine.lock:
-        engine.active_searcher = searcher
-
     def run():
         try:
             best, best_pv = searcher.search_with_pv(max_depth=go_info["depth"])
@@ -298,6 +300,14 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
 
     t = threading.Thread(target=run, daemon=True)
     searcher.thread = t
+    with engine.lock:
+        # Remove only workers that have already exited; retain live workers
+        # even if active_searcher was cleared during their finalizer.
+        engine.worker_threads = {
+            worker for worker in engine.worker_threads if worker.is_alive()
+        }
+        engine.worker_threads.add(t)
+        engine.active_searcher = searcher
     t.start()
     return searcher
 
@@ -449,6 +459,7 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
                 stop_active_search(engine, superseded=True)
                 break
         except SearchStopTimeout as e:
+            engine.shutdown_timed_out = True
             # The engine process is no longer safe to reuse. The parent bridge
             # will reap this process; do not accept another command while the
             # old worker may still be executing.
@@ -468,4 +479,5 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
         try:
             stop_active_search(engine, superseded=True)
         except SearchStopTimeout as e:
+            engine.shutdown_timed_out = True
             print(f"fatal UCI shutdown timeout: {e}", file=error_stream)

@@ -1,9 +1,11 @@
 import http.client
 import json
 import queue
+import subprocess
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from educational_arrows import android_host
@@ -53,6 +55,58 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         self.assertTrue(saw_search_info, "The embedded UCI engine did not start searching")
         process.kill()
         self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_embedded_process_stays_alive_until_noncooperative_search_worker_exits(self):
+        started = threading.Event()
+        release = threading.Event()
+        process = None
+        worker = None
+
+        def blocked_search(*args, **kwargs):
+            started.set()
+            release.wait()
+            return None, []
+
+        try:
+            with patch(
+                "pychess_engine.uci.Searcher.search_with_pv",
+                side_effect=blocked_search,
+            ), patch("pychess_engine.uci.UCI_STOP_TIMEOUT_SECONDS", 0.05):
+                process = _InProcessUCIProcess()
+                process.stdin.write(
+                    "uci\\nisready\\nposition startpos\\ngo infinite\\n"
+                )
+                process.stdin.flush()
+                self.assertTrue(
+                    started.wait(timeout=5),
+                    "The deliberately blocked search did not start",
+                )
+
+                # kill() is a best-effort stop request in the in-process
+                # adapter; it cannot force-kill a Python thread.
+                process.kill()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.25)
+                self.assertIsNone(
+                    process.poll(),
+                    "The embedded process must not report exit while its search worker is alive",
+                )
+
+                with process._engine.lock:
+                    searcher = process._engine.active_searcher
+                    self.assertIsNotNone(searcher)
+                    worker = searcher.thread
+                    self.assertIn(worker, process._engine.worker_threads)
+                self.assertTrue(worker.is_alive())
+                self.assertFalse(process._finished.is_set())
+        finally:
+            release.set()
+
+        self.assertIsNotNone(process)
+        self.assertEqual(process.wait(timeout=5), 1)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(process._finished.is_set())
+        self.assertFalse(process._engine.worker_threads)
 
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
