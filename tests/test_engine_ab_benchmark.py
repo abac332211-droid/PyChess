@@ -533,6 +533,25 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(valid, [])
         self.assertTrue(invalid)
 
+    def test_maxmoves_adjudication_cannot_override_an_existing_chess_draw(self):
+        # This position already satisfies threefold repetition, so Fastchess
+        # must finish as a normal chess-rule draw before reaching -maxmoves.
+        board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
+        moves = ("e1f1", "e8f8", "f1e1", "f8e8",
+                 "e1f1", "e8f8", "f1e1", "f8e8")
+        for token in moves:
+            board.push_uci(token)
+        self.assertEqual(board.outcome(claim_draw=True).termination, chess.Termination.THREEFOLD_REPETITION)
+        errors = validate_replayed_game_outcome(
+            board,
+            {
+                "termination": "adjudication", "result": "1/2-1/2",
+                "reason": "Draw by adjudication", "plies": MAX_MOVES * 2,
+            },
+            1,
+        )
+        self.assertTrue(any("draw reason" in error for error in errors))
+
     def test_replayed_checkmate_with_matching_result_is_valid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
