@@ -442,12 +442,12 @@ def validate_replayed_game_outcome(
             return errors
 
         draw_reason_checks = (
-            (board.is_stalemate(), r"\\bstalemate\\b"),
-            (board.is_insufficient_material(), r"\\binsufficient material\\b"),
-            (board.is_seventyfive_moves(), r"\\b(?:75|seventy[ -]five)[ -]?moves?(?: rule)?\\b"),
-            (board.is_fivefold_repetition(), r"\\b(?:5[ -]?fold|fivefold) repetition\\b"),
-            (board.can_claim_fifty_moves(), r"\\b(?:50|fifty)[ -]?moves?(?: rule)?\\b"),
-            (board.can_claim_threefold_repetition(), r"\\b(?:3[ -]?fold|threefold) repetition\\b"),
+            (board.is_stalemate(), r"\bstalemate\\b"),
+            (board.is_insufficient_material(), r"\binsufficient material\\b"),
+            (board.is_seventyfive_moves(), r"\b(?:75|seventy[ -]five)[ -]?moves?(?: rule)?\\b"),
+            (board.is_fivefold_repetition(), r"\b(?:5[ -]?fold|fivefold) repetition\\b"),
+            (board.can_claim_fifty_moves(), r"\b(?:50|fifty)[ -]?moves?(?: rule)?\\b"),
+            (board.can_claim_threefold_repetition(), r"\b(?:3[ -]?fold|threefold) repetition\\b"),
         )
         reason_matches_draw = any(
             condition and re.search(pattern, reason_text, re.IGNORECASE)
@@ -458,7 +458,7 @@ def validate_replayed_game_outcome(
             and isinstance(plies, int)
             and not isinstance(plies, bool)
             and plies >= 400
-            and re.search(r"\\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\\b", reason_text)
+            and re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\\b", reason_text)
         )
         if expected_result == "1/2-1/2" and not reason_matches_draw and not move_limit_draw:
             errors.append(
@@ -482,7 +482,7 @@ def validate_replayed_game_outcome(
         and isinstance(plies, int)
         and not isinstance(plies, bool)
         and plies >= 400
-        and re.search(r"\\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\\b", reason_text)
+        and re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\\b", reason_text)
     )
     if move_limit_draw:
         return errors
