@@ -568,6 +568,7 @@ def validate_fastchess_result(
         event_moves = [event.get("move") for event in moves_by_game.get(game_id, [])]
         if pgn_moves != event_moves:
             errors.append(f"PGN move sequence does not match NDJSON for game {game_id}")
+        ply = 0
         try:
             replay_board = chess.Board(started["start_fen"])
             for ply, move_text in enumerate(pgn_moves, start=1):
