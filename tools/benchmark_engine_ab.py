@@ -82,7 +82,7 @@ ALL_ENGINE_FILES = STRENGTH_FILES + ("pychess_engine/uci.py", "engine.py")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 TIME_CONTROL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?\+[0-9]+(?:\.[0-9]+)?$")
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+|nan|inf)"
-SPRT_RE = re.compile(rf"^\s*LLR:\s*(?P<llr>{_NUMBER}).*?\(\s*(?P<lower>{_NUMBER})\s*,\s*(?P<upper>{_NUMBER})\s*\)\s*$", re.IGNORECASE)
+SPRT_RE = re.compile(rf"^\s*LLR:\s*(?P<llr>{_NUMBER}).*?\(\s*(?P<lower>{_NUMBER})\s*,\s*(?P<upper>{_NUMBER})\s*\)", re.IGNORECASE)
 
 
 def _run_git(*args: str, cwd: Path = ROOT) -> str:
