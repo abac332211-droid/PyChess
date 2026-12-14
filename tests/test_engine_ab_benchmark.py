@@ -228,8 +228,17 @@ class TestEngineABBenchmark(unittest.TestCase):
             "not_evaluable_smoke_or_no_engine_change",
         )
 
-    def _write_valid_tournament(self, directory: Path, *, termination="normal", rounds=2, warning=False, finish_reason="completed"):
+    def _write_valid_tournament(
+        self, directory: Path, *, termination="normal", rounds=2, warning=False,
+        finish_reason="completed", start_fen="4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+        moves=None, result_override=None, reason_override=None,
+    ):
         directory.mkdir(parents=True, exist_ok=True)
+        if moves is None:
+            # The initial position is repeated three times after eight legal king
+            # moves, while the rook prevents an insufficient-material draw.
+            moves = ("e1f1", "e8f8", "f1e1", "f8e8",
+                     "e1f1", "e8f8", "f1e1", "f8e8")
         events = [{
             "event": "tournament_started", "schema": 1, "total_games": rounds * 2,
             "sprt": True, "engines": ["PyChess-candidate", "PyChess-baseline"],
@@ -237,7 +246,6 @@ class TestEngineABBenchmark(unittest.TestCase):
         pgn_blocks = []
         for round_no in range(1, rounds + 1):
             first_id, second_id = round_no * 2 - 1, round_no * 2
-            start_fen = chess.STARTING_FEN
             pair = [
                 (first_id, "PyChess-candidate", "PyChess-baseline"),
                 (second_id, "PyChess-baseline", "PyChess-candidate"),
@@ -248,45 +256,74 @@ class TestEngineABBenchmark(unittest.TestCase):
                     "white": white, "black": black, "start_fen": start_fen,
                 })
                 board = chess.Board(start_fen)
-                uci_moves = ["e2e4", "e7e5"]
-                for ply, token in enumerate(uci_moves, start=1):
+                for ply, token in enumerate(moves, start=1):
                     move = chess.Move.from_uci(token)
                     side = "white" if board.turn == chess.WHITE else "black"
                     engine = white if side == "white" else black
-                    self.assertTrue(board.is_legal(move))
+                    self.assertTrue(board.is_legal(move), (game_id, ply, token))
                     board.push(move)
                     events.append({
                         "event": "move", "game": game_id, "ply": ply, "side": side,
                         "engine": engine, "move": token, "legal": True,
                         "fen": board.fen(en_passant="legal"),
                     })
-                result = "1-0" if white == "PyChess-candidate" else "0-1"
+                outcome = board.outcome(claim_draw=True)
+                self.assertIsNotNone(outcome, "synthetic fixture must finish by a recognized chess outcome")
+                if outcome.winner == chess.WHITE:
+                    actual_result = "1-0"
+                    actual_reason = "White mates"
+                elif outcome.winner == chess.BLACK:
+                    actual_result = "0-1"
+                    actual_reason = "Black mates"
+                else:
+                    actual_result = "1/2-1/2"
+                    reason_by_termination = {
+                        chess.Termination.STALEMATE: "Draw by stalemate",
+                        chess.Termination.INSUFFICIENT_MATERIAL: "Draw by insufficient material",
+                        chess.Termination.SEVENTYFIVE_MOVES: "Draw by 75-move rule",
+                        chess.Termination.FIVEFOLD_REPETITION: "Draw by 5-fold repetition",
+                        chess.Termination.FIFTY_MOVES: "Draw by 50-move rule",
+                        chess.Termination.THREEFOLD_REPETITION: "Draw by 3-fold repetition",
+                    }
+                    actual_reason = reason_by_termination[outcome.termination]
+                result = result_override if result_override is not None else actual_result
+                reason = reason_override if reason_override is not None else actual_reason
                 events.append({
                     "event": "game_finished", "game": game_id, "result": result,
-                    "termination": termination, "reason": "synthetic termination",
-                    "plies": len(uci_moves), "pgn_game_id": game_id,
+                    "termination": termination, "reason": reason,
+                    "plies": len(moves), "pgn_game_id": game_id,
                 })
+                movetext_tokens = []
+                for index, token in enumerate(moves):
+                    if index % 2 == 0:
+                        movetext_tokens.append(f"{index // 2 + 1}.")
+                    movetext_tokens.append(token)
+                movetext_tokens.append(result)
+                movetext = " ".join(movetext_tokens)
                 pgn_blocks.append(
-                    f'[Event "synthetic"]\n'
-                    f'[Site "?"]\n'
-                    f'[Round "{round_no}"]\n'
-                    f'[GameId "{game_id}"]\n'
-                    f'[White "{white}"]\n'
-                    f'[Black "{black}"]\n'
-                    f'[Result "{result}"]\n'
-                    f'[SetUp "1"]\n'
-                    f'[FEN "{start_fen}"]\n'
-                    f'[PlyCount "{len(uci_moves)}"]\n'
-                    f'[Termination "normal"]\n\n'
-                    f'1. e2e4 {{synthetic}} e7e5 {{synthetic}} {result}\n'
+                    f'[Event "synthetic"]\\n'
+                    f'[Site "?"]\\n'
+                    f'[Round "{round_no}"]\\n'
+                    f'[GameId "{game_id}"]\\n'
+                    f'[White "{white}"]\\n'
+                    f'[Black "{black}"]\\n'
+                    f'[Result "{result}"]\\n'
+                    f'[SetUp "1"]\\n'
+                    f'[FEN "{start_fen}"]\\n'
+                    f'[PlyCount "{len(moves)}"]\\n'
+                    f'[Termination "normal"]\\n\\n'
+                    f'{movetext}\\n'
                 )
-        events.append({"event": "tournament_finished", "reason": finish_reason, "resumable": finish_reason in ("error", "interrupted")})
+        events.append({
+            "event": "tournament_finished", "reason": finish_reason,
+            "resumable": finish_reason in ("error", "interrupted"),
+        })
         (directory / "events.ndjson").write_text(
-            "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
+            "\\n".join(json.dumps(event) for event in events) + "\\n", encoding="utf-8"
         )
-        (directory / "games.pgn").write_text("\n\n".join(pgn_blocks), encoding="utf-8")
+        (directory / "games.pgn").write_text("\\n".join(pgn_blocks), encoding="utf-8")
         if warning:
-            (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
+            (directory / "fastchess.log").write_text("[WARN ] No info line available\\n", encoding="utf-8")
 
     def test_zero_exit_with_time_forfeit_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -402,10 +439,74 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertEqual(result["sprt"]["decision"], "inconclusive")
             self.assertEqual(result["sprt"]["tournament_finish_reason"], "completed")
 
+    def test_final_result_must_match_replayed_board_outcome(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, result_override="1-0")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any(
+                "conflicts with final board outcome" in error
+                for error in result["validation_errors"]
+            ))
+
+    def test_draw_without_a_replayed_draw_condition_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(
+                directory, start_fen=chess.STARTING_FEN,
+                moves=("e2e4", "e7e5"), result_override="1/2-1/2",
+                reason_override="Draw by 3-fold repetition",
+            )
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any(
+                "not supported by the replayed final position" in error
+                or "not supported by the replayed final position or recognized termination reason" in error
+                for error in result["validation_errors"]
+            ))
+
+    def test_draw_reason_must_match_an_available_draw_condition(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, reason_override="Draw by 50-move rule")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any(
+                "draw reason" in error for error in result["validation_errors"]
+            ))
+
+    def test_replayed_checkmate_with_matching_result_is_valid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(
+                directory, start_fen=chess.STARTING_FEN,
+                moves=("f2f3", "e7e5", "g2g4", "d8h4"),
+            )
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+            )
+            self.assertTrue(result["measurement_valid"], result["validation_errors"])
+            self.assertEqual(set(result["game_results"].values()), {"0-1"})
+
     def test_fastchess_fen_uses_legal_en_passant_field_after_double_push(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            self._write_valid_tournament(directory)
+            self._write_valid_tournament(
+                directory, start_fen=chess.STARTING_FEN,
+                moves=("e2e4", "e7e5", "g1f3", "b8c6", "f3g1", "c6b8",
+                       "g1f3", "b8c6", "f3g1", "c6b8"),
+            )
             event_path = directory / "events.ndjson"
             events = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
             first_white_move = next(
