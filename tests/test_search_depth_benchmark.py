@@ -1,6 +1,6 @@
 import unittest
 
-from tools.benchmark_search_depth import load_positions, make_summary, parse_info_line
+from tools.benchmark_search_depth import load_positions, make_summary, parse_info_line, run_trial
 
 
 class SearchDepthBenchmarkTests(unittest.TestCase):
@@ -33,6 +33,25 @@ class SearchDepthBenchmarkTests(unittest.TestCase):
         self.assertEqual(middle["square"], "f3")
         self.assertGreaterEqual(middle["legal_root_move_count"], 8)
         self.assertEqual(len(middle["root_moves"]), middle["legal_root_move_count"])
+
+    def test_live_uci_reaches_depth_eight_for_best_and_small_multipv(self):
+        case = next(
+            item for item in load_positions(None)
+            if item["name"] == "opening-start"
+        )
+        for mode in ("best", "multipv"):
+            with self.subTest(mode=mode):
+                result = run_trial(
+                    case, mode, depth=8, repetition=1,
+                    timeout_seconds=45.0, hash_mb=32,
+                )
+                self.assertTrue(result["completed"], result)
+                self.assertEqual(result["requested_depth"], 8)
+                self.assertEqual(result["actual_depth"], 8)
+                self.assertIsNone(result["error"])
+                if mode == "multipv":
+                    self.assertEqual(result["multipv"], 2)
+                    self.assertEqual(result["completed_multipv_lines"], 2)
 
     def test_summary_uses_medians_and_reports_incomplete_trials_separately(self):
         results = [
