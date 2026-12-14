@@ -574,63 +574,55 @@ def main() -> int:
         },
     }
 
-    baseline_worktree: Path | None = None
     failed = False
     try:
         with tempfile.TemporaryDirectory(prefix="pychess-engine-ab-") as temporary:
             baseline_worktree = Path(temporary) / "baseline"
-            _run_git("worktree", "add", "--detach", str(baseline_worktree), baseline_sha)
-            if not (baseline_worktree / "engine.py").is_file() or not (ROOT / "engine.py").is_file():
-                raise FileNotFoundError("Both commits must contain engine.py")
+            try:
+                _run_git("worktree", "add", "--detach", str(baseline_worktree), baseline_sha)
+                if not (baseline_worktree / "engine.py").is_file() or not (ROOT / "engine.py").is_file():
+                    raise FileNotFoundError("Both commits must contain engine.py")
 
-            report["strength_source_sha256"]["baseline"] = _hash_files(baseline_worktree, STRENGTH_FILES)
-            report["decision_logic_sha256"]["baseline"] = _hash_files(baseline_worktree, DECISION_FILES)
-            report["all_engine_source_sha256"]["baseline"] = _hash_files(baseline_worktree, ALL_ENGINE_FILES)
+                report["strength_source_sha256"]["baseline"] = _hash_files(baseline_worktree, STRENGTH_FILES)
+                report["decision_logic_sha256"]["baseline"] = _hash_files(baseline_worktree, DECISION_FILES)
+                report["all_engine_source_sha256"]["baseline"] = _hash_files(baseline_worktree, ALL_ENGINE_FILES)
 
-            for mode in ("fixed_nodes", "fixed_time"):
-                experiment_dir = output_dir / mode
-                command = build_fastchess_command(
-                    fastchess,
-                    sys.executable,
-                    baseline_worktree,
-                    ROOT,
-                    output_dir / "openings.epd",
-                    experiment_dir,
-                    mode=mode,
-                    rounds=args.rounds,
-                    nodes_per_move=args.nodes_per_move,
-                    time_control=args.time_control,
-                    hash_mb=args.hash_mb,
-                    elo0=args.elo0,
-                    elo1=args.elo1,
-                    alpha=args.alpha,
-                    beta=args.beta,
-                    opening_seed=args.opening_seed,
-                )
-                result = run_experiment(command, experiment_dir, args.timeout_minutes * 60)
-                result["command"] = command
-                result["strength_source_changed"] = (
-                    report["strength_source_sha256"]["baseline"]
-                    != report["strength_source_sha256"]["candidate"]
-                )
-                result["decision_logic_changed"] = (
-                    report["decision_logic_sha256"]["baseline"]
-                    != report["decision_logic_sha256"]["candidate"]
-                )
-                report["experiments"][mode] = result
-                if not result.get("measurement_valid"):
-                    failed = True
+                for mode in ("fixed_nodes", "fixed_time"):
+                    experiment_dir = output_dir / mode
+                    command = build_fastchess_command(
+                        fastchess, sys.executable, baseline_worktree, ROOT,
+                        output_dir / "openings.epd", experiment_dir,
+                        mode=mode, rounds=args.rounds, nodes_per_move=args.nodes_per_move,
+                        time_control=args.time_control, hash_mb=args.hash_mb, elo0=args.elo0,
+                        elo1=args.elo1, alpha=args.alpha, beta=args.beta, opening_seed=args.opening_seed,
+                    )
+                    result = run_experiment(command, experiment_dir, args.timeout_minutes * 60)
+                    result["command"] = command
+                    result["strength_source_changed"] = (
+                        report["strength_source_sha256"]["baseline"] != report["strength_source_sha256"]["candidate"]
+                    )
+                    result["decision_logic_changed"] = (
+                        report["decision_logic_sha256"]["baseline"] != report["decision_logic_sha256"]["candidate"]
+                    )
+                    report["experiments"][mode] = result
+                    if not result.get("measurement_valid"):
+                        failed = True
+            finally:
+                # Remove the linked worktree before TemporaryDirectory deletes its path.
+                if baseline_worktree.exists() and (baseline_worktree / ".git").exists():
+                    try:
+                        _run_git("worktree", "remove", str(baseline_worktree))
+                    except (OSError, subprocess.CalledProcessError):
+                        failed = True
+                        report["cleanup_warning"] = "Baseline worktree could not be cleanly removed"
+        try:
+            _run_git("worktree", "prune")
+        except (OSError, subprocess.CalledProcessError):
+            failed = True
+            report["cleanup_warning"] = "Stale Git worktree metadata could not be pruned"
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         report["execution_error"] = str(exc)
         failed = True
-    finally:
-        if baseline_worktree is not None and baseline_worktree.exists():
-            try:
-                _run_git("worktree", "remove", str(baseline_worktree))
-            except (OSError, subprocess.CalledProcessError):
-                failed = True
-                report["cleanup_warning"] = "Baseline worktree could not be cleanly removed"
-
     experiments = report.get("experiments", {})
     all_valid = len(experiments) == 2 and all(bool(item.get("measurement_valid")) for item in experiments.values())
     report["measurement_status"] = "valid" if all_valid else "invalid"
