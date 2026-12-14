@@ -89,7 +89,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-search-depth-benchmark-\${{ github.sha }}
+          name: pychess-search-depth-benchmark-${{ github.sha }}
           path: artifacts/search-depth-benchmark.json
           if-no-files-found: error
           retention-days: 30
