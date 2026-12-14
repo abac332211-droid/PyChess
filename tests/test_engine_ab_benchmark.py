@@ -504,6 +504,24 @@ class TestEngineABBenchmark(unittest.TestCase):
         )
         self.assertTrue(any("draw reason" in error for error in errors))
 
+    def test_draw_reason_must_match_exact_fastchess_text(self):
+        board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
+        for token in (
+            "e1f1", "e8f8", "f1e1", "f8e8",
+            "e1f1", "e8f8", "f1e1", "f8e8",
+        ):
+            board.push_uci(token)
+        self.assertEqual(board.outcome(claim_draw=True).termination, chess.Termination.THREEFOLD_REPETITION)
+        errors = validate_replayed_game_outcome(
+            board,
+            {
+                "termination": "normal", "result": "1/2-1/2",
+                "reason": "Result recorded: Draw by 3-fold repetition", "plies": 8,
+            },
+            1,
+        )
+        self.assertTrue(any("draw reason" in error for error in errors))
+
     def test_fastchess_insufficient_mating_material_reason_is_valid(self):
         board = chess.Board("k7/8/8/8/8/8/8/4K3 w - - 0 1")
         errors = validate_replayed_game_outcome(
