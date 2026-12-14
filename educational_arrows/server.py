@@ -1129,6 +1129,25 @@ def request_identity(payload: dict):
     return client_id, request_id
 
 
+def annotate_depth_completion(result: dict, requested_depth: int) -> dict:
+    """Keep MultiPV-set completeness distinct from reaching the requested UCI depth."""
+    actual_depth = result.get("depth")
+    depth_reached = type(actual_depth) is int and actual_depth == requested_depth
+    result["requestedDepth"] = requested_depth
+    result["depthReached"] = depth_reached
+    if not depth_reached:
+        completed = actual_depth if type(actual_depth) is int and actual_depth >= 0 else 0
+        depth_warning = (
+            f"لم يصل البحث إلى العمق المطلوب {requested_depth}؛ "
+            f"آخر عمق مكتمل هو {completed}."
+        )
+        existing_warning = result.get("warning")
+        result["warning"] = (
+            f"{existing_warning} {depth_warning}" if existing_warning else depth_warning
+        )
+    return result
+
+
 def analyze_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
     square = payload.get("from", "")
@@ -1155,6 +1174,7 @@ def analyze_payload(payload: dict) -> dict:
             "terminal": terminal,
             "terminalText": terminal_text,
             "requestedDepth": depth,
+            "depthReached": False,
             "depth": 0,
             "complete": True,
             "legalMoveCount": 0,
@@ -1171,7 +1191,7 @@ def analyze_payload(payload: dict) -> dict:
     if not moves:
         return {
             "stale": False, "fen": fen, "from": square,
-            "requestedDepth": depth, "depth": 0,
+            "requestedDepth": depth, "depthReached": False, "depth": 0,
             "complete": True, "legalMoveCount": 0, "moves": [], "warning": None,
         }
     result = ENGINE.analyze_moves(
@@ -1180,7 +1200,7 @@ def analyze_payload(payload: dict) -> dict:
     )
     result["startFen"] = start_fen
     result["from"] = square
-    return result
+    return annotate_depth_completion(result, depth)
 
 
 class GameFinishedError(Exception):
@@ -1597,7 +1617,7 @@ def best_move_payload(payload: dict) -> dict:
         }.get(terminal, "الوضعية منتهية؛ لا يلزم إجراء بحث.")
         return {
             "stale": False, "fen": pos.to_fen(), "startFen": start_fen, "terminal": terminal,
-            "terminalText": terminal_text, "requestedDepth": depth, "depth": 0,
+            "terminalText": terminal_text, "requestedDepth": depth, "depthReached": False, "depth": 0,
             "bestMove": None, "uci": None, "from": None, "to": None,
             "promotion": None, "score": None, "scoreText": None, "pv": [],
             "reason": None, "comparison": None, "source": "PyChess UCI", "warning": None,
@@ -1660,6 +1680,14 @@ def best_move_payload(payload: dict) -> dict:
         score_label = best_move_score_text(score)
         warning = None
 
+    depth_reached = actual_depth == depth
+    if not depth_reached:
+        depth_warning = (
+            f"لم يصل البحث إلى العمق المطلوب {depth}؛ "
+            f"آخر عمق مكتمل هو {actual_depth}."
+        )
+        warning = f"{warning} {depth_warning}" if warning else depth_warning
+
     claim_preferred_or_unverified = bool(claim_options) and (
         not line_matches
         or (score["kind"] == "cp" and score["value"] <= 0)
@@ -1673,6 +1701,8 @@ def best_move_payload(payload: dict) -> dict:
             "تتوفر مطالبة قانونية بالتعادل، لكن بيانات البحث لم تجتز شروط التحقق؛ "
             "لذلك امتنعنا عن عرض نقلة احتياطية بوصفها أفضل نقلة."
         )
+        if not depth_reached:
+            message += " " + depth_warning
         return {
             "stale": False,
             "fen": pos.to_fen(),
@@ -1681,6 +1711,7 @@ def best_move_payload(payload: dict) -> dict:
             "noRecommendation": True,
             "decision": "draw_claim_available" if line_matches else "insufficient_search_evidence",
             "requestedDepth": depth,
+            "depthReached": depth_reached,
             "depth": actual_depth,
             "bestMove": None,
             "uci": None,
@@ -1716,6 +1747,7 @@ def best_move_payload(payload: dict) -> dict:
         "startFen": start_fen,
         "terminal": None,
         "requestedDepth": depth,
+        "depthReached": depth_reached,
         "depth": actual_depth,
         "bestMove": bestmove,
         "uci": bestmove,
