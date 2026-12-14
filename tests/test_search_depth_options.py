@@ -2,7 +2,12 @@ import unittest
 from pathlib import Path
 import re
 
-from educational_arrows.server import DEFAULT_DEPTH, MAX_DEPTH, parse_request_depth
+from educational_arrows.server import (
+    DEFAULT_DEPTH,
+    MAX_DEPTH,
+    annotate_depth_completion,
+    parse_request_depth,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +30,35 @@ class SearchDepthOptionTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     parse_request_depth({"depth": value})
+
+    def test_requested_depth_is_distinct_from_complete_multipv_iteration(self):
+        partial = annotate_depth_completion(
+            {"depth": 4, "complete": True, "warning": None},
+            requested_depth=8,
+        )
+        self.assertEqual(partial["requestedDepth"], 8)
+        self.assertEqual(partial["depth"], 4)
+        self.assertFalse(partial["depthReached"])
+        # "complete" describes the MultiPV root set at depth 4, not reaching depth 8.
+        self.assertTrue(partial["complete"])
+        self.assertIn("لم يصل البحث إلى العمق المطلوب 8", partial["warning"])
+
+        reached = annotate_depth_completion(
+            {"depth": 8, "complete": True, "warning": None},
+            requested_depth=8,
+        )
+        self.assertEqual(reached["requestedDepth"], 8)
+        self.assertTrue(reached["depthReached"])
+        self.assertIsNone(reached["warning"])
+
+    def test_depth_warning_preserves_existing_multipv_warning(self):
+        result = annotate_depth_completion(
+            {"depth": 6, "complete": False, "warning": "لم تكتمل مجموعة MultiPV."},
+            requested_depth=8,
+        )
+        self.assertFalse(result["depthReached"])
+        self.assertIn("لم تكتمل مجموعة MultiPV.", result["warning"])
+        self.assertIn("لم يصل البحث إلى العمق المطلوب 8", result["warning"])
 
     def test_web_and_android_depth_selectors_are_identical_and_offer_two_to_eight(self):
         paths = (
