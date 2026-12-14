@@ -19,7 +19,9 @@
 
 `42e99cab2a90f3207ee4165577f9624491db5a9a`
 
-هذا الاختيار يعزل التغييرات اللاحقة عن سلسلة الإصلاحات #20–#23. يمكن تمرير SHA آخر صراحة، لكن المقارنة من `main` إلى رأس متكامل أوسع نطاقًا ولا تعزل أثر PR #26 أو تحسين بعينه. يجب أن يساوي `candidate-sha` قيمة `git rev-parse HEAD` في شجرة العمل النظيفة.
+هذا الاختيار يعزل التغييرات اللاحقة عن سلسلة الإصلاحات #20–#23. يمكن تمرير SHA آخر صراحة، لكن المقارنة من `main` إلى رأس متكامل أوسع نطاقًا ولا تعزل أثر PR #26 أو تحسين بعينه. يجب أن يساوي `candidate-sha` قيمة `git rev-parse HEAD` في checkout المنسق.
+
+قبل تشغيل Fastchess، تنشئ الأداة worktree detached مستقلًا لكل من المرشح والمرجع، عند SHA المحدد حرفيًا. تتحقق من SHA الفعلي ومن أن `git status --porcelain` فارغ في كل worktree، وتضبط `dir=` لكل محرك على شجرة نسخته. لا تُشغّل أي نسخة من مجلد checkout المنسق؛ فهذا يمنع الملفات غير المتتبعة في ذلك المجلد، مثل `sitecustomize.py`، من تلويث بيئة أحد المحركين دون الآخر. تُزال worktrees الاثنتان ويُنفذ `git worktree prune` بعد القياس؛ فشل التنظيف يجعل التشغيل فاشلًا ويظهر تحذيرًا في التقرير.
 
 ## مجموعة الافتتاحيات
 
@@ -70,7 +72,7 @@
 
 ## التشغيل
 
-يتطلب التشغيل نسخة عمل نظيفة، Python 3.12، الاعتماديات المثبتة من `requirements-test.txt`، ونسخة Fastchess v1.8.3-alpha المثبتة والمتحقق من SHA-256 الخاص بها.
+يتطلب التشغيل checkout عند Commit المرشح بحيث يطابق `candidate-sha` قيمة `git rev-parse HEAD`، وألا توجد تعديلات tracked غير ملتزم بها. لا يشترط خلو checkout المنسق من الملفات غير المتتبعة، لأن المحركين لا يعملان من هذا المجلد بل من worktrees منفصلة ونظيفة. يتطلب أيضًا Python 3.12، والاعتماديات المثبتة من `requirements-test.txt`، ونسخة Fastchess v1.8.3-alpha المثبتة والمتحقق من SHA-256 الخاص بها.
 
 ~~~bash
 python tools/benchmark_engine_ab.py \
@@ -95,6 +97,14 @@ python tools/benchmark_engine_ab.py \
 Fastchess مثبت على v1.8.3-alpha. SHA-256 لأرشيف Linux x86-64:
 
 `7ab4879eda78de88f210d87c04c65f9ea274d20e18d4f1745c6a3ddd8ef35d7e`
+
+## آخر تشغيل Smoke موثق على PR #26 — 14 ديسمبر 2026
+
+- Candidate: `1ea76bcee9463d04dcd12bfa8ec4cd3b3b1fd9b8`; baseline: `42e99cab2a90f3207ee4165577f9624491db5a9a`.
+- [تشغيل CI/A-B](https://github.com/abac332211-droid/PyChess/actions/runs/49278496449): نجاح؛ اختبارات أداة A/B: 30/30. كما نجحت اختبارات المشروع 360/360 على Python 3.11 و3.12، ونجح تكامل المتصفح في [تشغيل PR CI](https://github.com/abac332211-droid/PyChess/actions/runs/49278496551).
+- Fixed Nodes: 4/4 مباريات طبيعية، 244 ply؛ Fixed Time: 4/4 مباريات طبيعية، 340 ply. لم تظهر تحذيرات Fastchess أو أخطاء تحقق.
+- LLR=-0.01 في النمطين؛ SPRT `inconclusive`. `measurement_valid=true` لكن `strength_eligible=false` بسبب Smoke وجولتين وعدم تغير منطق قرار المحرك. هذه بيانات اختبار للأداة وليست قياس Elo أو دليل تحسن قوة.
+- [أرشيف الأدلة](https://github.com/abac332211-droid/PyChess/actions/runs/49278496449/artifacts/16748384284)، SHA-256: `133e43d0e9475a6c7e0ab07518cf440ed352d91157750a1fb74014e213548bf3`، صالح حتى 13 يناير 2027.
 
 ## تجربة سابقة كشفت قصور البوابة
 
