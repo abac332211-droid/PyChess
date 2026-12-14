@@ -51,19 +51,19 @@ class TestEngineABBenchmark(unittest.TestCase):
 
             git("config", "user.name", "PyChess tests")
             git("config", "user.email", "pychess-tests@example.invalid")
-            (repository / "engine.py").write_text('ENGINE_REVISION = "baseline"\\n', encoding="utf-8")
+            (repository / "engine.py").write_text('ENGINE_REVISION = "baseline"', encoding="utf-8")
             git("add", "engine.py")
             git("commit", "-m", "baseline engine")
             baseline_sha = git("rev-parse", "HEAD")
 
-            (repository / "engine.py").write_text('ENGINE_REVISION = "candidate"\\n', encoding="utf-8")
+            (repository / "engine.py").write_text('ENGINE_REVISION = "candidate"', encoding="utf-8")
             git("commit", "-am", "candidate engine")
             candidate_sha = git("rev-parse", "HEAD")
 
             # This file exists only in the caller checkout and must not leak into
             # either engine process through its working directory.
             (repository / "sitecustomize.py").write_text(
-                "raise RuntimeError('untracked checkout contamination')\\n", encoding="utf-8"
+                "raise RuntimeError('untracked checkout contamination')", encoding="utf-8"
             )
             worktree_root = root / "worktrees"
             worktree_root.mkdir()
