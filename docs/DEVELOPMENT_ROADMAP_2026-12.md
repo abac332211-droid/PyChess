@@ -35,9 +35,11 @@
 | [#21](https://github.com/abac332211-droid/PyChess/pull/21) | 2946cc4… | #20 / 9ef08bf… | Python وBrowser 594، Android 286: نجاح | Draft، لا مراجعة رسمية |
 | [#22](https://github.com/abac332211-droid/PyChess/pull/22) | 3d29b16… | #21 / 2946cc4… | Python وBrowser [49228647640](https://github.com/abac332211-droid/PyChess/actions/runs/49228647640)، Android [49228647622](https://github.com/abac332211-droid/PyChess/actions/runs/49228647622): نجاح | Draft، لا مراجعة رسمية |
 | [#23](https://github.com/abac332211-droid/PyChess/pull/23) | 42e99ca… | #22 / 3d29b16… | Python وBrowser [49229122298](https://github.com/abac332211-droid/PyChess/actions/runs/49229122298)، Android [49229122365](https://github.com/abac332211-droid/PyChess/actions/runs/49229122365): نجاح | Draft، لا مراجعة رسمية |
-| [#26](https://github.com/abac332211-droid/PyChess/pull/26) | 1ea76bc… | #23 / 42e99ca… | Python 3.11/3.12 وBrowser [49278496551](https://github.com/abac332211-droid/PyChess/actions/runs/49278496551)، A/B [49278496449](https://github.com/abac332211-droid/PyChess/actions/runs/49278496449): نجاح | Draft، لا مراجعة رسمية |
+| [#26](https://github.com/abac332211-droid/PyChess/pull/26) | 1ea76bc… (آخر commit تنفيذي؛ تلاه تحديث توثيقي فقط) | #23 / 42e99ca… | Python 3.11/3.12 وBrowser [49278496551](https://github.com/abac332211-droid/PyChess/actions/runs/49278496551)، A/B [49278496449](https://github.com/abac332211-droid/PyChess/actions/runs/49278496449): نجاح على رأس التنفيذ | Draft، لا مراجعة رسمية |
 
 في تشغيل Android الخاص بـ#23، نجحت خطوة **Verify 16 KiB alignment of native Android libraries** وكذلك اختبار instrumentation على المحاكي. هذا دليل CI على الحزمة والرؤوس المحددة، وليس بديلًا عن تجربة جهاز Android فعلي.
+
+بعد نجاح فحوص رأس التنفيذ `1ea76bc…`، أضيفت تحديثات توثيقية إلى خارطة التطوير ومواصفة A/B دون تغيير أداة القياس أو الاختبارات. يجب اعتماد CI المعاد تشغيله على رأس PR الأخير قبل طلب المراجعة أو الدمج.
 
 ### PRs الأقدم ذات الصلة
 
