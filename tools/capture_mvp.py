@@ -89,6 +89,21 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
 
+            # Confirm both the selectable range and the unchanged default in a real browser.
+            depth_options = page.locator("#depth option").evaluate_all(
+                "(options) => options.map(option => option.value)"
+            )
+            assert depth_options == ["2", "3", "4", "5", "6", "7", "8"], depth_options
+            assert page.locator("#depth").input_value() == "3"
+            page.locator("#depth").select_option("8")
+            assert page.locator("#depth").input_value() == "8"
+            page.locator("#depth").select_option("3")
+            evidence["educational_search_depth_selector"] = {
+                "options": depth_options,
+                "default": "3",
+                "depth_8_selectable": True,
+            }
+
             # A localStorage quota failure must be visible without disabling the
             # live board, and the warning must clear after a later successful save.
             storage_failure_context = browser.new_context()
