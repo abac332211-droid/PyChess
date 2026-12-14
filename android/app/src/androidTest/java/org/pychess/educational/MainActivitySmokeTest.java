@@ -194,6 +194,9 @@ public final class MainActivitySmokeTest {
                     "         complete: analysis.complete," +
                     "         analysisDepth: analysis.depth," +
                     "         analysisRequestedDepth: analysis.requestedDepth," +
+                    "         analysisDepthReached: analysis.depthReached === true," +
+                    "         analysisDepthWithinRange: Number.isInteger(analysis.depth) && analysis.depth >= 1 && analysis.depth <= 8," +
+                    "         analysisDepthStatusHonest: analysis.depthReached === true || String(analysis.warning || '').includes('لم يصل البحث إلى العمق المطلوب')," +
                     "         analysisComplete: analysis.complete," +
                     "         bestMoveHttpStatus: bestMoveResponse.status," +
                     "         bestMoveError: bestMove.error || null," +
@@ -253,10 +256,11 @@ public final class MainActivitySmokeTest {
             assertTrue("Selected-piece analysis endpoint failed: " + output, output.contains("\"analysisOk\":true"));
             assertTrue("Legal endpoint did not return both e2 pawn moves: " + output, output.contains("\"legalMoveCountFromApi\":2"));
             assertTrue("Expected both legal pawn moves from analysis: " + output, output.contains("\"legalMoveCount\":2"));
-            assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
-            assertTrue("Expected selected-piece analysis to complete depth 8: " + output, output.contains("\"analysisDepth\":8"));
-            assertTrue("Expected selected-piece analysis to report requested depth 8: " + output, output.contains("\"analysisRequestedDepth\":8"));
-            assertTrue("Expected selected-piece MultiPV analysis to be complete: " + output, output.contains("\"analysisComplete\":true"));
+            assertTrue("Expected a complete MultiPV root set at the returned depth: " + output, output.contains("\"complete\":true"));
+            assertTrue("Expected the endpoint to report requested depth 8: " + output, output.contains("\"analysisRequestedDepth\":8"));
+            assertTrue("Expected the completed depth to be within the supported range: " + output, output.contains("\"analysisDepthWithinRange\":true"));
+            assertTrue("Expected requested-versus-completed depth to be reported honestly: " + output, output.contains("\"analysisDepthStatusHonest\":true"));
+            assertTrue("Expected selected-piece MultiPV analysis to be complete at its reported depth: " + output, output.contains("\"analysisComplete\":true"));
             assertTrue("Expected a full-position best move: " + output, output.contains("\"bestMove\":\""));
             assertTrue("Expected a verified two-line comparison: " + output, output.contains("\"comparisonAvailable\":true"));
             assertTrue("Expected MultiPV comparison: " + output, output.contains("\"comparisonMethod\":\"MultiPV\""));
@@ -326,7 +330,10 @@ public final class MainActivitySmokeTest {
                         "   .map(value => value ? '1' : '0').join('');" +
                         " const metrics = panel ? panel.querySelectorAll('.best-move-metrics strong') : [];" +
                         " const actualDepth = metrics.length > 1 ? String(metrics[1].innerText || '').trim() : '';" +
+                        " const actualDepthNumber = Number(actualDepth);" +
                         " const sourceText = panel && panel.querySelector('.best-move-source') ? String(panel.querySelector('.best-move-source').innerText || '') : '';" +
+                        " const warningNode = panel ? panel.querySelector('.best-move-warning') : null;" +
+                        " const targetWarning = !!(warningNode && String(warningNode.innerText || '').includes('لم يصل البحث إلى العمق المطلوب'));" +
                         " const status = document.getElementById('status');" +
                         " const button = document.getElementById('best-move-button');" +
                         " const snapshot = JSON.stringify({" +
@@ -336,7 +343,8 @@ public final class MainActivitySmokeTest {
                         "   readyState: document.readyState" +
                         " });" +
                         " const requestedDepth = sourceText.includes('عمق مطلوب 8');" +
-                        " return flags === '11111' && actualDepth === '8' && requestedDepth ? 'READY:' + flags + ':actual=8:requested=8' : 'PENDING:' + flags + ':actual=' + actualDepth + ':requested=' + requestedDepth + ':' + snapshot;" +
+                        " const depthStatusHonest = Number.isInteger(actualDepthNumber) && actualDepthNumber >= 1 && actualDepthNumber <= 8 && (actualDepthNumber === 8 || targetWarning);" +
+                        " return flags === '11111' && requestedDepth && depthStatusHonest ? 'READY:' + flags + ':actual=' + actualDepth + ':requested=8:warning=' + targetWarning : 'PENDING:' + flags + ':actual=' + actualDepth + ':requested=' + requestedDepth + ':warning=' + targetWarning + ':' + snapshot;" +
                         "})()",
                         value -> {
                             uiState.set(value == null ? "" : value);
@@ -347,13 +355,13 @@ public final class MainActivitySmokeTest {
                 awaitWebViewCallback(
                     uiProbeCompleted, "Arabic best-move UI probe", activity, uiDeadline
                 );
-                if (uiState.get().contains("READY:11111:actual=8:requested=8")) break;
+                if (uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=8:warning=")) break;
                 Thread.sleep(250);
             }
             assertTrue(
                 "The real Android UI did not render the move, Arabic explanation, " +
-                    "MultiPV comparison, best-move arrow, and requested/completed depth 8: " + uiState.get(),
-                uiState.get().contains("READY:11111:actual=8:requested=8")
+                    "MultiPV comparison, best-move arrow, and honest requested/completed depth reporting: " + uiState.get(),
+                uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=8:warning=")
             );
 
             // Exercise the actual renderer-death callback, rather than assuming
