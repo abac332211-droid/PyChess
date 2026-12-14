@@ -21,6 +21,7 @@ from tools.benchmark_engine_ab import (
     is_valid_maxmoves_adjudication,
     parse_sprt_summary,
     summarize_strength_status,
+    is_fastchess_insufficient_material,
     validate_replayed_game_outcome,
     validate_fastchess_result,
     validate_sha,
@@ -566,6 +567,44 @@ class TestEngineABBenchmark(unittest.TestCase):
         errors = validate_replayed_game_outcome(
             board,
             {"result": "0-1", "reason": "Black mates", "plies": 4},
+            1,
+        )
+        self.assertEqual(errors, [])
+
+    def test_three_same_color_bishops_follow_fastchess_material_limit(self):
+        # python-chess considers this dead material, but Fastchess v1.8.3-alpha
+        # deliberately only adjudicates its four-piece bishop cases.
+        board = chess.Board("8/8/8/2b5/8/2B1B3/8/K6k w - - 0 1")
+        self.assertTrue(board.is_valid())
+        self.assertTrue(board.is_insufficient_material())
+        self.assertFalse(is_fastchess_insufficient_material(board))
+
+        maxmoves_finished = {
+            "termination": "adjudication", "result": "1/2-1/2",
+            "reason": "Draw by adjudication", "plies": MAX_MOVES * 2,
+        }
+        self.assertEqual(validate_replayed_game_outcome(board, maxmoves_finished, 1), [])
+
+        false_material_result = {
+            "termination": "normal", "result": "1/2-1/2",
+            "reason": "Draw by insufficient mating material", "plies": 0,
+        }
+        errors = validate_replayed_game_outcome(board, false_material_result, 1)
+        self.assertTrue(any(
+            "not supported by the replayed final position" in error
+            for error in errors
+        ))
+
+    def test_fastchess_four_piece_same_color_bishop_draw(self):
+        board = chess.Board("8/8/8/2b5/8/2B5/8/K6k w - - 0 1")
+        self.assertTrue(board.is_valid())
+        self.assertTrue(is_fastchess_insufficient_material(board))
+        errors = validate_replayed_game_outcome(
+            board,
+            {
+                "termination": "normal", "result": "1/2-1/2",
+                "reason": "Draw by insufficient mating material", "plies": 0,
+            },
             1,
         )
         self.assertEqual(errors, [])
