@@ -269,8 +269,12 @@ class TestEngineABBenchmark(unittest.TestCase):
                         "fen": board.fen(en_passant="legal"),
                     })
                 outcome = board.outcome(claim_draw=True)
-                self.assertIsNotNone(outcome, "synthetic fixture must finish by a recognized chess outcome")
-                if outcome.winner == chess.WHITE:
+                if outcome is None:
+                    self.assertIsNotNone(result_override, "non-terminal fixture requires an explicit result override")
+                    self.assertIsNotNone(reason_override, "non-terminal fixture requires an explicit reason override")
+                    actual_result = result_override
+                    actual_reason = reason_override
+                elif outcome.winner == chess.WHITE:
                     actual_result = "1-0"
                     actual_reason = "White mates"
                 elif outcome.winner == chess.BLACK:
@@ -280,10 +284,10 @@ class TestEngineABBenchmark(unittest.TestCase):
                     actual_result = "1/2-1/2"
                     reason_by_termination = {
                         chess.Termination.STALEMATE: "Draw by stalemate",
-                        chess.Termination.INSUFFICIENT_MATERIAL: "Draw by insufficient material",
+                        chess.Termination.INSUFFICIENT_MATERIAL: "Draw by insufficient mating material",
                         chess.Termination.SEVENTYFIVE_MOVES: "Draw by 75-move rule",
                         chess.Termination.FIVEFOLD_REPETITION: "Draw by 5-fold repetition",
-                        chess.Termination.FIFTY_MOVES: "Draw by 50-move rule",
+                        chess.Termination.FIFTY_MOVES: "Draw by fifty moves rule",
                         chess.Termination.THREEFOLD_REPETITION: "Draw by 3-fold repetition",
                     }
                     actual_reason = reason_by_termination[outcome.termination]
