@@ -301,29 +301,29 @@ class TestEngineABBenchmark(unittest.TestCase):
                 movetext_tokens.append(result)
                 movetext = " ".join(movetext_tokens)
                 pgn_blocks.append(
-                    f'[Event "synthetic"]\\n'
-                    f'[Site "?"]\\n'
-                    f'[Round "{round_no}"]\\n'
-                    f'[GameId "{game_id}"]\\n'
-                    f'[White "{white}"]\\n'
-                    f'[Black "{black}"]\\n'
-                    f'[Result "{result}"]\\n'
-                    f'[SetUp "1"]\\n'
-                    f'[FEN "{start_fen}"]\\n'
-                    f'[PlyCount "{len(moves)}"]\\n'
-                    f'[Termination "normal"]\\n\\n'
-                    f'{movetext}\\n'
+                    f'[Event "synthetic"]\n'
+                    f'[Site "?"]\n'
+                    f'[Round "{round_no}"]\n'
+                    f'[GameId "{game_id}"]\n'
+                    f'[White "{white}"]\n'
+                    f'[Black "{black}"]\n'
+                    f'[Result "{result}"]\n'
+                    f'[SetUp "1"]\n'
+                    f'[FEN "{start_fen}"]\n'
+                    f'[PlyCount "{len(moves)}"]\n'
+                    f'[Termination "normal"]\n\n'
+                    f'{movetext}\n'
                 )
         events.append({
             "event": "tournament_finished", "reason": finish_reason,
             "resumable": finish_reason in ("error", "interrupted"),
         })
         (directory / "events.ndjson").write_text(
-            "\\n".join(json.dumps(event) for event in events) + "\\n", encoding="utf-8"
+            "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
         )
-        (directory / "games.pgn").write_text("\\n".join(pgn_blocks), encoding="utf-8")
+        (directory / "games.pgn").write_text("\n".join(pgn_blocks), encoding="utf-8")
         if warning:
-            (directory / "fastchess.log").write_text("[WARN ] No info line available\\n", encoding="utf-8")
+            (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
 
     def test_zero_exit_with_time_forfeit_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -445,7 +445,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self._write_valid_tournament(directory, result_override="1-0")
             result = validate_fastchess_result(
                 directory, returncode=0,
-                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
             )
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any(
@@ -463,7 +463,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             result = validate_fastchess_result(
                 directory, returncode=0,
-                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
             )
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any(
@@ -478,7 +478,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self._write_valid_tournament(directory, reason_override="Draw by 50-move rule")
             result = validate_fastchess_result(
                 directory, returncode=0,
-                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
             )
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any(
@@ -494,7 +494,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             result = validate_fastchess_result(
                 directory, returncode=0,
-                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
             )
             self.assertTrue(result["measurement_valid"], result["validation_errors"])
             self.assertEqual(set(result["game_results"].values()), {"0-1"})
@@ -519,7 +519,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertEqual(first_white_move["fen"].split()[3], "-")
             result = validate_fastchess_result(
                 directory, returncode=0,
-                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
             )
             self.assertTrue(result["measurement_valid"], result["validation_errors"])
 
