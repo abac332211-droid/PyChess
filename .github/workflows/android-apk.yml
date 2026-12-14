@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - fix/strict-fen-bounded-uci-stop-2026-12-11
+      - feat/opponent-levels-undo-2026-12-11
   workflow_dispatch:
 
 permissions:
