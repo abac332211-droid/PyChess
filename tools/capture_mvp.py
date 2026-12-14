@@ -1031,6 +1031,23 @@ def main():
             checkmate_notice.wait_for(state="visible", timeout=5000)
             assert page.locator("#game-notification-title").inner_text() == "كش مات!"
             assert "فاز الأبيض" in page.locator("#game-notification-message").inner_text()
+            notice_geometry = checkmate_notice.evaluate("""notice => {
+              const board = document.querySelector(".board-wrap").getBoundingClientRect();
+              const overlay = notice.getBoundingClientRect();
+              const card = notice.querySelector(".game-notification-card").getBoundingClientRect();
+              return {
+                boardCenterX: board.left + board.width / 2,
+                boardCenterY: board.top + board.height / 2,
+                overlayCenterX: overlay.left + overlay.width / 2,
+                overlayCenterY: overlay.top + overlay.height / 2,
+                cardInsideBoard: card.left >= board.left && card.right <= board.right &&
+                  card.top >= board.top && card.bottom <= board.bottom
+              };
+            }""")
+            assert abs(notice_geometry["boardCenterX"] - notice_geometry["overlayCenterX"]) <= 2, notice_geometry
+            assert abs(notice_geometry["boardCenterY"] - notice_geometry["overlayCenterY"]) <= 2, notice_geometry
+            assert notice_geometry["cardInsideBoard"], notice_geometry
+            evidence["checkmate_notification_centered_on_board"] = notice_geometry
             evidence["checkmate_notification"] = {
                 "title": page.locator("#game-notification-title").inner_text(),
                 "message": page.locator("#game-notification-message").inner_text(),
