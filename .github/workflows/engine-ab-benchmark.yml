@@ -1,6 +1,9 @@
 name: engine-ab-benchmark
 
 on:
+  push:
+    branches:
+      - research/engine-ab-baseline-2026-12-14
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -16,7 +19,7 @@ on:
         description: Maximum paired opening rounds per experiment
         required: true
         type: number
-        default: 20
+        default: 100
       nodes_per_move:
         description: Equal node budget per move
         required: true
@@ -55,11 +58,11 @@ jobs:
 
       - name: Validate candidate, baseline and benchmark inputs
         env:
-          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          BASELINE_SHA: ${{ inputs.baseline_sha || 'd7440f6172ee2d530b4212e886a59ae02819c9b6' }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
-          ROUNDS: ${{ inputs.rounds }}
-          NODES_PER_MOVE: ${{ inputs.nodes_per_move }}
-          TIME_CONTROL: ${{ inputs.time_control }}
+          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
+          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '1+0.01' || inputs.time_control || '2+0.02' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -94,12 +97,12 @@ jobs:
 
       - name: Run fixed-nodes and fixed-time SPRT tournaments
         env:
-          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          BASELINE_SHA: ${{ inputs.baseline_sha || 'd7440f6172ee2d530b4212e886a59ae02819c9b6' }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
-          ROUNDS: ${{ inputs.rounds }}
-          NODES_PER_MOVE: ${{ inputs.nodes_per_move }}
-          TIME_CONTROL: ${{ inputs.time_control }}
-          ELO1: ${{ inputs.elo1 }}
+          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
+          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '1+0.01' || inputs.time_control || '2+0.02' }}
+          ELO1: ${{ inputs.elo1 || 2 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -121,7 +124,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-engine-ab-${{ github.sha }}-${{ inputs.baseline_sha }}
+          name: pychess-engine-ab-${{ github.sha }}-${{ inputs.baseline_sha || 'main' }}
           path: artifacts/engine-ab/
           if-no-files-found: warn
           retention-days: 30
