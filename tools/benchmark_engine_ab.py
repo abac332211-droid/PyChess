@@ -82,7 +82,7 @@ ALL_ENGINE_FILES = STRENGTH_FILES + ("pychess_engine/uci.py", "engine.py")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 TIME_CONTROL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?\+[0-9]+(?:\.[0-9]+)?$")
 _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+|nan|inf)"
-SPRT_RE = re.compile(rf"LLR:\s*(?P<llr>{_NUMBER}).*?\(\s*(?P<lower>{_NUMBER})\s*,\s*(?P<upper>{_NUMBER})\s*\)", re.IGNORECASE | re.MULTILINE)
+SPRT_RE = re.compile(rf"^\s*LLR:\s*(?P<llr>{_NUMBER}).*?\(\s*(?P<lower>{_NUMBER})\s*,\s*(?P<upper>{_NUMBER})\s*\)\s*$", re.IGNORECASE)
 
 
 def _run_git(*args: str, cwd: Path = ROOT) -> str:
@@ -228,11 +228,25 @@ def build_fastchess_command(
         "-log", f"file={output_dir / 'fastchess.log'}", "level=info", "append=false"])
     return command
 def parse_sprt_summary(stdout: str) -> dict[str, object]:
-    match = SPRT_RE.search(stdout)
-    if not match:
-        return {"decision": "unavailable", "llr": None, "lower_bound": None, "upper_bound": None}
-    llr, lower, upper = (float(match.group(k)) for k in ("llr", "lower", "upper"))
-    if not all(math.isfinite(v) for v in (llr, lower, upper)) or lower >= upper:
+    """Parse every standalone LLR summary and use the last one emitted by Fastchess."""
+    matches: list[tuple[int, re.Match[str], str]] = []
+    for line_number, line in enumerate(stdout.splitlines(), start=1):
+        match = SPRT_RE.search(line)
+        if match:
+            matches.append((line_number, match, line.strip()))
+    if not matches:
+        return {
+            "decision": "unavailable",
+            "llr": None,
+            "lower_bound": None,
+            "upper_bound": None,
+            "summary_count": 0,
+            "summary_line": None,
+            "summary_text": None,
+        }
+    line_number, match, summary_text = matches[-1]
+    llr, lower, upper = (float(match.group(name)) for name in ("llr", "lower", "upper"))
+    if not all(math.isfinite(value) for value in (llr, lower, upper)) or lower >= upper:
         decision = "inconclusive"
     elif llr <= lower:
         decision = "h0_accepted"
@@ -240,160 +254,329 @@ def parse_sprt_summary(stdout: str) -> dict[str, object]:
         decision = "h1_accepted"
     else:
         decision = "inconclusive"
-    return {"decision": decision, "llr": llr, "lower_bound": lower, "upper_bound": upper}
+    return {
+        "decision": decision,
+        "llr": llr,
+        "lower_bound": lower,
+        "upper_bound": upper,
+        "summary_count": len(matches),
+        "summary_line": line_number,
+        "summary_text": summary_text,
+    }
 
 
-def summarize_strength_status(experiments: dict[str, object], measurement_valid: bool) -> str:
-    """Never report a strength decision when match evidence is invalid."""
+def summarize_strength_status(
+    experiments: dict[str, object],
+    measurement_valid: bool,
+    *,
+    smoke_test: bool,
+    decision_logic_changed: bool,
+    rounds: int,
+) -> str:
+    """Strength inference requires valid matches, non-smoke sampling and engine decision changes."""
     if not measurement_valid:
         return "not_evaluable_invalid_measurement"
-    decisions = [item.get("sprt", {}).get("decision", "unavailable") for item in experiments.values()]
-    if len(decisions) == 2 and all(decision == "h1_accepted" for decision in decisions):
+    if smoke_test or rounds < 20 or not decision_logic_changed:
+        return "not_evaluable_smoke_or_no_engine_change"
+    if set(experiments) != {"fixed_nodes", "fixed_time"}:
+        return "inconclusive_or_unavailable"
+    decisions = [experiments[mode].get("sprt", {}).get("decision", "unavailable")
+                 for mode in ("fixed_nodes", "fixed_time")]
+    if all(decision == "h1_accepted" for decision in decisions):
         return "candidate_h1_accepted_in_both_modes"
-    if len(decisions) == 2 and all(decision == "h0_accepted" for decision in decisions):
+    if all(decision == "h0_accepted" for decision in decisions):
         return "h0_accepted_in_both_modes"
     if "h0_accepted" in decisions and "h1_accepted" in decisions:
         return "conflicting_sprt_decisions_between_modes"
     return "inconclusive_or_unavailable"
 
-def validate_fastchess_result(output_dir: Path, *, returncode: int | None, stdout: str, stderr: str) -> dict[str, object]:
-    """Fail closed on abnormal terminations, warnings and incomplete match artifacts."""
+
+def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[str]]:
+    """Read Fastchess UCI-notation PGN without interpreting UCI tokens as SAN."""
     errors: list[str] = []
-    sprt = parse_sprt_summary(stdout)
-    if returncode != 0:
-        errors.append(f"Fastchess exited with return code {returncode!r}")
+    games: dict[int, dict[str, object]] = {}
+    if not path.is_file() or path.stat().st_size == 0:
+        return games, ["Fastchess PGN file is missing or empty"]
+    pgn_text = path.read_text(encoding="utf-8", errors="replace")
+    blocks = re.split(r"(?=^\[Event\s)", pgn_text, flags=re.MULTILINE)
+    result_tokens = {"1-0", "0-1", "1/2-1/2", "*"}
+    uci_pattern = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?$", re.IGNORECASE)
+    for block_index, block in enumerate(blocks, start=1):
+        if not block.strip():
+            continue
+        header_text, separator, movetext = block.partition("\n\n")
+        if not separator:
+            errors.append(f"PGN block {block_index} has no header/movetext separator")
+            continue
+        headers: dict[str, str] = {}
+        for line in header_text.splitlines():
+            if not line.strip():
+                continue
+            tag = re.match(r'^\[([A-Za-z0-9_]+)\s+"((?:\\.|[^"])*)"\]\s*$', line.strip())
+            if not tag:
+                errors.append(f"Malformed PGN header in block {block_index}: {line!r}")
+                continue
+            key, value = tag.group(1), tag.group(2)
+            if key in headers:
+                errors.append(f"Duplicate PGN header {key!r} in block {block_index}")
+            headers[key] = value.replace(r'\"', '"').replace(r'\\', '\\')
+        try:
+            game_id = int(headers["GameId"])
+        except (KeyError, ValueError):
+            errors.append(f"PGN block {block_index} has no valid GameId")
+            continue
+        if game_id in games:
+            errors.append(f"Duplicate PGN GameId {game_id}")
+            continue
+        movetext = re.sub(r"\{[^}]*\}", " ", movetext, flags=re.DOTALL)
+        movetext = re.sub(r"(?m);[^\r\n]*", " ", movetext)
+        moves: list[str] = []
+        for raw_token in movetext.split():
+            token = re.sub(r"^\d+\.(?:\.\.)?", "", raw_token)
+            if not token or token in result_tokens or token.startswith("$"):
+                continue
+            if token in {"!", "?", "!!", "??", "!?", "?!"}:
+                continue
+            if uci_pattern.fullmatch(token):
+                moves.append(token.lower())
+            else:
+                errors.append(f"PGN game {game_id} contains unsupported or malformed UCI token {raw_token!r}")
+        try:
+            ply_count = int(headers["PlyCount"])
+        except (KeyError, ValueError):
+            errors.append(f"PGN game {game_id} has no valid PlyCount header")
+            ply_count = -1
+        if ply_count != len(moves):
+            errors.append(f"PGN game {game_id} PlyCount header {ply_count} does not match {len(moves)} movetext moves")
+        games[game_id] = {"headers": headers, "moves": moves, "block_index": block_index}
+    if not games:
+        errors.append("PGN contains no parseable games")
+    return games, errors
+
+
+def validate_fastchess_result(
+    output_dir: Path, *, returncode: int | None, stdout: str, stderr: str
+) -> dict[str, object]:
+    """Validate complete move-by-move agreement among NDJSON, PGN and legal chess state."""
+    errors: list[str] = []
     warnings = [
-        line.strip() for source in (stdout, stderr) for line in source.splitlines()
+        line.strip()
+        for source in (stdout, stderr)
+        for line in source.splitlines()
         if re.search(r"\bwarning\b|^\s*WARN(?:\s|;|\])", line, re.IGNORECASE)
     ]
     log_path = output_dir / "fastchess.log"
     if log_path.is_file():
         warnings.extend(
-            line.strip() for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            line.strip()
+            for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
             if re.search(r"\[WARN\s*\]|\bwarning\b", line, re.IGNORECASE)
         )
+    if returncode != 0:
+        errors.append(f"Fastchess exited with return code {returncode!r}")
     if warnings:
         errors.append(f"Fastchess emitted {len(warnings)} warning(s)")
+
     event_path = output_dir / "events.ndjson"
     events: list[dict[str, object]] = []
     if not event_path.is_file():
         errors.append("Fastchess NDJSON event file is missing")
     else:
-        for line_no, raw in enumerate(event_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        for line_number, raw in enumerate(event_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if not raw.strip():
                 continue
             try:
                 event = json.loads(raw)
             except json.JSONDecodeError as exc:
-                errors.append(f"Malformed NDJSON line {line_no}: {exc.msg}")
+                errors.append(f"Malformed NDJSON line {line_number}: {exc.msg}")
                 continue
             if not isinstance(event, dict) or not isinstance(event.get("event"), str):
-                errors.append(f"Invalid NDJSON event shape at line {line_no}")
+                errors.append(f"Invalid NDJSON event shape at line {line_number}")
                 continue
             events.append(event)
     if not events:
         errors.append("Fastchess NDJSON event stream is empty")
-    tournament_started = [e for e in events if e["event"] == "tournament_started"]
-    tournament_finished = [e for e in events if e["event"] == "tournament_finished"]
+
+    tournament_started = [event for event in events if event["event"] == "tournament_started"]
+    tournament_finished = [event for event in events if event["event"] == "tournament_finished"]
     if len(tournament_started) != 1:
         errors.append(f"Expected one tournament_started event, found {len(tournament_started)}")
     if len(tournament_finished) != 1:
         errors.append(f"Expected one tournament_finished event, found {len(tournament_finished)}")
-    starts = [e for e in events if e["event"] == "game_started"]
-    finishes = [e for e in events if e["event"] == "game_finished"]
-    aborted = [e for e in events if e["event"] == "game_aborted"]
+    finish_reason = tournament_finished[-1].get("reason") if tournament_finished else None
+    if tournament_finished and finish_reason != "completed":
+        errors.append(f"Fastchess tournament did not complete normally: reason={finish_reason!r}")
+
+    starts = [event for event in events if event["event"] == "game_started"]
+    finishes = [event for event in events if event["event"] == "game_finished"]
+    aborted = [event for event in events if event["event"] == "game_aborted"]
     if aborted:
         errors.append(f"Fastchess reported {len(aborted)} aborted game(s)")
+
     starts_by_id: dict[int, dict[str, object]] = {}
-    for e in starts:
-        gid = e.get("game")
-        if not isinstance(gid, int) or gid in starts_by_id:
-            errors.append(f"Invalid or duplicate game_started id {gid!r}")
+    for event in starts:
+        game_id = event.get("game")
+        if not isinstance(game_id, int) or game_id in starts_by_id:
+            errors.append(f"Invalid or duplicate game_started id {game_id!r}")
             continue
-        starts_by_id[gid] = e
-        if {e.get("white"), e.get("black")} != {"PyChess-candidate", "PyChess-baseline"}:
-            errors.append(f"Game {gid} does not contain both expected engines")
+        starts_by_id[game_id] = event
+        if {event.get("white"), event.get("black")} != {"PyChess-candidate", "PyChess-baseline"}:
+            errors.append(f"Game {game_id} does not contain both expected engines")
+        if not isinstance(event.get("start_fen"), str):
+            errors.append(f"Game {game_id} has no start_fen")
+
     finishes_by_id: dict[int, dict[str, object]] = {}
-    for e in finishes:
-        gid = e.get("game")
-        if not isinstance(gid, int) or gid in finishes_by_id:
-            errors.append(f"Invalid or duplicate game_finished id {gid!r}")
+    for event in finishes:
+        game_id = event.get("game")
+        if not isinstance(game_id, int) or game_id in finishes_by_id:
+            errors.append(f"Invalid or duplicate game_finished id {game_id!r}")
             continue
-        finishes_by_id[gid] = e
-        if e.get("pgn_game_id") != gid:
-            errors.append(f"Game {gid} has mismatched PGN game id")
-        if e.get("result") not in ("1-0", "0-1", "1/2-1/2"):
-            errors.append(f"Game {gid} has invalid result {e.get('result')!r}")
-        if e.get("termination") != "normal":
-            errors.append(f"Game {gid} has non-normal termination {e.get('termination')!r}: {e.get('reason', '')}")
+        finishes_by_id[game_id] = event
+        if event.get("pgn_game_id") != game_id:
+            errors.append(f"Game {game_id} has mismatched PGN game id")
+        if event.get("result") not in ("1-0", "0-1", "1/2-1/2"):
+            errors.append(f"Game {game_id} has invalid result {event.get('result')!r}")
+        if event.get("termination") != "normal":
+            errors.append(f"Game {game_id} has non-normal termination {event.get('termination')!r}: {event.get('reason', '')}")
+        plies = event.get("plies")
+        if not isinstance(plies, int) or isinstance(plies, bool) or plies < 1:
+            errors.append(f"Game {game_id} has invalid finished plies value {plies!r}")
+
     if set(starts_by_id) != set(finishes_by_id):
         errors.append("Started and finished game IDs do not match")
     if len(finishes) < 2 or len(finishes) % 2:
         errors.append(f"Expected complete color-swapped pairs; found {len(finishes)} finished games")
+
     total_games = None
     if tournament_started:
-        meta = tournament_started[0]
-        total_games = meta.get("total_games")
-        if not isinstance(total_games, int) or total_games < len(finishes):
+        metadata = tournament_started[0]
+        total_games = metadata.get("total_games")
+        if not isinstance(total_games, int) or isinstance(total_games, bool) or total_games < len(finishes):
             errors.append(f"Invalid tournament total_games value {total_games!r}")
-        if meta.get("sprt") is not True:
+        if metadata.get("sprt") is not True:
             errors.append("Fastchess metadata does not confirm SPRT")
-        if meta.get("engines") != ["PyChess-candidate", "PyChess-baseline"]:
-            errors.append(f"Unexpected Fastchess engine order {meta.get('engines')!r}")
+        if metadata.get("engines") != ["PyChess-candidate", "PyChess-baseline"]:
+            errors.append(f"Unexpected Fastchess engine order {metadata.get('engines')!r}")
+
     rounds: dict[int, list[dict[str, object]]] = {}
-    for e in starts:
-        rnd = e.get("round")
-        if not isinstance(rnd, int):
-            errors.append(f"Invalid round number for game {e.get('game')!r}")
+    for event in starts:
+        round_number = event.get("round")
+        if not isinstance(round_number, int):
+            errors.append(f"Invalid round number for game {event.get('game')!r}")
             continue
-        rounds.setdefault(rnd, []).append(e)
-    for rnd, pair in rounds.items():
+        rounds.setdefault(round_number, []).append(event)
+    for round_number, pair in rounds.items():
         if len(pair) != 2:
-            errors.append(f"Round {rnd} contains {len(pair)} games; expected 2")
+            errors.append(f"Round {round_number} contains {len(pair)} games; expected 2")
             continue
         first, second = sorted(pair, key=lambda item: int(item.get("game", 0)))
         if first.get("white") != second.get("black") or first.get("black") != second.get("white"):
-            errors.append(f"Round {rnd} did not swap engine colors")
+            errors.append(f"Round {round_number} did not swap engine colors")
         if first.get("start_fen") != second.get("start_fen"):
-            errors.append(f"Round {rnd} did not use the same opening for both colors")
-    moves: dict[int, int] = {}
-    for e in events:
-        if e["event"] == "move":
-            gid = e.get("game")
-            if not isinstance(gid, int) or gid not in starts_by_id:
-                errors.append(f"Move event refers to unknown game {gid!r}")
-            elif e.get("legal") is not True:
-                errors.append(f"Game {gid} contains an illegal or unverified move")
-            else:
-                moves[gid] = moves.get(gid, 0) + 1
-    for gid in finishes_by_id:
-        if moves.get(gid, 0) < 1:
-            errors.append(f"Game {gid} finished without a verified legal move")
-    pgn_path = output_dir / "games.pgn"
-    pgn_ids: dict[int, str] = {}
-    if not pgn_path.is_file() or pgn_path.stat().st_size == 0:
-        errors.append("Fastchess PGN file is missing or empty")
-    else:
-        blocks = re.split(r"(?=^\[Event\s)", pgn_path.read_text(encoding="utf-8", errors="replace"), flags=re.MULTILINE)
-        for block in blocks:
-            im = re.search(r'^\[GameId\s+"(\d+)"\]$', block, re.MULTILINE)
-            rm = re.search(r'^\[Result\s+"(1-0|0-1|1/2-1/2)"\]$', block, re.MULTILINE)
-            if not im:
+            errors.append(f"Round {round_number} did not use the same opening for both colors")
+
+    moves_by_game: dict[int, list[dict[str, object]]] = {}
+    for event in events:
+        if event["event"] != "move":
+            continue
+        game_id = event.get("game")
+        if not isinstance(game_id, int) or game_id not in starts_by_id:
+            errors.append(f"Move event refers to unknown game {game_id!r}")
+            continue
+        moves_by_game.setdefault(game_id, []).append(event)
+
+    for game_id, finished in finishes_by_id.items():
+        started = starts_by_id.get(game_id)
+        if started is None:
+            continue
+        expected_plies = finished.get("plies")
+        move_events = moves_by_game.get(game_id, [])
+        if isinstance(expected_plies, int) and not isinstance(expected_plies, bool):
+            observed_ply_numbers = [event.get("ply") for event in move_events]
+            expected_ply_numbers = list(range(1, expected_plies + 1))
+            if observed_ply_numbers != expected_ply_numbers:
+                errors.append(
+                    f"Game {game_id} NDJSON ply sequence {observed_ply_numbers!r} "
+                    f"does not match finished plies 1..{expected_plies}"
+                )
+            if len(move_events) != expected_plies:
+                errors.append(
+                    f"Game {game_id} has {len(move_events)} NDJSON moves but game_finished.plies={expected_plies}"
+                )
+        try:
+            board = chess.Board(started["start_fen"])
+            if not board.is_valid():
+                raise ValueError("starting FEN is not a valid chess position")
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"Game {game_id} has invalid starting FEN: {exc}")
+            continue
+        for expected_ply, move_event in enumerate(move_events, start=1):
+            if move_event.get("legal") is not True:
+                errors.append(f"Game {game_id} ply {expected_ply} is not marked legal by Fastchess")
+            expected_side = "white" if board.turn == chess.WHITE else "black"
+            expected_engine = started.get(expected_side)
+            if move_event.get("ply") != expected_ply:
                 continue
-            gid = int(im.group(1))
-            if gid in pgn_ids:
-                errors.append(f"Duplicate PGN GameId {gid}")
-            elif rm:
-                pgn_ids[gid] = rm.group(1)
-            else:
-                errors.append(f"PGN game {gid} has no valid Result tag")
-        if set(pgn_ids) != set(finishes_by_id):
-            errors.append("PGN GameId set does not match NDJSON finished games")
-        for gid, event in finishes_by_id.items():
-            if pgn_ids.get(gid) != event.get("result"):
-                errors.append(f"PGN result mismatch for game {gid}")
+            if move_event.get("side") != expected_side:
+                errors.append(f"Game {game_id} ply {expected_ply} has incorrect side {move_event.get('side')!r}")
+            if move_event.get("engine") != expected_engine:
+                errors.append(f"Game {game_id} ply {expected_ply} is attributed to the wrong engine")
+            move_text = move_event.get("move")
+            try:
+                if not isinstance(move_text, str):
+                    raise ValueError("missing UCI move")
+                move = chess.Move.from_uci(move_text)
+                if not board.is_legal(move):
+                    raise ValueError(f"illegal UCI move {move_text!r}")
+                board.push(move)
+            except ValueError as exc:
+                errors.append(f"Game {game_id} ply {expected_ply} failed legal replay: {exc}")
+                break
+            resulting_fen = move_event.get("fen")
+            if resulting_fen != board.fen(en_passant="fen"):
+                errors.append(f"Game {game_id} ply {expected_ply} FEN does not match the replayed move")
+
+    pgn_path = output_dir / "games.pgn"
+    pgn_games, pgn_errors = _parse_uci_pgn_file(pgn_path)
+    errors.extend(pgn_errors)
+    if set(pgn_games) != set(finishes_by_id):
+        errors.append("PGN GameId set does not match NDJSON finished games")
+    for game_id, finished in finishes_by_id.items():
+        pgn_game = pgn_games.get(game_id)
+        started = starts_by_id.get(game_id)
+        if pgn_game is None or started is None:
+            continue
+        headers = pgn_game["headers"]
+        pgn_moves = pgn_game["moves"]
+        expected_plies = finished.get("plies")
+        if headers.get("Result") != finished.get("result"):
+            errors.append(f"PGN result mismatch for game {game_id}")
+        if headers.get("Termination") != "normal":
+            errors.append(f"PGN game {game_id} has non-normal Termination header")
+        if headers.get("FEN") != started.get("start_fen"):
+            errors.append(f"PGN starting FEN does not match game_started for game {game_id}")
+        if pgn_game["headers"].get("White") != started.get("white") or pgn_game["headers"].get("Black") != started.get("black"):
+            errors.append(f"PGN engine colors do not match game_started for game {game_id}")
+        if isinstance(expected_plies, int) and len(pgn_moves) != expected_plies:
+            errors.append(f"PGN game {game_id} has {len(pgn_moves)} moves but finished plies={expected_plies}")
+        event_moves = [event.get("move") for event in moves_by_game.get(game_id, [])]
+        if pgn_moves != event_moves:
+            errors.append(f"PGN move sequence does not match NDJSON for game {game_id}")
+        try:
+            replay_board = chess.Board(started["start_fen"])
+            for ply, move_text in enumerate(pgn_moves, start=1):
+                move = chess.Move.from_uci(move_text)
+                if not replay_board.is_legal(move):
+                    raise ValueError(f"illegal move {move_text!r}")
+                replay_board.push(move)
+        except (TypeError, ValueError) as exc:
+            errors.append(f"PGN game {game_id} has illegal move sequence at ply {ply}: {exc}")
+    sprt = parse_sprt_summary(stdout)
+    sprt["tournament_finish_reason"] = finish_reason
     if isinstance(total_games, int) and len(finishes) < total_games and sprt["decision"] not in ("h0_accepted", "h1_accepted"):
         errors.append(f"Tournament stopped after {len(finishes)} of {total_games} scheduled games without an SPRT boundary")
+    if finish_reason != "completed" and sprt["decision"] in ("h0_accepted", "h1_accepted"):
+        errors.append("An SPRT boundary cannot be used because the tournament did not finish normally")
     return {
         "measurement_valid": not errors,
         "validation_status": "valid" if not errors else "invalid",
@@ -403,12 +586,11 @@ def validate_fastchess_result(output_dir: Path, *, returncode: int | None, stdou
         "games_finished": len(finishes),
         "scheduled_games": total_games,
         "rounds_completed": len(rounds),
-        "game_results": {str(gid): e.get("result") for gid, e in finishes_by_id.items()},
-        "game_terminations": {str(gid): e.get("termination") for gid, e in finishes_by_id.items()},
+        "game_results": {str(game_id): event.get("result") for game_id, event in finishes_by_id.items()},
+        "game_terminations": {str(game_id): event.get("termination") for game_id, event in finishes_by_id.items()},
+        "move_counts": {str(game_id): len(moves_by_game.get(game_id, [])) for game_id in starts_by_id},
         "sprt": sprt,
-        "sprt_note": "No parseable LLR summary; no strength decision" if sprt["decision"] == "unavailable" else None,
     }
-
 
 def run_experiment(command: list[str], output_dir: Path, timeout_seconds: int) -> dict[str, object]:
     output_dir.mkdir(parents=True, exist_ok=True)
