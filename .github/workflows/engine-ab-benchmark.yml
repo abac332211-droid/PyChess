@@ -134,7 +134,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-engine-ab-${{ github.sha }}-pr23
+          name: pychess-engine-ab-${{ github.sha }}-${{ inputs.baseline_sha || 'pr23' }}
           path: artifacts/engine-ab/
           if-no-files-found: warn
           retention-days: 30
