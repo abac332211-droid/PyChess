@@ -31,10 +31,10 @@ on:
         type: string
         default: 10+0.1
       opening_seed:
-        description: Reproducible seed for opening generation and order
+        description: Reproducible decimal seed for opening generation and order
         required: true
-        type: number
-        default: 20261214
+        type: string
+        default: "20261214"
       elo1:
         description: Upper SPRT hypothesis in Elo (candidate is H1)
         required: true
@@ -134,7 +134,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-engine-ab-${{ github.sha }}-${{ inputs.baseline_sha || 'pr23' }}
+          name: pychess-engine-ab-${{ inputs.candidate_sha || github.sha }}-${{ inputs.baseline_sha || 'pr23' }}
           path: artifacts/engine-ab/
           if-no-files-found: warn
           retention-days: 30
