@@ -497,7 +497,7 @@ function groupedArrowMoves(moves) {
 function drawArrows() {
   arrowsEl.innerHTML = "";
   const visible = state.arrowsVisible && state.mode === "teach";
-  const bestMoveVisible = Boolean(state.bestMoveResult && state.mode === "teach");
+  const bestMoveVisible = Boolean(state.bestMoveResult);
   const overlayVisible = visible || bestMoveVisible;
   arrowLayer.style.display = overlayVisible ? "block" : "none";
   arrowLayer.style.visibility = overlayVisible ? "visible" : "hidden";
@@ -611,27 +611,19 @@ function updateArrowToggle() {
   button.disabled = state.mode !== "teach" || state.moves.length === 0;
   drawArrows();
   drawBestMoveArrow();
-  if (state.mode !== "teach") {
-    arrowsEl.style.display = "none";
-    bestMoveLayer.innerHTML = "";
-    arrowLayer.style.display = "none";
-    arrowLayer.style.visibility = "hidden";
-    arrowLayer.setAttribute("visibility", "hidden");
-    arrowLayer.setAttribute("aria-hidden", "true");
-  }
 }
 function updateBestMoveButton() {
   const button = $("best-move-button");
   if (!button) return;
   button.textContent = state.bestMoveBusy ? "إلغاء تحليل أفضل نقلة" : "تحليل أفضل نقلة للموقف";
   button.setAttribute("aria-pressed", String(state.bestMoveBusy));
-  button.disabled = state.mode !== "teach" || (state.busy && !state.bestMoveBusy);
+  button.disabled = state.busy && !state.bestMoveBusy;
 }
 function drawBestMoveArrow() {
   if (!bestMoveLayer) return;
   bestMoveLayer.innerHTML = "";
   const result = state.bestMoveResult;
-  if (state.mode !== "teach" || !result || !result.from || !result.to) return;
+  if (!result || !result.from || !result.to) return;
   const a = coord(result.from);
   const b = coord(result.to);
   const dx = b.x - a.x;
@@ -825,7 +817,6 @@ function setPieceAnalysisInactive(message) {
 }
 
 async function analyzeBestMove() {
-  if (state.mode !== "teach") return;
   if (state.bestMoveBusy) {
     cancelActiveRequest();
     clearBestMove("تم إلغاء تحليل أفضل نقلة.");
@@ -1211,7 +1202,7 @@ async function playMove(uci) {
     }
     setPieceAnalysisInactive(state.gameStatus
       ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
-      : "اللعب مستمر؛ انتقل إلى وضع التعلم والتحليل لفحص نقلات قطعة محددة.");
+      : "اللعب مستمر؛ تحليل أفضل نقلة متاح من الزر المستقل.");
     renderClaimOptions(state.claimOptions);
     renderBoard();
     persistGameState();
@@ -1237,6 +1228,7 @@ async function undoLastTurn() {
       state.history.length === 0) return;
 
   state.statusRequestId += 1;
+  clearBestMove();
   const request = ++state.requestId;
   const fenAtStart = state.fen;
   const modeAtStart = state.mode;
@@ -1470,6 +1462,7 @@ async function claimDraw() {
     state.claimOptions = [];
     renderClaimOptions([]);
     setPieceAnalysisInactive("انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط.");
+    clearBestMove();
     $("status").textContent = result.message || terminalStatusText(result.status);
     renderBoard();
   } catch (error) {
@@ -1496,18 +1489,18 @@ function setMode(mode) {
     ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
     : "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
   clearBestMove();
-  $("best-move-panel").hidden = mode !== "teach";
+  $("best-move-panel").hidden = false;
   $("mode-teach").classList.toggle("active", mode === "teach");
   $("mode-play").classList.toggle("active", mode === "play");
   $("mode-teach").setAttribute("aria-pressed", String(mode === "teach"));
   $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
-  $("board-title").textContent = mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
+  $("board-title").textContent = mode === "teach" ? "دراسة وضعية" : "اللعب والتحليل";
   $("play-help").hidden = mode !== "play";
-  $("depth-settings").hidden = mode === "play";
+  $("depth-settings").hidden = false;
   state.claimOptions = [];
   $("status").textContent = mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
-    : "أنت تلعب بالأبيض؛ اختر قطعة ثم مربعًا قانونيًا";
+    : "أنت تلعب بالأبيض؛ يمكنك تحليل أفضل نقلة من الزر المستقل دون تنفيذها."; 
   renderClaimOptions([]);
   updateArrowToggle();
   updateBestMoveButton();
@@ -1536,7 +1529,7 @@ function resetBoard() {
   clearBestMove();
   $("status").textContent = state.mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
-    : "مباراة جديدة؛ أنت تلعب بالأبيض";
+    : "مباراة جديدة؛ يمكنك تحليل أفضل نقلة قبل اللعب أو أثناءه";
   updateArrowToggle();
   renderClaimOptions([]);
   renderBoard();

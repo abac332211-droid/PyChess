@@ -1377,14 +1377,33 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
-            # Verify opponent-level choice is independent from educational depth.
+            # Full-position analysis stays available as a separate, non-playing
+            # action while the user is in live play mode.
             start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
                 {"fen": start_fen},
             )
             assert page.locator("#opponent-level").is_visible()
-            assert page.locator("#depth-settings").is_hidden()
+            assert page.locator("#depth-settings").is_visible()
+            assert page.locator("#best-move-panel").is_visible()
+            page.locator("#depth").select_option("2")
+            page.locator("#best-move-button").click()
+            page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
+            wait_analysis(page)
+            in_play_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert in_play_analysis["bestMoveResult"]["uci"], in_play_analysis
+            assert in_play_analysis["fen"] == start_fen, in_play_analysis
+            assert in_play_analysis["history"] == [], in_play_analysis
+            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
+            evidence["best_move_analysis_during_play"] = {
+                "separate_button_visible": True,
+                "board_fen_unchanged": True,
+                "history_unchanged": True,
+                "recommendation_arrow_visible": True,
+                "depth_selector_visible": True
+            }
             page.locator("#opponent-level").select_option("1")
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
@@ -1399,7 +1418,8 @@ def main():
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
             evidence["opponent_level_separate_from_analysis_depth"] = {
                 "level": level_snapshot["opponentLevel"],
-                "depth_selector_hidden_during_play": True,
+                "depth_selector_visible_during_play": True,
+                "analysis_did_not_change_opponent_level": True,
                 "history_plies": len(level_snapshot["history"]),
             }
             assert page.locator("#undo-move").is_enabled()

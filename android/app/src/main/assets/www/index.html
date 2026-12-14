@@ -11,7 +11,7 @@
     <div class="brand-mark" aria-hidden="true">♞</div>
     <div class="brand-copy">
       <h1>PyChess <span>الأسهم التعليمية</span></h1>
-      <p>حلّل الوضعية كاملة أو نقلات القطعة المحددة من محرك PyChess نفسه</p>
+      <p>العب ضد المحرك، واطلب تحليل أفضل نقلة للموقف الحالي دون مغادرة اللعب</p>
     </div>
     <div class="engine-state"><span class="online-dot"></span> محرك PyChess عبر UCI</div>
   </header>
@@ -23,7 +23,7 @@
           <h2 id="board-title">الوضع التعليمي</h2>
           <p id="status" role="status">اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها</p>
           <p id="storage-warning" class="warning storage-warning" role="alert" hidden></p>
-          <p class="scope-note">الأسهم تقارن النقلات القانونية للقطعة المحددة فقط؛ الأخضر يعني «أفضل نقلة لهذه القطعة ضمن التحليل الحالي»، وليس أفضل نقلة للموقف كله. قد يتغير الحكم مع زيادة عمق البحث.</p>
+          <p class="scope-note">في الدراسة، تقارن الأسهم نقلات القطعة المحددة فقط. أما زر «أفضل نقلة» فيحلل الموقف كاملًا بصورة مستقلة، ولا ينفّذ أي نقلة.</p>
         </div>
         <div class="board-actions">
           <button id="toggle-arrows" class="button secondary" type="button" disabled>إخفاء الأسهم</button>
@@ -53,12 +53,15 @@
 
     <aside class="side-panel">
       <div class="mode-switch" role="group" aria-label="وضع التشغيل">
-        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">تعلم وتحليل</button>
-        <button id="mode-play" class="mode" type="button" aria-pressed="false">لعب عادي</button>
+        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">دراسة وضعية</button>
+        <button id="mode-play" class="mode" type="button" aria-pressed="false">اللعب والتحليل</button>
       </div>
 
       <div id="depth-settings" class="settings-row">
-        <label for="depth">عمق التحليل</label>
+        <div class="settings-copy">
+          <label for="depth">عمق بحث المحرك</label>
+          <p class="settings-note">لا يغيّر مستوى المنافس في وضع اللعب</p>
+        </div>
         <select id="depth">
           <option value="2">2 — سريع</option>
           <option value="3" selected>3 — متوازن</option>
@@ -70,9 +73,9 @@
       <section id="best-move-panel" class="panel-block best-move-panel">
         <div class="panel-title">
           <h2>أفضل نقلة للموقف كله</h2>
-          <span class="best-move-scope">بحث كامل</span>
+          <span class="best-move-scope">بحث كامل · إجراء مستقل</span>
         </div>
-        <p class="best-move-intro">يبحث المحرك في جميع النقلات القانونية، ثم يعرض شرحًا عربيًا للأسباب التكتيكية التي أمكن التحقق منها وتسلسل الرد المتوقع. لا ينفّذ النقلة تلقائيًا.</p>
+        <p class="best-move-intro">هذا زر مستقل لتحليل أفضل نقلة للموقف كاملًا في الدراسة أو أثناء اللعب. يعرض نتيجة المحرك وخطه وشرح الوقائع المثبتة، ولا ينفّذ النقلة ولا يغيّر سجل المباراة.</p>
         <button id="best-move-button" class="button best-move-button" type="button">تحليل أفضل نقلة للموقف</button>
         <div id="best-move-result" class="best-move-result empty" role="status" aria-live="polite">
           اضغط لعرض أفضل نقلة، ولماذا اختارها المحرك، وما الذي يتوقعه في الردود التالية.
@@ -114,7 +117,7 @@
 
       <section id="play-help" class="panel-block play-help" hidden>
         <h2>طريقة اللعب</h2>
-        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد المنافس الأسود وفق المستوى المختار. مستوى المنافس مستقل عن عمق التحليل التعليمي. يحتفظ التطبيق بتاريخ النقلات للتحقق من التكرار.</p>
+        <p>أنت تلعب بالأبيض. اختر قطعة ثم مربعًا قانونيًا لنقلها؛ يرد المنافس الأسود وفق المستوى المختار. يمكنك أثناء اللعب طلب تحليل أفضل نقلة من الزر المستقل؛ التحليل لا ينفّذ النقلة ولا يغيّر سجل المباراة. مستوى المنافس مستقل عن عمق البحث.</p>
         <div class="opponent-level-row">
           <label for="opponent-level">مستوى المنافس</label>
           <select id="opponent-level" aria-describedby="opponent-level-note">
