@@ -331,9 +331,13 @@ def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[
         movetext = re.sub(r"\{[^}]*\}", " ", movetext, flags=re.DOTALL)
         movetext = re.sub(r"(?m);[^\r\n]*", " ", movetext)
         moves: list[str] = []
+        movetext_results: list[str] = []
         for raw_token in movetext.split():
             token = re.sub(r"^\d+\.(?:\.\.)?", "", raw_token)
-            if not token or token in result_tokens or token.startswith("$"):
+            if not token or token.startswith("$"):
+                continue
+            if token in result_tokens:
+                movetext_results.append(token)
                 continue
             if token in {"!", "?", "!!", "??", "!?", "?!"}:
                 continue
@@ -348,7 +352,9 @@ def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[
             ply_count = -1
         if ply_count != len(moves):
             errors.append(f"PGN game {game_id} PlyCount header {ply_count} does not match {len(moves)} movetext moves")
-        games[game_id] = {"headers": headers, "moves": moves, "block_index": block_index}
+        if len(movetext_results) != 1:
+            errors.append(f"PGN game {game_id} must contain exactly one movetext result token")
+        games[game_id] = {"headers": headers, "moves": moves, "movetext_result": movetext_results[-1] if movetext_results else None, "block_index": block_index}
     if not games:
         errors.append("PGN contains no parseable games")
     return games, errors
@@ -549,8 +555,8 @@ def validate_fastchess_result(
         headers = pgn_game["headers"]
         pgn_moves = pgn_game["moves"]
         expected_plies = finished.get("plies")
-        if headers.get("Result") != finished.get("result"):
-            errors.append(f"PGN result mismatch for game {game_id}")
+        if headers.get("Result") != finished.get("result") or pgn_game.get("movetext_result") != finished.get("result"):
+            errors.append(f"PGN header/movetext result mismatch for game {game_id}")
         if headers.get("Termination") != "normal":
             errors.append(f"PGN game {game_id} has non-normal Termination header")
         if headers.get("FEN") != started.get("start_fen"):
