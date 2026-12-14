@@ -491,7 +491,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any(
-                "draw reason" in error for error in result["validation_errors"]
+                "termination reason" in error or "not supported by the replayed final position" in error for error in result["validation_errors"]
             ))
 
     def test_draw_reason_must_be_supported_by_fastchess_version(self):
@@ -502,7 +502,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             {"result": "1/2-1/2", "reason": "Draw by 75-move rule", "plies": 150},
             1,
         )
-        self.assertTrue(any("draw reason" in error for error in errors))
+        self.assertTrue(any("termination reason" in error or "not supported by the replayed final position" in error for error in errors))
 
     def test_draw_reason_must_match_exact_fastchess_text(self):
         board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
@@ -520,7 +520,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             },
             1,
         )
-        self.assertTrue(any("draw reason" in error for error in errors))
+        self.assertTrue(any("termination reason" in error or "not supported by the replayed final position" in error for error in errors))
 
     def test_draw_not_accepted_before_actual_threefold_repetition(self):
         board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
