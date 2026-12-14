@@ -536,7 +536,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             {"result": "1/2-1/2", "reason": "Draw by 3-fold repetition", "plies": 7},
             1,
         )
-        self.assertTrue(any("draw reason" in error for error in errors))
+        self.assertTrue(any("not supported by the replayed final position" in error for error in errors))
 
     def test_draw_not_accepted_before_actual_fifty_move_threshold(self):
         board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 99 50")
@@ -547,7 +547,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             {"result": "1/2-1/2", "reason": "Draw by fifty moves rule", "plies": 99},
             1,
         )
-        self.assertTrue(any("draw reason" in error for error in errors))
+        self.assertTrue(any("not supported by the replayed final position" in error for error in errors))
 
     def test_actual_fifty_move_threshold_matches_fastchess_reason(self):
         board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 100 51")
@@ -616,7 +616,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             },
             1,
         )
-        self.assertTrue(any("draw reason" in error for error in errors))
+        self.assertTrue(any("not supported by the replayed final position" in error for error in errors))
 
     def test_replayed_checkmate_with_matching_result_is_valid(self):
         with tempfile.TemporaryDirectory() as temp:
