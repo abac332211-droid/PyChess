@@ -641,6 +641,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--alpha", type=float, default=0.05)
     parser.add_argument("--beta", type=float, default=0.05)
     parser.add_argument("--timeout-minutes", type=int, default=150)
+    parser.add_argument("--smoke-test", action="store_true", help="Mark this run as operational smoke only; never infer strength")
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/engine-ab"))
     return parser.parse_args()
 
@@ -738,6 +739,8 @@ def main() -> int:
             "variants_per_family": OPENING_VARIANTS_PER_FAMILY,
             "engine_order": ["candidate", "baseline"],
             "rounds_per_experiment": args.rounds,
+            "smoke_test": args.smoke_test,
+            "minimum_rounds_for_strength_evaluation": 20,
             "games_per_round": 2,
             "color_swap": "Fastchess default paired repeat; -noswap is not set",
             "concurrency": 1,
@@ -821,8 +824,22 @@ def main() -> int:
         failed = True
     experiments = report.get("experiments", {})
     all_valid = len(experiments) == 2 and all(bool(item.get("measurement_valid")) for item in experiments.values())
+    decision_logic_changed_flag = bool(decision_changed)
+    strength_exclusion_reasons: list[str] = []
+    if args.smoke_test:
+        strength_exclusion_reasons.append("smoke_test_run")
+    if args.rounds < 20:
+        strength_exclusion_reasons.append("rounds_below_20")
+    if not decision_logic_changed_flag:
+        strength_exclusion_reasons.append("no_engine_decision_logic_files_changed")
+    strength_eligible = all_valid and not strength_exclusion_reasons
     report["measurement_status"] = "valid" if all_valid else "invalid"
-    report["strength_status"] = summarize_strength_status(experiments, all_valid)
+    report["strength_eligible"] = strength_eligible
+    report["strength_eligibility_reasons"] = strength_exclusion_reasons
+    report["strength_status"] = summarize_strength_status(
+        experiments, all_valid, smoke_test=args.smoke_test,
+        decision_logic_changed=decision_logic_changed_flag, rounds=args.rounds,
+    )
     report_path = output_dir / "engine-ab-report.json"
     report_path.write_text(
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -835,6 +852,8 @@ def main() -> int:
         "decision_logic_files_changed": decision_changed,
         "fastchess_version": version,
         "measurement_status": report["measurement_status"],
+        "strength_eligible": report["strength_eligible"],
+        "strength_eligibility_reasons": report["strength_eligibility_reasons"],
         "strength_status": report["strength_status"],
         "experiments": report["experiments"],
         "report": str(report_path),
