@@ -443,7 +443,7 @@ def validate_replayed_game_outcome(
 
         draw_reason_checks = (
             (board.is_stalemate(), r"\bstalemate\b"),
-            (board.is_insufficient_material(), r"\binsufficient material\b"),
+            (board.is_insufficient_material(), r"\binsufficient (?:mating )?material\b"),
             (board.is_seventyfive_moves(), r"\b(?:75|seventy[ -]five)[ -]?moves?(?: rule)?\b"),
             (board.is_fivefold_repetition(), r"\b(?:5[ -]?fold|fivefold) repetition\b"),
             (board.can_claim_fifty_moves(), r"\b(?:50|fifty)[ -]?moves?(?: rule)?\b"),
@@ -458,7 +458,10 @@ def validate_replayed_game_outcome(
             and isinstance(plies, int)
             and not isinstance(plies, bool)
             and plies >= 400
-            and re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\b", reason_text)
+            and (
+                reason_text == "draw by adjudication"
+                or re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\b", reason_text)
+            )
         )
         if expected_result == "1/2-1/2" and not reason_matches_draw and not move_limit_draw:
             errors.append(
@@ -466,23 +469,17 @@ def validate_replayed_game_outcome(
             )
         return errors
 
-    # Fastchess can also award a decisive result on an explicit resignation,
-    # or a draw when the configured 200-full-move cap is reached.
-    resignation = re.fullmatch(r"(white|black) resigns", reason_text)
-    if resignation:
-        expected_result = "0-1" if resignation.group(1) == "white" else "1-0"
-        if result != expected_result:
-            errors.append(
-                f"Game {game_id} result {result!r} conflicts with {reason!r}"
-            )
-        return errors
-
+    # This harness configures Fastchess -maxmoves 200; its draw adjudication
+    # event is named 'Draw by adjudication' and fires after 400 plies.
     move_limit_draw = (
         result == "1/2-1/2"
         and isinstance(plies, int)
         and not isinstance(plies, bool)
         and plies >= 400
-        and re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\b", reason_text)
+        and (
+            reason_text == "draw by adjudication"
+            or re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\b", reason_text)
+        )
     )
     if move_limit_draw:
         return errors
