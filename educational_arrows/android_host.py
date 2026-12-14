@@ -24,6 +24,8 @@ _SERVER_LOCK = threading.Lock()
 _HTTPD = None
 _HTTP_THREAD = None
 _ORIGINAL_ENSURE_STARTED = app.EngineBridge._ensure_started
+_PREVIOUS_HANDSHAKE_TIMEOUT = None
+_ANDROID_HANDSHAKE_TIMEOUT = 60.0
 
 
 class _QueueReader:
@@ -209,7 +211,26 @@ def start(web_root: str, port: int = 18765) -> str:
 
         app.WEB_ROOT = root
         app.EngineBridge._ensure_started = _ensure_started_in_process
-        httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
+        previous_handshake_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
+        app.ENGINE.HANDSHAKE_TIMEOUT = max(
+            previous_handshake_timeout, _ANDROID_HANDSHAKE_TIMEOUT
+        )
+        try:
+            # Do not expose a healthy HTTP host before its embedded UCI engine
+            # has completed the protocol handshake. The Android emulator uses
+            # software CPU emulation, so its cold Python-engine startup needs a
+            # larger bounded handshake window than desktop subprocess startup.
+            app.ENGINE._ensure_started()
+            httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
+        except Exception:
+            try:
+                app.ENGINE.close()
+            except Exception:
+                pass
+            app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+            app.ENGINE.HANDSHAKE_TIMEOUT = previous_handshake_timeout
+            raise
+        _PREVIOUS_HANDSHAKE_TIMEOUT = previous_handshake_timeout
         httpd.daemon_threads = True
         thread = threading.Thread(
             target=httpd.serve_forever,
@@ -231,7 +252,13 @@ def stop():
     if httpd is not None:
         httpd.shutdown()
         httpd.server_close()
-    app.ENGINE.close()
-    app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+    try:
+        app.ENGINE.close()
+    finally:
+        app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+        global _PREVIOUS_HANDSHAKE_TIMEOUT
+        if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
+            app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
+            _PREVIOUS_HANDSHAKE_TIMEOUT = None
     if thread is not None and thread is not threading.current_thread():
         thread.join(timeout=2.0)
