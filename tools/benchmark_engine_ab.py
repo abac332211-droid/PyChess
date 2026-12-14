@@ -10,6 +10,8 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import random
+import chess
 import os
 import platform
 from pathlib import Path
@@ -23,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pychess_engine.position import Position, uci_to_move
+from pychess_engine.position import Position
 
 
 # Twenty fixed, independently named legal opening lines. They are converted to
@@ -50,6 +52,10 @@ OPENINGS = (
     ("four-knights", ("e2e4", "e7e5", "g1f3", "b8c6", "b1c3", "g8f6", "f1b5", "f8b4", "e1g1", "e8g8")),
     ("petrov", ("e2e4", "e7e5", "g1f3", "g8f6", "f3e5", "d7d6", "e5f3", "f6e4", "d2d4", "d6d5")),
 )
+
+DEFAULT_BASELINE_SHA = "42e99cab2a90f3207ee4165577f9624491db5a9a"
+DEFAULT_OPENING_SEED = 20261214
+OPENING_VARIANTS_PER_FAMILY = 16
 
 STRENGTH_FILES = (
     "pychess_engine/book.py",
@@ -100,30 +106,76 @@ def resolve_commit(value: str) -> str:
     return resolved
 
 
-def build_opening_epd() -> tuple[list[str], list[dict[str, object]]]:
+def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list[dict[str, object]]]:
+    """Build a deterministic 320-position EPD suite checked by python-chess and PyChess."""
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2**63 - 1:
+        raise ValueError("opening seed must be an integer in [0, 2**63-1]")
     epd_lines: list[str] = []
     metadata: list[dict[str, object]] = []
-    for name, moves in OPENINGS:
-        pos = Position()
+    seen: set[str] = set()
+    for family_name, moves in OPENINGS:
+        base = chess.Board()
         for ply, token in enumerate(moves, start=1):
-            move = uci_to_move(pos, token)
-            if move is None:
-                raise ValueError(f"Opening {name!r} contains illegal move {token!r} at ply {ply}")
-            pos.make_move(move)
-        fields = pos.to_fen().split()
-        if len(fields) != 6:
-            raise ValueError(f"Position produced malformed six-field FEN for opening {name!r}")
-        epd_lines.append(" ".join(fields[:4]))
-        metadata.append({
-            "name": name,
-            "opening_moves_uci": list(moves),
-            "fen": pos.to_fen(),
-            "epd": epd_lines[-1],
-        })
-    if len(epd_lines) != len(OPENINGS) or len(set(epd_lines)) != len(epd_lines):
-        raise ValueError("Opening set must contain 20 unique validated positions")
+            try:
+                move = chess.Move.from_uci(token)
+            except ValueError as exc:
+                raise ValueError(f"Opening {family_name!r} has malformed UCI move {token!r} at ply {ply}") from exc
+            if move not in base.legal_moves:
+                raise ValueError(f"Opening {family_name!r} contains illegal move {token!r} at ply {ply}")
+            base.push(move)
+        if not base.is_valid() or base.is_game_over(claim_draw=True):
+            raise ValueError(f"Opening family {family_name!r} reaches an invalid or terminal position")
+        for variant in range(OPENING_VARIANTS_PER_FAMILY):
+            accepted = False
+            for retry in range(100):
+                board = base.copy(stack=False)
+                material = f"{seed}:{family_name}:{variant}:{retry}".encode("utf-8")
+                local_seed = int.from_bytes(hashlib.sha256(material).digest()[:8], "big")
+                rng = random.Random(local_seed)
+                extra_plies = 0 if variant == 0 else 2 + (variant % 5) + (retry % 3)
+                extra_moves: list[str] = []
+                for _ in range(extra_plies):
+                    legal_continuations = []
+                    for candidate_move in list(board.legal_moves):
+                        probe = board.copy(stack=False)
+                        probe.push(candidate_move)
+                        if not probe.is_game_over(claim_draw=True):
+                            legal_continuations.append(candidate_move)
+                    if not legal_continuations:
+                        break
+                    selected = rng.choice(legal_continuations)
+                    extra_moves.append(selected.uci())
+                    board.push(selected)
+                if not board.is_valid() or board.is_game_over(claim_draw=True):
+                    continue
+                fen = board.fen(en_passant="fen")
+                fields = fen.split()
+                if len(fields) != 6:
+                    raise ValueError(f"Malformed six-field FEN in opening {family_name!r}")
+                epd = " ".join(fields[:4])
+                if epd in seen:
+                    continue
+                engine_position = Position(fen, strict_fen=True)
+                if engine_position.to_fen() != fen:
+                    raise ValueError(f"PyChess FEN round-trip changed {family_name!r}")
+                seen.add(epd)
+                epd_lines.append(epd)
+                metadata.append({
+                    "name": f"{family_name}-v{variant:02d}",
+                    "opening_family": family_name,
+                    "opening_moves_uci": list(moves),
+                    "variant_moves_uci": extra_moves,
+                    "fen": fen,
+                    "epd": epd,
+                })
+                accepted = True
+                break
+            if not accepted:
+                raise ValueError(f"Could not generate unique {family_name!r} variant {variant}")
+    expected = len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY
+    if len(epd_lines) != expected or len(set(epd_lines)) != expected:
+        raise ValueError(f"Expected exactly {expected} unique legal openings")
     return epd_lines, metadata
-
 
 def _hash_files(root: Path, relative_paths: tuple[str, ...]) -> str:
     digest = hashlib.sha256()
@@ -255,8 +307,8 @@ def main() -> int:
             )
         if _run_git("status", "--porcelain", "--untracked-files=no"):
             raise ValueError("Tracked working-tree changes are present; use a clean candidate checkout")
-        if args.rounds < 2 or args.rounds > 10_000:
-            raise ValueError("--rounds must be in [2, 10000]")
+        if args.rounds < 2 or args.rounds > len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY:
+            raise ValueError(f"--rounds must be in [2, {len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY}]")
         if args.nodes_per_move < 1_000:
             raise ValueError("--nodes-per-move must be at least 1000")
         if args.hash_mb < 1 or args.hash_mb > 4096:
@@ -267,8 +319,10 @@ def main() -> int:
             raise ValueError("--elo0 must be lower than --elo1")
         if not (0 < args.alpha < 1 and 0 < args.beta < 1):
             raise ValueError("--alpha and --beta must be strictly between 0 and 1")
-        if args.timeout_minutes < 1 or args.timeout_minutes > 360:
-            raise ValueError("--timeout-minutes must be in [1, 360]")
+        if args.timeout_minutes < 1 or args.timeout_minutes > 150:
+            raise ValueError("--timeout-minutes must be in [1, 150]")
+        if args.opening_seed < 0 or args.opening_seed > 2**63 - 1:
+            raise ValueError("--opening-seed must be in [0, 2**63-1]")
         fastchess = args.fastchess.resolve()
         if not fastchess.is_file():
             raise FileNotFoundError(f"Fastchess binary not found: {fastchess}")
@@ -284,7 +338,7 @@ def main() -> int:
     relevant_changed = sorted(set(changed_files).intersection(STRENGTH_FILES))
     decision_changed = sorted(set(changed_files).intersection(DECISION_FILES))
     runtime_changed = sorted(set(changed_files).intersection({"pychess_engine/uci.py", "engine.py"}))
-    epd_lines, opening_metadata = build_opening_epd()
+    epd_lines, opening_metadata = build_opening_epd(args.opening_seed)
     opening_payload = ("\n".join(epd_lines) + "\n").encode("utf-8")
     opening_sha256 = hashlib.sha256(opening_payload).hexdigest()
 
