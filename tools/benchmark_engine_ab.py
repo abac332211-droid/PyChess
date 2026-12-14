@@ -422,6 +422,38 @@ def is_valid_maxmoves_adjudication(finished: dict[str, object]) -> bool:
         and reason.strip().casefold() == "draw by adjudication"
     )
 
+
+def is_fastchess_insufficient_material(board: chess.Board) -> bool:
+    """Mirror Fastchess v1.8.3-alpha Board::isInsufficientMaterial exactly."""
+    piece_count = len(board.piece_map())
+    if piece_count == 2:
+        return True
+    if piece_count == 3:
+        return any(
+            board.pieces(piece_type, color)
+            for piece_type in (chess.BISHOP, chess.KNIGHT)
+            for color in (chess.WHITE, chess.BLACK)
+        )
+    if piece_count == 4:
+        white_bishops = board.pieces(chess.BISHOP, chess.WHITE)
+        black_bishops = board.pieces(chess.BISHOP, chess.BLACK)
+
+        def same_square_color(squares) -> bool:
+            values = {
+                (chess.square_file(square) + chess.square_rank(square)) & 1
+                for square in squares
+            }
+            return len(values) == 1
+
+        if white_bishops and black_bishops:
+            if same_square_color((next(iter(white_bishops)), next(iter(black_bishops)))):
+                return True
+        if len(white_bishops) == 2 and same_square_color(white_bishops):
+            return True
+        if len(black_bishops) == 2 and same_square_color(black_bishops):
+            return True
+    return False
+
 def validate_replayed_game_outcome(
     board: chess.Board, finished: dict[str, object], game_id: int
 ) -> list[str]:
@@ -445,7 +477,7 @@ def validate_replayed_game_outcome(
         else:
             expected_result = "1/2-1/2"
             expected_reason = "draw by fifty moves rule"
-    elif board.is_insufficient_material():
+    elif is_fastchess_insufficient_material(board):
         expected_result = "1/2-1/2"
         expected_reason = "draw by insufficient mating material"
     elif board.is_repetition(3):
