@@ -145,76 +145,32 @@ def _changed_files(baseline_sha: str, candidate_sha: str) -> list[str]:
 
 
 def build_fastchess_command(
-    fastchess: Path,
-    python_executable: str,
-    baseline_dir: Path,
-    candidate_dir: Path,
-    opening_file: Path,
-    output_dir: Path,
-    *,
-    mode: str,
-    rounds: int,
-    nodes_per_move: int,
-    time_control: str,
-    hash_mb: int,
-    elo0: float,
-    elo1: float,
-    alpha: float,
-    beta: float,
+    fastchess: Path, python_executable: str, baseline_dir: Path, candidate_dir: Path,
+    opening_file: Path, output_dir: Path, *, mode: str, rounds: int, nodes_per_move: int,
+    time_control: str, hash_mb: int, elo0: float, elo1: float, alpha: float, beta: float,
+    opening_seed: int = 20261214,
 ) -> list[str]:
     if mode not in ("fixed_nodes", "fixed_time"):
         raise ValueError(f"Unsupported experiment mode: {mode}")
-    command = [
-        str(fastchess),
-        "-engine",
-        f"cmd={python_executable}",
-        'args="engine.py"',
-        f"dir={baseline_dir}",
-        "name=PyChess-baseline",
-    ]
-    if mode == "fixed_nodes":
-        command.append(f"nodes={nodes_per_move}")
-    command.extend([
-        "-engine",
-        f"cmd={python_executable}",
-        'args="engine.py"',
-        f"dir={candidate_dir}",
-        "name=PyChess-candidate",
-    ])
-    if mode == "fixed_nodes":
-        command.append(f"nodes={nodes_per_move}")
-
-    shared_options = [
-        f"option.Hash={hash_mb}",
-        "option.OwnBook=false",
-        "option.Threads=1",
-    ]
-    if mode == "fixed_time":
-        shared_options.insert(0, f"tc={time_control}")
-
+    # Candidate first: Fastchess H1 must represent the proposed candidate.
+    command = [str(fastchess), "-engine", f"cmd={python_executable}", 'args="engine.py"',
+               f"dir={candidate_dir}", "name=PyChess-candidate"]
+    if mode == "fixed_nodes": command.append(f"nodes={nodes_per_move}")
+    command.extend(["-engine", f"cmd={python_executable}", 'args="engine.py"',
+                    f"dir={baseline_dir}", "name=PyChess-baseline"])
+    if mode == "fixed_nodes": command.append(f"nodes={nodes_per_move}")
+    shared = [f"option.Hash={hash_mb}", "option.OwnBook=false", "option.Threads=1"]
+    if mode == "fixed_time": shared.insert(0, f"tc={time_control}")
     label = "nodes" if mode == "fixed_nodes" else "time"
-    command.extend([
-        "-each", *shared_options,
-        "-openings", f"file={opening_file}", "format=epd", "order=sequential",
-        "-rounds", str(rounds),
-        "-repeat",
-        "-concurrency", "1",
-        "-maxmoves", "200",
-        "-sprt",
-        f"elo0={elo0}",
-        f"elo1={elo1}",
-        f"alpha={alpha}",
-        f"beta={beta}",
-        "model=logistic",
-        "-event", f"PyChess_AB_{label}",
-        "-pgnout", f"file={output_dir / 'games.pgn'}",
-        "notation=uci", "nodes=true", "nps=true", "pv=true", "append=false",
+    command.extend(["-each", *shared, "-openings", f"file={opening_file}", "format=epd",
+        "order=random", "-srand", str(opening_seed), "-rounds", str(rounds), "-repeat",
+        "-concurrency", "1", "-maxmoves", "200", "-sprt", f"elo0={elo0}", f"elo1={elo1}",
+        f"alpha={alpha}", f"beta={beta}", "model=logistic", "-strict",
+        "-event", f"PyChess_AB_{label}", "-pgnout", f"file={output_dir / 'games.pgn'}",
+        "notation=uci", "nodes=true", "nps=true", "pv=true", "timeleft=true", "append=false",
         "-events", f"file={output_dir / 'events.ndjson'}", "info=true", "interval=250",
-        "-log", f"file={output_dir / 'fastchess.log'}", "level=info", "append=false",
-    ])
+        "-log", f"file={output_dir / 'fastchess.log'}", "level=info", "append=false"])
     return command
-
-
 def run_experiment(
     command: list[str],
     output_dir: Path,
@@ -267,18 +223,19 @@ def run_experiment(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-sha", required=True, help="Full 40-character baseline commit SHA")
+    parser.add_argument("--baseline-sha", default="42e99cab2a90f3207ee4165577f9624491db5a9a", help="Full baseline SHA (defaults to PR #23 head)")
     parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
-    parser.add_argument("--rounds", type=int, default=20, help="Maximum paired opening rounds per experiment")
+    parser.add_argument("--rounds", type=int, default=100, help="Maximum paired opening rounds")
     parser.add_argument("--nodes-per-move", type=int, default=100_000)
-    parser.add_argument("--time-control", default="2+0.02", help="Fastchess time control, e.g. 10+0.1")
+    parser.add_argument("--time-control", default="10+0.1", help="Fastchess time control, e.g. 10+0.1")
     parser.add_argument("--hash-mb", type=int, default=32)
+    parser.add_argument("--opening-seed", type=int, default=20261214)
     parser.add_argument("--elo0", type=float, default=0.0)
     parser.add_argument("--elo1", type=float, default=2.0)
     parser.add_argument("--alpha", type=float, default=0.05)
     parser.add_argument("--beta", type=float, default=0.05)
-    parser.add_argument("--timeout-minutes", type=int, default=360)
+    parser.add_argument("--timeout-minutes", type=int, default=150)
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/engine-ab"))
     return parser.parse_args()
 
@@ -432,6 +389,7 @@ def main() -> int:
                     elo1=args.elo1,
                     alpha=args.alpha,
                     beta=args.beta,
+                    opening_seed=args.opening_seed,
                 )
                 result = run_experiment(command, experiment_dir, args.timeout_minutes * 60)
                 result["command"] = command
