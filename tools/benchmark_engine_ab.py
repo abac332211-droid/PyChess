@@ -10,6 +10,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import random
 import chess
 import os
@@ -78,7 +79,9 @@ DECISION_FILES = (
 )
 ALL_ENGINE_FILES = STRENGTH_FILES + ("pychess_engine/uci.py", "engine.py")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-TIME_CONTROL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?\+[0-9]+(?:\.[0-9]+)?$")
+TIME_CONTROL_RE = re.compile(r"^[0-9]+(?:\\.[0-9]+)?\\+[0-9]+(?:\\.[0-9]+)?$")
+_NUMBER = r"[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+|nan|inf)"
+SPRT_RE = re.compile(rf"LLR:\\s*(?P<llr>{_NUMBER}).*?\\(\\s*(?P<lower>{_NUMBER})\\s*,\\s*(?P<upper>{_NUMBER})\\s*\\)", re.IGNORECASE | re.MULTILINE)
 
 
 def _run_git(*args: str, cwd: Path = ROOT) -> str:
@@ -223,55 +226,209 @@ def build_fastchess_command(
         "-events", f"file={output_dir / 'events.ndjson'}", "info=true", "interval=250",
         "-log", f"file={output_dir / 'fastchess.log'}", "level=info", "append=false"])
     return command
-def run_experiment(
-    command: list[str],
-    output_dir: Path,
-    timeout_seconds: int,
-) -> dict[str, object]:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
-    try:
-        result = subprocess.run(
-            command,
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            env={
-                **os.environ,
-                "PYTHONUNBUFFERED": "1",
-                "PYTHONDONTWRITEBYTECODE": "1",
-            },
-            check=False,
+def parse_sprt_summary(stdout: str) -> dict[str, object]:
+    match = SPRT_RE.search(stdout)
+    if not match:
+        return {"decision": "unavailable", "llr": None, "lower_bound": None, "upper_bound": None}
+    llr, lower, upper = (float(match.group(k)) for k in ("llr", "lower", "upper"))
+    if not all(math.isfinite(v) for v in (llr, lower, upper)) or lower >= upper:
+        decision = "inconclusive"
+    elif llr <= lower:
+        decision = "h0_accepted"
+    elif llr >= upper:
+        decision = "h1_accepted"
+    else:
+        decision = "inconclusive"
+    return {"decision": decision, "llr": llr, "lower_bound": lower, "upper_bound": upper}
+
+
+def validate_fastchess_result(output_dir: Path, *, returncode: int | None, stdout: str, stderr: str) -> dict[str, object]:
+    """Fail closed on abnormal terminations, warnings and incomplete match artifacts."""
+    errors: list[str] = []
+    sprt = parse_sprt_summary(stdout)
+    if returncode != 0:
+        errors.append(f"Fastchess exited with return code {returncode!r}")
+    warnings = [
+        line.strip() for source in (stdout, stderr) for line in source.splitlines()
+        if re.search(r"\bwarning\b|^\s*WARN(?:\s|;|\])", line, re.IGNORECASE)
+    ]
+    log_path = output_dir / "fastchess.log"
+    if log_path.is_file():
+        warnings.extend(
+            line.strip() for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if re.search(r"\[WARN\s*\]|\bwarning\b", line, re.IGNORECASE)
         )
-        (output_dir / "stdout.txt").write_text(result.stdout, encoding="utf-8")
-        (output_dir / "stderr.txt").write_text(result.stderr, encoding="utf-8")
-        return {
-            "returncode": result.returncode,
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-            "stdout_file": "stdout.txt",
-            "stderr_file": "stderr.txt",
-            "pgn_file": "games.pgn" if (output_dir / "games.pgn").exists() else None,
-            "events_file": "events.ndjson" if (output_dir / "events.ndjson").exists() else None,
-            "log_file": "fastchess.log" if (output_dir / "fastchess.log").exists() else None,
-        }
+    if warnings:
+        errors.append(f"Fastchess emitted {len(warnings)} warning(s)")
+    event_path = output_dir / "events.ndjson"
+    events: list[dict[str, object]] = []
+    if not event_path.is_file():
+        errors.append("Fastchess NDJSON event file is missing")
+    else:
+        for line_no, raw in enumerate(event_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if not raw.strip():
+                continue
+            try:
+                event = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                errors.append(f"Malformed NDJSON line {line_no}: {exc.msg}")
+                continue
+            if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+                errors.append(f"Invalid NDJSON event shape at line {line_no}")
+                continue
+            events.append(event)
+    if not events:
+        errors.append("Fastchess NDJSON event stream is empty")
+    tournament_started = [e for e in events if e["event"] == "tournament_started"]
+    tournament_finished = [e for e in events if e["event"] == "tournament_finished"]
+    if len(tournament_started) != 1:
+        errors.append(f"Expected one tournament_started event, found {len(tournament_started)}")
+    if len(tournament_finished) != 1:
+        errors.append(f"Expected one tournament_finished event, found {len(tournament_finished)}")
+    starts = [e for e in events if e["event"] == "game_started"]
+    finishes = [e for e in events if e["event"] == "game_finished"]
+    aborted = [e for e in events if e["event"] == "game_aborted"]
+    if aborted:
+        errors.append(f"Fastchess reported {len(aborted)} aborted game(s)")
+    starts_by_id: dict[int, dict[str, object]] = {}
+    for e in starts:
+        gid = e.get("game")
+        if not isinstance(gid, int) or gid in starts_by_id:
+            errors.append(f"Invalid or duplicate game_started id {gid!r}")
+            continue
+        starts_by_id[gid] = e
+        if {e.get("white"), e.get("black")} != {"PyChess-candidate", "PyChess-baseline"}:
+            errors.append(f"Game {gid} does not contain both expected engines")
+    finishes_by_id: dict[int, dict[str, object]] = {}
+    for e in finishes:
+        gid = e.get("game")
+        if not isinstance(gid, int) or gid in finishes_by_id:
+            errors.append(f"Invalid or duplicate game_finished id {gid!r}")
+            continue
+        finishes_by_id[gid] = e
+        if e.get("pgn_game_id") != gid:
+            errors.append(f"Game {gid} has mismatched PGN game id")
+        if e.get("result") not in ("1-0", "0-1", "1/2-1/2"):
+            errors.append(f"Game {gid} has invalid result {e.get('result')!r}")
+        if e.get("termination") != "normal":
+            errors.append(f"Game {gid} has non-normal termination {e.get('termination')!r}: {e.get('reason', '')}")
+    if set(starts_by_id) != set(finishes_by_id):
+        errors.append("Started and finished game IDs do not match")
+    if len(finishes) < 2 or len(finishes) % 2:
+        errors.append(f"Expected complete color-swapped pairs; found {len(finishes)} finished games")
+    total_games = None
+    if tournament_started:
+        meta = tournament_started[0]
+        total_games = meta.get("total_games")
+        if not isinstance(total_games, int) or total_games < len(finishes):
+            errors.append(f"Invalid tournament total_games value {total_games!r}")
+        if meta.get("sprt") is not True:
+            errors.append("Fastchess metadata does not confirm SPRT")
+        if meta.get("engines") != ["PyChess-candidate", "PyChess-baseline"]:
+            errors.append(f"Unexpected Fastchess engine order {meta.get('engines')!r}")
+    rounds: dict[int, list[dict[str, object]]] = {}
+    for e in starts:
+        rnd = e.get("round")
+        if not isinstance(rnd, int):
+            errors.append(f"Invalid round number for game {e.get('game')!r}")
+            continue
+        rounds.setdefault(rnd, []).append(e)
+    for rnd, pair in rounds.items():
+        if len(pair) != 2:
+            errors.append(f"Round {rnd} contains {len(pair)} games; expected 2")
+            continue
+        first, second = sorted(pair, key=lambda item: int(item.get("game", 0)))
+        if first.get("white") != second.get("black") or first.get("black") != second.get("white"):
+            errors.append(f"Round {rnd} did not swap engine colors")
+        if first.get("start_fen") != second.get("start_fen"):
+            errors.append(f"Round {rnd} did not use the same opening for both colors")
+    moves: dict[int, int] = {}
+    for e in events:
+        if e["event"] == "move":
+            gid = e.get("game")
+            if not isinstance(gid, int) or gid not in starts_by_id:
+                errors.append(f"Move event refers to unknown game {gid!r}")
+            elif e.get("legal") is not True:
+                errors.append(f"Game {gid} contains an illegal or unverified move")
+            else:
+                moves[gid] = moves.get(gid, 0) + 1
+    for gid in finishes_by_id:
+        if moves.get(gid, 0) < 1:
+            errors.append(f"Game {gid} finished without a verified legal move")
+    pgn_path = output_dir / "games.pgn"
+    pgn_ids: dict[int, str] = {}
+    if not pgn_path.is_file() or pgn_path.stat().st_size == 0:
+        errors.append("Fastchess PGN file is missing or empty")
+    else:
+        blocks = re.split(r"(?=^\[Event\s)", pgn_path.read_text(encoding="utf-8", errors="replace"), flags=re.MULTILINE)
+        for block in blocks:
+            im = re.search(r'^\[GameId\s+"(\d+)"\]$', block, re.MULTILINE)
+            rm = re.search(r'^\[Result\s+"(1-0|0-1|1/2-1/2)"\]$', block, re.MULTILINE)
+            if not im:
+                continue
+            gid = int(im.group(1))
+            if gid in pgn_ids:
+                errors.append(f"Duplicate PGN GameId {gid}")
+            elif rm:
+                pgn_ids[gid] = rm.group(1)
+            else:
+                errors.append(f"PGN game {gid} has no valid Result tag")
+        if set(pgn_ids) != set(finishes_by_id):
+            errors.append("PGN GameId set does not match NDJSON finished games")
+        for gid, event in finishes_by_id.items():
+            if pgn_ids.get(gid) != event.get("result"):
+                errors.append(f"PGN result mismatch for game {gid}")
+    if isinstance(total_games, int) and len(finishes) < total_games and sprt["decision"] not in ("h0_accepted", "h1_accepted"):
+        errors.append(f"Tournament stopped after {len(finishes)} of {total_games} scheduled games without an SPRT boundary")
+    return {
+        "measurement_valid": not errors,
+        "validation_status": "valid" if not errors else "invalid",
+        "validation_errors": errors,
+        "warning_count": len(warnings),
+        "games_started": len(starts),
+        "games_finished": len(finishes),
+        "scheduled_games": total_games,
+        "rounds_completed": len(rounds),
+        "game_results": {str(gid): e.get("result") for gid, e in finishes_by_id.items()},
+        "game_terminations": {str(gid): e.get("termination") for gid, e in finishes_by_id.items()},
+        "sprt": sprt,
+        "sprt_note": "No parseable LLR summary; no strength decision" if sprt["decision"] == "unavailable" else None,
+    }
+
+
+def run_experiment(command: list[str], output_dir: Path, timeout_seconds: int) -> dict[str, object]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for filename in ("games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt"):
+        old_file = output_dir / filename
+        if old_file.exists():
+            old_file.unlink()
+    started = time.monotonic()
+    timed_out = False
+    try:
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=timeout_seconds,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
+        stdout, stderr, returncode = result.stdout, result.stderr, result.returncode
     except subprocess.TimeoutExpired as exc:
+        timed_out = True
         stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        (output_dir / "stdout.txt").write_text(stdout, encoding="utf-8")
-        (output_dir / "stderr.txt").write_text(stderr, encoding="utf-8")
-        return {
-            "returncode": None,
-            "timed_out": True,
-            "timeout_seconds": timeout_seconds,
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-            "stdout_file": "stdout.txt",
-            "stderr_file": "stderr.txt",
-            "pgn_file": "games.pgn" if (output_dir / "games.pgn").exists() else None,
-            "events_file": "events.ndjson" if (output_dir / "events.ndjson").exists() else None,
-            "log_file": "fastchess.log" if (output_dir / "fastchess.log").exists() else None,
-        }
-
+        returncode = None
+    (output_dir / "stdout.txt").write_text(stdout, encoding="utf-8")
+    (output_dir / "stderr.txt").write_text(stderr, encoding="utf-8")
+    validation = validate_fastchess_result(output_dir, returncode=returncode, stdout=stdout, stderr=stderr)
+    if timed_out:
+        validation["validation_errors"].append(f"Fastchess exceeded {timeout_seconds}-second timeout")
+        validation["measurement_valid"] = False
+        validation["validation_status"] = "invalid"
+    return {
+        "returncode": returncode, "run_succeeded": returncode == 0 and not timed_out, "timed_out": timed_out,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "stdout_file": "stdout.txt", "stderr_file": "stderr.txt",
+        "pgn_file": "games.pgn" if (output_dir / "games.pgn").exists() else None,
+        "events_file": "events.ndjson" if (output_dir / "events.ndjson").exists() else None,
+        "log_file": "fastchess.log" if (output_dir / "fastchess.log").exists() else None,
+        **validation,
+    }
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -347,7 +504,7 @@ def main() -> int:
     (output_dir / "openings.epd").write_bytes(opening_payload)
 
     report: dict[str, object] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository": _run_git("remote", "get-url", "origin"),
         "baseline_sha": baseline_sha,
@@ -380,6 +537,10 @@ def main() -> int:
         "protocol": {
             "opening_count": len(opening_metadata),
             "opening_set_sha256": opening_sha256,
+            "opening_seed": args.opening_seed,
+            "opening_families": len(OPENINGS),
+            "variants_per_family": OPENING_VARIANTS_PER_FAMILY,
+            "engine_order": ["candidate", "baseline"],
             "rounds_per_experiment": args.rounds,
             "games_per_round": 2,
             "color_swap": "Fastchess default paired repeat; -noswap is not set",
@@ -456,7 +617,7 @@ def main() -> int:
                     != report["decision_logic_sha256"]["candidate"]
                 )
                 report["experiments"][mode] = result
-                if result.get("returncode") != 0:
+                if not result.get("measurement_valid"):
                     failed = True
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         report["execution_error"] = str(exc)
@@ -469,6 +630,16 @@ def main() -> int:
                 failed = True
                 report["cleanup_warning"] = "Baseline worktree could not be cleanly removed"
 
+    experiments = report.get("experiments", {})
+    all_valid = len(experiments) == 2 and all(bool(item.get("measurement_valid")) for item in experiments.values())
+    report["measurement_status"] = "valid" if all_valid else "invalid"
+    decisions = [item.get("sprt", {}).get("decision", "unavailable") for item in experiments.values()]
+    report["strength_status"] = (
+        "candidate_h1_accepted_in_both_modes" if len(decisions) == 2 and all(d == "h1_accepted" for d in decisions)
+        else "h0_accepted_in_both_modes" if len(decisions) == 2 and all(d == "h0_accepted" for d in decisions)
+        else "conflicting_sprt_decisions_between_modes" if "h0_accepted" in decisions and "h1_accepted" in decisions
+        else "inconclusive_or_unavailable"
+    )
     report_path = output_dir / "engine-ab-report.json"
     report_path.write_text(
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -480,6 +651,8 @@ def main() -> int:
         "strength_related_files_changed": relevant_changed,
         "decision_logic_files_changed": decision_changed,
         "fastchess_version": version,
+        "measurement_status": report["measurement_status"],
+        "strength_status": report["strength_status"],
         "experiments": report["experiments"],
         "report": str(report_path),
     }, ensure_ascii=False, indent=2))
