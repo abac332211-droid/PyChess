@@ -460,8 +460,8 @@ def validate_replayed_game_outcome(
         draw_reason_checks = (
             (board.is_stalemate(), "draw by stalemate"),
             (board.is_insufficient_material(), "draw by insufficient mating material"),
-            (board.can_claim_fifty_moves(), "draw by fifty moves rule"),
-            (board.can_claim_threefold_repetition(), "draw by 3-fold repetition"),
+            (board.is_fifty_moves(), "draw by fifty moves rule"),
+            (board.is_repetition(3), "draw by 3-fold repetition"),
         )
         reason_matches_draw = any(
             condition and reason_text == expected_reason
