@@ -241,6 +241,83 @@ button, select { font: inherit; }
 .game-moves .muted { color: #87928b; direction: rtl; text-align: right; list-style: none; }
 .game-result { border-top: 0; padding: 9px; background: #eef5ef; color: #285b3e; font-weight: 700; }
 
+.game-notification {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 1000;
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 11px;
+  width: min(480px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 12px 34px rgba(16, 35, 27, .24);
+  direction: rtl;
+  text-align: right;
+  opacity: 0;
+  transform: translate(-50%, -14px);
+  transition: opacity .2s ease, transform .2s ease;
+}
+.game-notification.is-visible { opacity: 1; transform: translate(-50%, 0); }
+.game-notification.is-checkmate {
+  border-color: #d9aaa2;
+  background: #fff7f5;
+  color: #702f27;
+}
+.game-notification.is-draw {
+  border-color: #a9c9b2;
+  background: #f3faf5;
+  color: #285b3e;
+}
+.game-notification-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: rgba(112, 47, 39, .09);
+  font-size: 25px;
+  font-weight: 800;
+}
+.game-notification.is-draw .game-notification-icon {
+  background: rgba(40, 91, 62, .1);
+  font-size: 21px;
+}
+.game-notification-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.game-notification-copy strong { font-size: 14px; }
+.game-notification-copy span { font-size: 12px; }
+.game-notification-dismiss {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 24px;
+  line-height: 1;
+}
+.game-notification-dismiss:hover { background: rgba(0, 0, 0, .06); }
+.game-notification-dismiss:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .game-notification { transition: none; }
+}
+
+
 .opponent-level-row { display: grid; grid-template-columns: 1fr minmax(132px, 1fr); align-items: center; gap: 10px; margin: 12px 0 0; color: #354943; font-size: 13px; }
 .opponent-level-row select { min-width: 0; width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 9px; background: #fff; color: var(--ink); font: inherit; }
 .opponent-level-note { margin: 6px 0 0; }
