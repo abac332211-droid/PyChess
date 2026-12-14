@@ -406,6 +406,21 @@ def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[
 
 
 
+
+def is_valid_maxmoves_adjudication(finished: dict[str, object]) -> bool:
+    """Match this harness's exact Fastchess -maxmoves 200 event contract."""
+    reason = finished.get("reason")
+    plies = finished.get("plies")
+    return (
+        finished.get("termination") == "adjudication"
+        and finished.get("result") == "1/2-1/2"
+        and isinstance(plies, int)
+        and not isinstance(plies, bool)
+        and plies >= 400
+        and isinstance(reason, str)
+        and reason.strip().casefold() == "draw by adjudication"
+    )
+
 def validate_replayed_game_outcome(
     board: chess.Board, finished: dict[str, object], game_id: int
 ) -> list[str]:
@@ -453,16 +468,7 @@ def validate_replayed_game_outcome(
             condition and re.search(pattern, reason_text, re.IGNORECASE)
             for condition, pattern in draw_reason_checks
         )
-        move_limit_draw = (
-            result == "1/2-1/2"
-            and isinstance(plies, int)
-            and not isinstance(plies, bool)
-            and plies >= 400
-            and (
-                reason_text == "draw by adjudication"
-                or re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\b", reason_text)
-            )
-        )
+        move_limit_draw = is_valid_maxmoves_adjudication(finished)
         if expected_result == "1/2-1/2" and not reason_matches_draw and not move_limit_draw:
             errors.append(
                 f"Game {game_id} draw reason {reason!r} is not supported by the replayed final position"
@@ -471,16 +477,7 @@ def validate_replayed_game_outcome(
 
     # This harness configures Fastchess -maxmoves 200; its draw adjudication
     # event is named 'Draw by adjudication' and fires after 400 plies.
-    move_limit_draw = (
-        result == "1/2-1/2"
-        and isinstance(plies, int)
-        and not isinstance(plies, bool)
-        and plies >= 400
-        and (
-            reason_text == "draw by adjudication"
-            or re.search(r"\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\b", reason_text)
-        )
-    )
+    move_limit_draw = is_valid_maxmoves_adjudication(finished)
     if move_limit_draw:
         return errors
 
@@ -572,7 +569,7 @@ def validate_fastchess_result(
             errors.append(f"Game {game_id} has mismatched PGN game id")
         if event.get("result") not in ("1-0", "0-1", "1/2-1/2"):
             errors.append(f"Game {game_id} has invalid result {event.get('result')!r}")
-        if event.get("termination") != "normal":
+        if event.get("termination") != "normal" and not is_valid_maxmoves_adjudication(event):
             errors.append(f"Game {game_id} has non-normal termination {event.get('termination')!r}: {event.get('reason', '')}")
         plies = event.get("plies")
         if not isinstance(plies, int) or isinstance(plies, bool) or plies < 1:
@@ -687,8 +684,12 @@ def validate_fastchess_result(
         expected_plies = finished.get("plies")
         if headers.get("Result") != finished.get("result") or pgn_game.get("movetext_result") != finished.get("result"):
             errors.append(f"PGN header/movetext result mismatch for game {game_id}")
-        if headers.get("Termination") != "normal":
-            errors.append(f"PGN game {game_id} has non-normal Termination header")
+        expected_pgn_termination = "adjudication" if is_valid_maxmoves_adjudication(finished) else "normal"
+        if headers.get("Termination") != expected_pgn_termination:
+            errors.append(
+                f"PGN game {game_id} Termination header {headers.get('Termination')!r} "
+                f"does not match expected {expected_pgn_termination!r}"
+            )
         if headers.get("FEN") != started.get("start_fen"):
             errors.append(f"PGN starting FEN does not match game_started for game {game_id}")
         if pgn_game["headers"].get("White") != started.get("white") or pgn_game["headers"].get("Black") != started.get("black"):
