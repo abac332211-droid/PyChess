@@ -522,6 +522,33 @@ class TestEngineABBenchmark(unittest.TestCase):
         )
         self.assertTrue(any("draw reason" in error for error in errors))
 
+    def test_draw_not_accepted_before_actual_threefold_repetition(self):
+        board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
+        for token in (
+            "e1f1", "e8f8", "f1e1", "f8e8",
+            "e1f1", "e8f8", "f1e1",
+        ):
+            board.push_uci(token)
+        self.assertTrue(board.can_claim_threefold_repetition())
+        self.assertFalse(board.is_repetition(3))
+        errors = validate_replayed_game_outcome(
+            board,
+            {"result": "1/2-1/2", "reason": "Draw by 3-fold repetition", "plies": 7},
+            1,
+        )
+        self.assertTrue(any("draw reason" in error for error in errors))
+
+    def test_draw_not_accepted_before_actual_fifty_move_threshold(self):
+        board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 99 50")
+        self.assertTrue(board.can_claim_fifty_moves())
+        self.assertFalse(board.is_fifty_moves())
+        errors = validate_replayed_game_outcome(
+            board,
+            {"result": "1/2-1/2", "reason": "Draw by fifty moves rule", "plies": 99},
+            1,
+        )
+        self.assertTrue(any("draw reason" in error for error in errors))
+
     def test_fastchess_insufficient_mating_material_reason_is_valid(self):
         board = chess.Board("k7/8/8/8/8/8/8/4K3 w - - 0 1")
         errors = validate_replayed_game_outcome(
