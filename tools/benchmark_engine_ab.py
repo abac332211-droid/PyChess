@@ -460,10 +460,8 @@ def validate_replayed_game_outcome(
         draw_reason_checks = (
             (board.is_stalemate(), r"\bstalemate\b"),
             (board.is_insufficient_material(), r"\binsufficient (?:mating )?material\b"),
-            (board.is_seventyfive_moves(), r"\b(?:75|seventy[ -]five)[ -]?moves?(?: rule)?\b"),
-            (board.is_fivefold_repetition(), r"\b(?:5[ -]?fold|fivefold) repetition\b"),
-            (board.can_claim_fifty_moves(), r"\b(?:50|fifty)[ -]?moves?(?: rule)?\b"),
-            (board.can_claim_threefold_repetition(), r"\b(?:3[ -]?fold|threefold) repetition\b"),
+            (board.can_claim_fifty_moves(), r"\bfifty moves rule\b"),
+            (board.can_claim_threefold_repetition(), r"\b3-fold repetition\b"),
         )
         reason_matches_draw = any(
             condition and re.search(pattern, reason_text, re.IGNORECASE)
