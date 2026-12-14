@@ -1,12 +1,20 @@
-import unittest
+import json
 from pathlib import Path
 import sys
+import tempfile
+import unittest
+
+import chess
 
 from tools.benchmark_engine_ab import (
+    DEFAULT_BASELINE_SHA,
+    DEFAULT_OPENING_SEED,
     OPENINGS,
-    STRENGTH_FILES,
+    OPENING_VARIANTS_PER_FAMILY,
     build_fastchess_command,
     build_opening_epd,
+    parse_sprt_summary,
+    validate_fastchess_result,
     validate_sha,
 )
 
@@ -19,89 +27,212 @@ class TestEngineABBenchmark(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_sha(value)
 
-    def test_openings_are_20_unique_legal_epd_positions(self):
-        lines, metadata = build_opening_epd()
-        self.assertEqual(len(OPENINGS), 20)
-        self.assertEqual(len(lines), 20)
-        self.assertEqual(len(set(lines)), 20)
-        self.assertEqual(len(metadata), 20)
-        for line in lines:
-            self.assertEqual(len(line.split()), 4)
-        self.assertIn("pychess_engine/search.py", STRENGTH_FILES)
+    def test_baseline_defaults_to_integrated_pr23_head(self):
+        self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
 
-    def test_fixed_node_command_applies_equal_budget_and_shared_options(self):
+    def test_openings_are_320_unique_legal_and_deterministic(self):
+        lines, metadata = build_opening_epd(DEFAULT_OPENING_SEED)
+        again, again_metadata = build_opening_epd(DEFAULT_OPENING_SEED)
+        expected = len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY
+        self.assertEqual(expected, 320)
+        self.assertEqual(len(lines), expected)
+        self.assertEqual(len(set(lines)), expected)
+        self.assertEqual(lines, again)
+        self.assertEqual(metadata, again_metadata)
+        self.assertEqual(len(metadata), expected)
+        self.assertTrue(all(len(line.split()) == 4 for line in lines))
+        self.assertEqual(len({item["opening_family"] for item in metadata}), len(OPENINGS))
+        for item in metadata:
+            board = chess.Board(item["fen"])
+            self.assertTrue(board.is_valid(), item["name"])
+            self.assertFalse(board.is_game_over(claim_draw=True), item["name"])
+
+    def test_opening_seed_changes_variant_set(self):
+        first, _ = build_opening_epd(101)
+        second, _ = build_opening_epd(102)
+        self.assertEqual(len(first), 320)
+        self.assertEqual(len(second), 320)
+        self.assertNotEqual(first, second)
+
+    def test_fixed_nodes_command_puts_candidate_first_and_uses_strict_seeded_protocol(self):
         command = build_fastchess_command(
-            Path("/tmp/fastchess"),
-            sys.executable,
-            Path("/tmp/baseline"),
-            Path("/tmp/candidate"),
-            Path("/tmp/openings.epd"),
-            Path("/tmp/out"),
-            mode="fixed_nodes",
-            rounds=20,
-            nodes_per_move=100_000,
-            time_control="2+0.02",
-            hash_mb=32,
-            elo0=0.0,
-            elo1=2.0,
-            alpha=0.05,
-            beta=0.05,
+            Path("/tmp/fastchess"), sys.executable,
+            Path("/tmp/baseline"), Path("/tmp/candidate"),
+            Path("/tmp/openings.epd"), Path("/tmp/out"),
+            mode="fixed_nodes", rounds=20, nodes_per_move=100_000,
+            time_control="10+0.1", hash_mb=32, elo0=0.0, elo1=2.0,
+            alpha=0.05, beta=0.05, opening_seed=1234,
         )
         self.assertEqual(command.count("-engine"), 2)
         self.assertEqual(command.count("nodes=100000"), 2)
+        self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
         self.assertIn("option.Hash=32", command)
         self.assertIn("option.OwnBook=false", command)
         self.assertIn("option.Threads=1", command)
+        self.assertIn("-strict", command)
+        self.assertIn("order=random", command)
+        self.assertEqual(command[command.index("-srand") + 1], "1234")
         self.assertIn("-sprt", command)
-        self.assertNotIn("tc=2+0.02", command)
+        self.assertNotIn("tc=10+0.1", command)
 
-    def test_fixed_time_command_applies_same_time_control_to_both_engines(self):
+    def test_fixed_time_command_applies_equal_safe_time_control(self):
         command = build_fastchess_command(
-            Path("/tmp/fastchess"),
-            sys.executable,
-            Path("/tmp/baseline"),
-            Path("/tmp/candidate"),
-            Path("/tmp/openings.epd"),
-            Path("/tmp/out"),
-            mode="fixed_time",
-            rounds=20,
-            nodes_per_move=100_000,
-            time_control="10+0.1",
-            hash_mb=32,
-            elo0=0.0,
-            elo1=2.0,
-            alpha=0.05,
-            beta=0.05,
+            Path("/tmp/fastchess"), sys.executable,
+            Path("/tmp/baseline"), Path("/tmp/candidate"),
+            Path("/tmp/openings.epd"), Path("/tmp/out"),
+            mode="fixed_time", rounds=20, nodes_per_move=100_000,
+            time_control="10+0.1", hash_mb=32, elo0=0.0, elo1=2.0,
+            alpha=0.05, beta=0.05,
         )
         self.assertEqual(command.count("-engine"), 2)
         self.assertEqual(command.count("tc=10+0.1"), 1)
         self.assertNotIn("nodes=100000", command)
-        self.assertIn("option.Hash=32", command)
-        self.assertIn("option.OwnBook=false", command)
-        self.assertIn("option.Threads=1", command)
+        self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
+        self.assertIn("-strict", command)
 
-    def test_both_engine_roots_are_explicit_and_separate(self):
-        command = build_fastchess_command(
-            Path("/tmp/fastchess"),
-            sys.executable,
-            Path("/tmp/baseline"),
-            Path("/tmp/candidate"),
-            Path("/tmp/openings.epd"),
-            Path("/tmp/out"),
-            mode="fixed_nodes",
-            rounds=20,
-            nodes_per_move=50_000,
-            time_control="2+0.02",
-            hash_mb=16,
-            elo0=0.0,
-            elo1=1.0,
-            alpha=0.05,
-            beta=0.05,
+    def test_sprt_parser_distinguishes_hypothesis_boundaries(self):
+        self.assertEqual(parse_sprt_summary("LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h1_accepted")
+        self.assertEqual(parse_sprt_summary("LLR: -3.00 (-3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h0_accepted")
+        self.assertEqual(parse_sprt_summary("LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "inconclusive")
+        self.assertEqual(parse_sprt_summary("no summary")["decision"], "unavailable")
+        self.assertEqual(parse_sprt_summary("LLR: nan (x) (-2.94, 2.94)")["decision"], "inconclusive")
+
+    def _write_valid_tournament(self, directory: Path, *, termination="normal", rounds=2, warning=False, llr="0.01"):
+        directory.mkdir(parents=True, exist_ok=True)
+        events = [{
+            "event": "tournament_started", "schema": 1, "total_games": rounds * 2,
+            "sprt": True, "engines": ["PyChess-candidate", "PyChess-baseline"],
+        }]
+        pgn_blocks = []
+        for round_no in range(1, rounds + 1):
+            first_id, second_id = round_no * 2 - 1, round_no * 2
+            fen = chess.STARTING_FEN
+            pair = [
+                (first_id, "PyChess-candidate", "PyChess-baseline"),
+                (second_id, "PyChess-baseline", "PyChess-candidate"),
+            ]
+            for game_id, white, black in pair:
+                events.append({"event": "game_started", "game": game_id, "round": round_no,
+                               "white": white, "black": black, "start_fen": fen})
+                events.append({"event": "move", "game": game_id, "ply": 1,
+                               "side": "white", "engine": white, "move": "e2e4", "legal": True})
+                result = "1-0" if white == "PyChess-candidate" else "0-1"
+                events.append({"event": "game_finished", "game": game_id, "result": result,
+                               "termination": termination, "reason": "synthetic termination",
+                               "pgn_game_id": game_id})
+                pgn_blocks.append(
+                    f'[Event "synthetic"]\n[Result "{result}"]\n[GameId "{game_id}"]\n\n1. e4 {result}\n'
+                )
+        events.append({"event": "tournament_finished", "reason": "completed"})
+        (directory / "events.ndjson").write_text(
+            "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
         )
-        baseline_index = command.index("dir=/tmp/baseline")
-        candidate_index = command.index("dir=/tmp/candidate")
-        self.assertLess(baseline_index, candidate_index)
-        self.assertNotEqual(command[baseline_index], command[candidate_index])
+        (directory / "games.pgn").write_text("\n".join(pgn_blocks), encoding="utf-8")
+        if warning:
+            (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
+
+    def test_zero_exit_with_time_forfeit_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, termination="time_forfeit")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("non-normal termination" in error for error in result["validation_errors"]))
+
+    def test_zero_exit_with_warning_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, warning=True)
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertGreater(result["warning_count"], 0)
+
+    def test_aborted_game_and_missing_pgn_are_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            raw = event_path.read_text(encoding="utf-8")
+            raw = raw.replace('{"event": "tournament_finished"', '{"event": "game_aborted", "game": 99}\n{"event": "tournament_finished"')
+            event_path.write_text(raw, encoding="utf-8")
+            (directory / "games.pgn").unlink()
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("aborted game" in error for error in result["validation_errors"]))
+            self.assertTrue(any("PGN file is missing" in error for error in result["validation_errors"]))
+
+    def test_finished_game_without_legal_move_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text().splitlines()]
+            events = [e for e in events if not (e["event"] == "move" and e.get("game") == 1)]
+            event_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("without a verified legal move" in error for error in result["validation_errors"]))
+
+    def test_valid_pair_with_inconclusive_sprt_is_valid_but_not_strength_pass(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertTrue(result["measurement_valid"])
+            self.assertEqual(result["sprt"]["decision"], "inconclusive")
+
+    def test_missing_sprt_summary_is_not_strength_decision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            result = validate_fastchess_result(directory, returncode=0, stdout="Finished match\n", stderr="")
+            self.assertTrue(result["measurement_valid"])
+            self.assertEqual(result["sprt"]["decision"], "unavailable")
+
+    def test_incomplete_tournament_without_sprt_boundary_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=1)
+            path = directory / "events.ndjson"
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            events[0]["total_games"] = 8
+            path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+
+    def test_early_sprt_boundary_allows_complete_pair_before_scheduled_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=1)
+            path = directory / "events.ndjson"
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            events[0]["total_games"] = 100
+            path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertTrue(result["measurement_valid"])
+            self.assertEqual(result["sprt"]["decision"], "h1_accepted")
+
+    def test_nonzero_exit_is_invalid_even_when_events_are_complete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            result = validate_fastchess_result(directory, returncode=1, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
 
 
 if __name__ == "__main__":
