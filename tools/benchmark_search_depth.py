@@ -145,13 +145,17 @@ class UciSession:
         )
         self.reader = threading.Thread(target=self._read_stdout, daemon=True)
         self.reader.start()
-        self._send("uci")
-        self._wait_for_exact("uciok", min(timeout_seconds, 15.0))
-        self._send(f"setoption name Hash value {hash_mb}")
-        self._send("setoption name Threads value 1")
-        self._send("setoption name OwnBook value false")
-        self._send("isready")
-        self._wait_for_exact("readyok", min(timeout_seconds, 15.0))
+        try:
+            self._send("uci")
+            self._wait_for_exact("uciok", min(timeout_seconds, 15.0))
+            self._send(f"setoption name Hash value {hash_mb}")
+            self._send("setoption name Threads value 1")
+            self._send("setoption name OwnBook value false")
+            self._send("isready")
+            self._wait_for_exact("readyok", min(timeout_seconds, 15.0))
+        except Exception:
+            self.close()
+            raise
 
     def _read_stdout(self):
         try:
@@ -257,19 +261,31 @@ class UciSession:
         if self.process.poll() is None:
             try:
                 self._send("quit")
+            except (OSError, RuntimeError):
+                pass
+            try:
                 self.process.wait(timeout=2.0)
-            except (OSError, subprocess.TimeoutExpired, RuntimeError):
+            except subprocess.TimeoutExpired:
                 self.process.terminate()
                 try:
                     self.process.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
                     self.process.kill()
                     self.process.wait(timeout=1.0)
-        if self.process.stdout is not None:
-            self.process.stdout.close()
+
+        # Let the reader observe EOF before closing its stream. Never close a
+        # TextIOWrapper from another thread while readline() may hold its lock.
+        self.reader.join(timeout=2.0)
+        if not self.reader.is_alive() and self.process.stdout is not None:
+            try:
+                self.process.stdout.close()
+            except (OSError, ValueError):
+                pass
         if self.process.stdin is not None:
-            self.process.stdin.close()
-        self.reader.join(timeout=1.0)
+            try:
+                self.process.stdin.close()
+            except (OSError, ValueError):
+                pass
 
 
 def run_trial(
