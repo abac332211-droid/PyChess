@@ -26,10 +26,10 @@ on:
         type: number
         default: 100000
       time_control:
-        description: Equal UCI time control; use 10+0.1 or slower for Python engine
+        description: Equal UCI time control; use 10+1 or slower for Python engine
         required: true
         type: string
-        default: 10+0.1
+        default: 10+1
       opening_seed:
         description: Reproducible decimal seed for opening generation and order
         required: true
@@ -71,7 +71,7 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
           ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
           NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
-          TIME_CONTROL: ${{ github.event_name == 'push' && '10+0.1' || inputs.time_control || '10+0.1' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
           OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
         shell: bash
         run: |
@@ -113,7 +113,7 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
           ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
           NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
-          TIME_CONTROL: ${{ github.event_name == 'push' && '10+0.1' || inputs.time_control || '10+0.1' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
           OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
           ELO1: ${{ inputs.elo1 || 2 }}
           SMOKE_TEST: ${{ github.event_name == 'push' && 'true' || 'false' }}

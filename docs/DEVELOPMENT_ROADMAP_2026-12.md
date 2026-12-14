@@ -168,7 +168,7 @@ python tools/benchmark_engine_ab.py \
   --baseline-sha 42e99cab2a90f3207ee4165577f9624491db5a9a \
   --candidate-sha "$(git rev-parse HEAD)" \
   --fastchess ./fastchess \
-  --rounds 100 --nodes-per-move 100000 --time-control 10+0.1 \
+  --rounds 100 --nodes-per-move 100000 --time-control 10+1 \
   --opening-seed 20261214 --timeout-minutes 150
 ~~~
 

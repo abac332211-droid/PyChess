@@ -87,11 +87,11 @@ class TestEngineABBenchmark(unittest.TestCase):
             Path("/tmp/baseline"), Path("/tmp/candidate"),
             Path("/tmp/openings.epd"), Path("/tmp/out"),
             mode="fixed_time", rounds=20, nodes_per_move=100_000,
-            time_control="10+0.1", hash_mb=32, elo0=0.0, elo1=2.0,
+            time_control="10+1", hash_mb=32, elo0=0.0, elo1=2.0,
             alpha=0.05, beta=0.05,
         )
         self.assertEqual(command.count("-engine"), 2)
-        self.assertEqual(command.count("tc=10+0.1"), 1)
+        self.assertEqual(command.count("tc=10+1"), 1)
         self.assertNotIn("nodes=100000", command)
         self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
         self.assertIn("-strict", command)
@@ -195,7 +195,7 @@ class TestEngineABBenchmark(unittest.TestCase):
                     events.append({
                         "event": "move", "game": game_id, "ply": ply, "side": side,
                         "engine": engine, "move": token, "legal": True,
-                        "fen": board.fen(en_passant="fen"),
+                        "fen": board.fen(en_passant="legal"),
                     })
                 result = "1-0" if white == "PyChess-candidate" else "0-1"
                 events.append({
@@ -338,6 +338,26 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertTrue(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "inconclusive")
             self.assertEqual(result["sprt"]["tournament_finish_reason"], "completed")
+
+    def test_fastchess_fen_uses_legal_en_passant_field_after_double_push(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
+            first_white_move = next(
+                event for event in events
+                if event.get("event") == "move" and event.get("game") == 1 and event.get("ply") == 1
+            )
+            # e2e4 creates the formal FEN target e3, but no black pawn can capture en-passant.
+            # Fastchess records the legally capturable target form, so the field is '-'.
+            self.assertEqual(first_white_move["move"], "e2e4")
+            self.assertEqual(first_white_move["fen"].split()[3], "-")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\\n", stderr="",
+            )
+            self.assertTrue(result["measurement_valid"], result["validation_errors"])
 
     def test_missing_sprt_summary_is_not_strength_decision(self):
         with tempfile.TemporaryDirectory() as temp:

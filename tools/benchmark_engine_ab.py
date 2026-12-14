@@ -539,7 +539,7 @@ def validate_fastchess_result(
                 errors.append(f"Game {game_id} ply {expected_ply} failed legal replay: {exc}")
                 break
             resulting_fen = move_event.get("fen")
-            if resulting_fen != board.fen(en_passant="fen"):
+            if resulting_fen != board.fen(en_passant="legal"):
                 errors.append(f"Game {game_id} ply {expected_ply} FEN does not match the replayed move")
 
     pgn_path = output_dir / "games.pgn"
@@ -649,7 +649,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
     parser.add_argument("--rounds", type=int, default=100, help="Maximum paired opening rounds")
     parser.add_argument("--nodes-per-move", type=int, default=100_000)
-    parser.add_argument("--time-control", default="10+0.1", help="Fastchess time control, e.g. 10+0.1")
+    parser.add_argument("--time-control", default="10+1", help="Fastchess time control; 10+1 gives the Python engine more time to complete a scored search iteration")
     parser.add_argument("--hash-mb", type=int, default=32)
     parser.add_argument("--opening-seed", type=int, default=20261214)
     parser.add_argument("--elo0", type=float, default=0.0)
