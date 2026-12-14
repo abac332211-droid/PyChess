@@ -458,14 +458,14 @@ def validate_replayed_game_outcome(
             return errors
 
         draw_reason_checks = (
-            (board.is_stalemate(), r"\bstalemate\b"),
-            (board.is_insufficient_material(), r"\binsufficient (?:mating )?material\b"),
-            (board.can_claim_fifty_moves(), r"\bfifty moves rule\b"),
-            (board.can_claim_threefold_repetition(), r"\b3-fold repetition\b"),
+            (board.is_stalemate(), "draw by stalemate"),
+            (board.is_insufficient_material(), "draw by insufficient mating material"),
+            (board.can_claim_fifty_moves(), "draw by fifty moves rule"),
+            (board.can_claim_threefold_repetition(), "draw by 3-fold repetition"),
         )
         reason_matches_draw = any(
-            condition and re.search(pattern, reason_text, re.IGNORECASE)
-            for condition, pattern in draw_reason_checks
+            condition and reason_text == expected_reason
+            for condition, expected_reason in draw_reason_checks
         )
         if expected_result == "1/2-1/2" and not reason_matches_draw:
             errors.append(
