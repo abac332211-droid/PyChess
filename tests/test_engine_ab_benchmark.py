@@ -562,7 +562,7 @@ class TestEngineABBenchmark(unittest.TestCase):
     def test_checkmate_precedes_fifty_move_clock_draw(self):
         board = chess.Board("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 100 3")
         self.assertTrue(board.is_checkmate())
-        self.assertTrue(board.is_fifty_moves())
+        self.assertEqual(board.halfmove_clock, 100)
         errors = validate_replayed_game_outcome(
             board,
             {"result": "0-1", "reason": "Black mates", "plies": 4},
