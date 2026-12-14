@@ -165,7 +165,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             "not_evaluable_smoke_or_no_engine_change",
         )
 
-    def _write_valid_tournament(self, directory: Path, *, termination="normal", rounds=2, warning=False):
+    def _write_valid_tournament(self, directory: Path, *, termination="normal", rounds=2, warning=False, finish_reason="completed"):
         directory.mkdir(parents=True, exist_ok=True)
         events = [{
             "event": "tournament_started", "schema": 1, "total_games": rounds * 2,
@@ -217,7 +217,7 @@ class TestEngineABBenchmark(unittest.TestCase):
                     f'[Termination "normal"]\n\n'
                     f'1. e2e4 {{synthetic}} e7e5 {{synthetic}} {result}\n'
                 )
-        events.append({"event": "tournament_finished", "reason": "completed", "resumable": False})
+        events.append({"event": "tournament_finished", "reason": finish_reason, "resumable": finish_reason in ("error", "interrupted")})
         (directory / "events.ndjson").write_text(
             "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
         )
@@ -315,7 +315,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertTrue(any("movetext result token" in error or "header/movetext result mismatch" in error
                                 for error in result["validation_errors"]))
 
-    def test_tournament_finish_reason_must_be_completed(self):
+    def test_abnormal_tournament_finish_reason_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory)
@@ -325,7 +325,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             event_path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
             result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
             self.assertFalse(result["measurement_valid"])
-            self.assertTrue(any("did not complete normally" in error for error in result["validation_errors"]))
+            self.assertTrue(any("did not finish normally or at an SPRT boundary" in error for error in result["validation_errors"]))
 
     def test_valid_pair_with_inconclusive_sprt_is_valid_but_not_strength_pass(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -364,7 +364,7 @@ class TestEngineABBenchmark(unittest.TestCase):
     def test_early_sprt_boundary_allows_complete_pair_before_scheduled_limit(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            self._write_valid_tournament(directory, rounds=1)
+            self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h1")
             path = directory / "events.ndjson"
             events = [json.loads(line) for line in path.read_text().splitlines()]
             events[0]["total_games"] = 100
@@ -375,6 +375,23 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             self.assertTrue(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "h1_accepted")
+
+    def test_sprt_finish_reason_must_match_last_llr_decision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h1")
+            path = directory / "events.ndjson"
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            events[0]["total_games"] = 100
+            path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: -3.00 (-3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any(
+                "conflicts with last SPRT summary" in error for error in result["validation_errors"]
+            ))
 
     def test_nonzero_exit_is_invalid_even_when_events_are_complete(self):
         with tempfile.TemporaryDirectory() as temp:
