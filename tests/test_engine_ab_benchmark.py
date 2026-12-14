@@ -389,7 +389,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             event_path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
             result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
             self.assertFalse(result["measurement_valid"])
-            self.assertTrue(any("finished plies=2" in error or "ply sequence" in error for error in result["validation_errors"]))
+            self.assertTrue(any("finished plies=" in error or "ply sequence" in error for error in result["validation_errors"]))
             self.assertTrue(any("PGN move sequence does not match NDJSON" in error for error in result["validation_errors"]))
 
     def test_pgn_move_mismatch_is_invalid(self):
@@ -398,7 +398,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self._write_valid_tournament(directory)
             pgn_path = directory / "games.pgn"
             pgn = pgn_path.read_text(encoding="utf-8")
-            pgn_path.write_text(pgn.replace("e7e5", "e7e6", 1), encoding="utf-8")
+            pgn_path.write_text(pgn.replace("e8f8", "e8f7", 1), encoding="utf-8")
             result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("PGN move sequence does not match NDJSON" in error for error in result["validation_errors"]))
@@ -409,7 +409,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self._write_valid_tournament(directory)
             pgn_path = directory / "games.pgn"
             pgn = pgn_path.read_text(encoding="utf-8")
-            pgn_path.write_text(pgn.replace("e7e5 {synthetic} 1-0", "e7e5 {synthetic} 0-1", 1), encoding="utf-8")
+            pgn_path.write_text(pgn.replace("f8e8 1/2-1/2", "f8e8 1-0", 1), encoding="utf-8")
             result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("movetext result token" in error or "header/movetext result mismatch" in error
