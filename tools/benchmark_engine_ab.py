@@ -72,6 +72,7 @@ DECISION_FILES = (
     "pychess_engine/book.py",
     "pychess_engine/constants.py",
     "pychess_engine/eval.py",
+    "pychess_engine/position.py",
     "pychess_engine/search.py",
     "pychess_engine/see.py",
     "pychess_engine/syzygy.py",
