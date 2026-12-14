@@ -138,24 +138,27 @@ def main():
             # then stacks without shrinking the board on narrow phones.
             page.set_viewport_size({"width": 800, "height": 1050})
             tablet_layout = page.evaluate("""() => {
+              const section = document.querySelector('.board-section').getBoundingClientRect();
               const board = document.querySelector('.board-wrap').getBoundingClientRect();
               const panel = document.querySelector('.side-panel').getBoundingClientRect();
               return {
+                section: {left: section.left, right: section.right, top: section.top, bottom: section.bottom},
                 board: {left: board.left, right: board.right, top: board.top, bottom: board.bottom, width: board.width},
                 panel: {left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom},
-                horizontallyAdjacent: panel.right <= board.left + 1 || board.right <= panel.left + 1
+                horizontallyAdjacent: panel.right <= section.left + 1 || section.right <= panel.left + 1,
+                sameGridRow: Math.abs(section.top - panel.top) < 8
               };
             }""")
             assert tablet_layout["horizontallyAdjacent"], tablet_layout
-            assert abs(tablet_layout["board"]["top"] - tablet_layout["panel"]["top"]) < 24, tablet_layout
+            assert tablet_layout["sameGridRow"], tablet_layout
 
             page.set_viewport_size({"width": 760, "height": 1050})
             breakpoint_layout = page.evaluate("""() => {
-              const board = document.querySelector('.board-wrap').getBoundingClientRect();
+              const section = document.querySelector('.board-section').getBoundingClientRect();
               const panel = document.querySelector('.side-panel').getBoundingClientRect();
-              return {boardBottom: board.bottom, panelTop: panel.top};
+              return {sectionBottom: section.bottom, panelTop: panel.top};
             }""")
-            assert breakpoint_layout["boardBottom"] <= breakpoint_layout["panelTop"], breakpoint_layout
+            assert breakpoint_layout["sectionBottom"] <= breakpoint_layout["panelTop"], breakpoint_layout
 
             page.set_viewport_size({"width": 286, "height": 1536})
             phone_layout = page.evaluate("""() => ({
@@ -163,11 +166,11 @@ def main():
               viewportWidth: document.documentElement.clientWidth,
               documentWidth: document.documentElement.scrollWidth,
               panelTop: document.querySelector('.side-panel').getBoundingClientRect().top,
-              boardBottom: document.querySelector('.board-wrap').getBoundingClientRect().bottom
+              sectionBottom: document.querySelector('.board-section').getBoundingClientRect().bottom
             })""")
             assert phone_layout["boardWidth"] >= 240, phone_layout
             assert phone_layout["documentWidth"] <= phone_layout["viewportWidth"] + 1, phone_layout
-            assert phone_layout["boardBottom"] <= phone_layout["panelTop"], phone_layout
+            assert phone_layout["sectionBottom"] <= phone_layout["panelTop"], phone_layout
             evidence["responsive_board_analysis_layout"] = {
                 "tablet_800px_adjacent": tablet_layout,
                 "stack_breakpoint_760px": breakpoint_layout,
