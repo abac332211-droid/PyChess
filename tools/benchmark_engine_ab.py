@@ -410,8 +410,8 @@ def validate_fastchess_result(
     if len(tournament_finished) != 1:
         errors.append(f"Expected one tournament_finished event, found {len(tournament_finished)}")
     finish_reason = tournament_finished[-1].get("reason") if tournament_finished else None
-    if tournament_finished and finish_reason != "completed":
-        errors.append(f"Fastchess tournament did not complete normally: reason={finish_reason!r}")
+    if tournament_finished and finish_reason not in ("completed", "sprt_h0", "sprt_h1"):
+        errors.append(f"Fastchess tournament did not finish normally or at an SPRT boundary: reason={finish_reason!r}")
 
     starts = [event for event in events if event["event"] == "game_started"]
     finishes = [event for event in events if event["event"] == "game_finished"]
@@ -580,10 +580,19 @@ def validate_fastchess_result(
             errors.append(f"PGN game {game_id} has illegal move sequence at ply {ply}: {exc}")
     sprt = parse_sprt_summary(stdout)
     sprt["tournament_finish_reason"] = finish_reason
-    if isinstance(total_games, int) and len(finishes) < total_games and sprt["decision"] not in ("h0_accepted", "h1_accepted"):
-        errors.append(f"Tournament stopped after {len(finishes)} of {total_games} scheduled games without an SPRT boundary")
-    if finish_reason != "completed" and sprt["decision"] in ("h0_accepted", "h1_accepted"):
-        errors.append("An SPRT boundary cannot be used because the tournament did not finish normally")
+    expected_sprt_decision = {"sprt_h0": "h0_accepted", "sprt_h1": "h1_accepted"}.get(finish_reason)
+    if expected_sprt_decision and sprt["decision"] != expected_sprt_decision:
+        errors.append(
+            f"Fastchess finish reason {finish_reason!r} conflicts with last SPRT summary {sprt['decision']!r}"
+        )
+    if finish_reason == "completed" and sprt["decision"] in ("h0_accepted", "h1_accepted"):
+        errors.append(
+            f"Last SPRT summary {sprt['decision']!r} conflicts with scheduled-completion reason"
+        )
+    if isinstance(total_games, int) and len(finishes) < total_games and finish_reason not in ("sprt_h0", "sprt_h1"):
+        errors.append(
+            f"Tournament stopped after {len(finishes)} of {total_games} scheduled games without a matching SPRT finish reason"
+        )
     return {
         "measurement_valid": not errors,
         "validation_status": "valid" if not errors else "invalid",
