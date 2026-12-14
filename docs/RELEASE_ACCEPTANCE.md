@@ -2,14 +2,16 @@
 
 ## Scope and status
 
-This change set is a source-level remediation gate for any future stable Android
-release. It does not promote an APK to stable, alter Android signing status, or
-constitute human approval. The human review state remains **blocked / awaiting
-a human reviewer**. CI is technical evidence only.
+This document records the release-acceptance limits for the Android application
+currently in `main`. The source-level remediations described here are already
+present in the integrated code; their inclusion does not promote an APK to
+stable, change Android signing status, or constitute human approval.
 
-The validation branch is based on `main` and is intended to be reviewed in a
-separate pull request. It must not be merged until a human reviewer has examined
-the implementation, test results and the remaining limitations below.
+The stable Android release remains **blocked / awaiting independent human
+review**. CI is technical evidence only and covers only the jobs and tests
+that actually ran. A stable package still requires physical-device validation,
+review of the remaining limitations below, and a separately authorized
+signing and publication process.
 
 ## Syzygy contract
 
