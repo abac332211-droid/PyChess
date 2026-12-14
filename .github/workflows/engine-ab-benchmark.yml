@@ -116,9 +116,12 @@ jobs:
           TIME_CONTROL: ${{ github.event_name == 'push' && '10+0.1' || inputs.time_control || '10+0.1' }}
           OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
           ELO1: ${{ inputs.elo1 || 2 }}
+          SMOKE_TEST: ${{ github.event_name == 'push' && 'true' || 'false' }}
         shell: bash
         run: |
           set -euo pipefail
+          SMOKE_ARGS=()
+          if [[ "$SMOKE_TEST" == "true" ]]; then SMOKE_ARGS+=(--smoke-test); fi
           python tools/benchmark_engine_ab.py \
             --baseline-sha "$BASELINE_SHA" \
             --candidate-sha "$CANDIDATE_SHA" \
@@ -132,6 +135,7 @@ jobs:
             --alpha 0.05 \
             --beta 0.05 \
             --timeout-minutes 150 \
+            "${SMOKE_ARGS[@]}" \
             --output-dir artifacts/engine-ab
 
       - name: Upload complete match evidence
