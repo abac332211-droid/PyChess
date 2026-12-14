@@ -244,7 +244,7 @@ def start(web_root: str, port: int = 18765) -> str:
 
 def stop():
     """Stop the embedded HTTP server and UCI worker cleanly."""
-    global _HTTPD, _HTTP_THREAD
+    global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
     with _SERVER_LOCK:
         httpd, thread = _HTTPD, _HTTP_THREAD
         _HTTPD = None
