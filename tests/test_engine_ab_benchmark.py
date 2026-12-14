@@ -17,6 +17,7 @@ from tools.benchmark_engine_ab import (
     build_fastchess_command,
     build_opening_epd,
     remove_engine_worktrees,
+    is_valid_maxmoves_adjudication,
     parse_sprt_summary,
     summarize_strength_status,
     validate_replayed_game_outcome,
@@ -501,16 +502,19 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_fastchess_maxmoves_adjudication_requires_400_plies(self):
         board = chess.Board(chess.STARTING_FEN)
-        valid = validate_replayed_game_outcome(
-            board,
-            {"result": "1/2-1/2", "reason": "Draw by adjudication", "plies": 400},
-            1,
-        )
-        invalid = validate_replayed_game_outcome(
-            board,
-            {"result": "1/2-1/2", "reason": "Draw by adjudication", "plies": 399},
-            1,
-        )
+        valid_finished = {
+            "termination": "adjudication", "result": "1/2-1/2",
+            "reason": "Draw by adjudication", "plies": 400,
+        }
+        short_finished = {**valid_finished, "plies": 399}
+        wrong_termination = {**valid_finished, "termination": "normal"}
+        wrong_reason = {**valid_finished, "reason": "Draw by 3-fold repetition"}
+        self.assertTrue(is_valid_maxmoves_adjudication(valid_finished))
+        self.assertFalse(is_valid_maxmoves_adjudication(short_finished))
+        self.assertFalse(is_valid_maxmoves_adjudication(wrong_termination))
+        self.assertFalse(is_valid_maxmoves_adjudication(wrong_reason))
+        valid = validate_replayed_game_outcome(board, valid_finished, 1)
+        invalid = validate_replayed_game_outcome(board, short_finished, 1)
         self.assertEqual(valid, [])
         self.assertTrue(invalid)
 
