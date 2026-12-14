@@ -200,7 +200,7 @@ def _ensure_started_in_process(self):
 
 def start(web_root: str, port: int = 18765) -> str:
     """Start the loopback-only HTTP app and return its local URL."""
-    global _HTTPD, _HTTP_THREAD
+    global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
     with _SERVER_LOCK:
         if _HTTPD is not None:
             return f"http://127.0.0.1:{_HTTPD.server_address[1]}/"
@@ -256,7 +256,6 @@ def stop():
         app.ENGINE.close()
     finally:
         app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-        global _PREVIOUS_HANDSHAKE_TIMEOUT
         if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
             app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
             _PREVIOUS_HANDSHAKE_TIMEOUT = None
