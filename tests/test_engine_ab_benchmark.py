@@ -571,6 +571,21 @@ class TestEngineABBenchmark(unittest.TestCase):
         )
         self.assertEqual(errors, [])
 
+    def test_fastchess_insufficient_material_piece_count_branches(self):
+        cases = (
+            ("8/8/8/8/8/2B5/8/K6k w - - 0 1", True),   # K+B vs K
+            ("8/8/8/8/8/8/4R3/K6k w - - 0 1", False),  # K+R vs K
+            ("8/8/8/8/8/2B1B3/8/K6k w - - 0 1", True),  # K+2 same-color bishops vs K
+            ("8/8/8/8/8/2BB4/8/K6k w - - 0 1", False), # K+2 opposite-color bishops vs K
+            ("8/8/8/8/8/2Bb4/8/K6k w - - 0 1", False), # opposite-color bishops, one each
+            ("8/8/8/8/8/2B1b3/8/K6k w - - 0 1", True),  # same-color bishops, one each
+        )
+        for fen, expected in cases:
+            with self.subTest(fen=fen):
+                board = chess.Board(fen)
+                self.assertTrue(board.is_valid(), fen)
+                self.assertEqual(is_fastchess_insufficient_material(board), expected)
+
     def test_three_same_color_bishops_follow_fastchess_material_limit(self):
         # python-chess considers this dead material, but Fastchess v1.8.3-alpha
         # deliberately only adjudicates its four-piece bishop cases.
