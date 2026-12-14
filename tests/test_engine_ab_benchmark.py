@@ -523,6 +523,23 @@ class TestEngineABBenchmark(unittest.TestCase):
         )
         self.assertTrue(any("termination reason" in error or "not supported by the replayed final position" in error for error in errors))
 
+    def test_draw_reason_case_must_match_fastchess_exactly(self):
+        board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
+        for token in (
+            "e1f1", "e8f8", "f1e1", "f8e8",
+            "e1f1", "e8f8", "f1e1", "f8e8",
+        ):
+            board.push_uci(token)
+        errors = validate_replayed_game_outcome(
+            board,
+            {
+                "termination": "normal", "result": "1/2-1/2",
+                "reason": "draw by 3-fold repetition", "plies": 8,
+            },
+            1,
+        )
+        self.assertTrue(any("termination reason" in error for error in errors))
+
     def test_draw_not_accepted_before_actual_threefold_repetition(self):
         board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
         for token in (
@@ -643,11 +660,13 @@ class TestEngineABBenchmark(unittest.TestCase):
         long_finished = {**valid_finished, "plies": MAX_MOVES * 2 + 1}
         wrong_termination = {**valid_finished, "termination": "normal"}
         wrong_reason = {**valid_finished, "reason": "Draw by 3-fold repetition"}
+        wrong_case = {**valid_finished, "reason": "draw by adjudication"}
         self.assertTrue(is_valid_maxmoves_adjudication(valid_finished))
         self.assertFalse(is_valid_maxmoves_adjudication(short_finished))
         self.assertFalse(is_valid_maxmoves_adjudication(long_finished))
         self.assertFalse(is_valid_maxmoves_adjudication(wrong_termination))
         self.assertFalse(is_valid_maxmoves_adjudication(wrong_reason))
+        self.assertFalse(is_valid_maxmoves_adjudication(wrong_case))
         valid = validate_replayed_game_outcome(board, valid_finished, 1)
         invalid = validate_replayed_game_outcome(board, short_finished, 1)
         self.assertEqual(valid, [])
