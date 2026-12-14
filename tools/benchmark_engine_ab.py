@@ -54,6 +54,7 @@ OPENINGS = (
     ("petrov", ("e2e4", "e7e5", "g1f3", "g8f6", "f3e5", "d7d6", "e5f3", "f6e4", "d2d4", "d6d5")),
 )
 
+MAX_MOVES = 200
 DEFAULT_BASELINE_SHA = "42e99cab2a90f3207ee4165577f9624491db5a9a"
 DEFAULT_OPENING_SEED = 20261214
 OPENING_VARIANTS_PER_FAMILY = 16
@@ -265,7 +266,7 @@ def build_fastchess_command(
     label = "nodes" if mode == "fixed_nodes" else "time"
     command.extend(["-each", *shared, "-openings", f"file={opening_file}", "format=epd",
         "order=random", "-srand", str(opening_seed), "-rounds", str(rounds), "-repeat",
-        "-concurrency", "1", "-maxmoves", "200", "-sprt", f"elo0={elo0}", f"elo1={elo1}",
+        "-concurrency", "1", "-maxmoves", str(MAX_MOVES), "-sprt", f"elo0={elo0}", f"elo1={elo1}",
         f"alpha={alpha}", f"beta={beta}", "model=logistic", "-strict",
         "-event", f"PyChess_AB_{label}", "-pgnout", f"file={output_dir / 'games.pgn'}",
         "notation=uci", "nodes=true", "nps=true", "pv=true", "timeleft=true", "append=false",
@@ -416,7 +417,7 @@ def is_valid_maxmoves_adjudication(finished: dict[str, object]) -> bool:
         and finished.get("result") == "1/2-1/2"
         and isinstance(plies, int)
         and not isinstance(plies, bool)
-        and plies >= 400
+        and plies == MAX_MOVES * 2
         and isinstance(reason, str)
         and reason.strip().casefold() == "draw by adjudication"
     )
@@ -911,7 +912,7 @@ def main() -> int:
             "hash_mb": args.hash_mb,
             "threads": 1,
             "own_book": False,
-            "max_moves": 200,
+            "max_moves": MAX_MOVES,
             "sprt": {
                 "model": "logistic",
                 "elo0": args.elo0,
