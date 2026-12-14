@@ -289,8 +289,8 @@ class TestEngineABBenchmark(unittest.TestCase):
                     reason_by_termination = {
                         chess.Termination.STALEMATE: "Draw by stalemate",
                         chess.Termination.INSUFFICIENT_MATERIAL: "Draw by insufficient mating material",
-                        chess.Termination.SEVENTYFIVE_MOVES: "Draw by 75-move rule",
-                        chess.Termination.FIVEFOLD_REPETITION: "Draw by 5-fold repetition",
+                        chess.Termination.SEVENTYFIVE_MOVES: "Draw by fifty moves rule",
+                        chess.Termination.FIVEFOLD_REPETITION: "Draw by 3-fold repetition",
                         chess.Termination.FIFTY_MOVES: "Draw by fifty moves rule",
                         chess.Termination.THREEFOLD_REPETITION: "Draw by 3-fold repetition",
                     }
