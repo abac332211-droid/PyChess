@@ -49,7 +49,7 @@ The full engine and test source files were reconstructed from the repository's c
 
 The browser evidence workflow performs a real UCI analysis and a native pointer click on an SVG hit target without bypassing hit testing. The click is checked against the selected UCI move and its details. Each artifact includes the tested commit SHA in its evidence JSON and a SHA256SUMS manifest. A screenshot is not considered verified until the workflow for that exact commit succeeds.
 
-See docs/EDUCATIONAL_ARROWS_MVP.md for architecture, checks, and current limitations.
+See docs/EDUCATIONAL_ARROWS_MVP.md for architecture and current limitations. The optional educational search-depth behavior and performance gates are documented in docs/SEARCH_DEPTH_8.md.
 
 ## Development roadmap
 
