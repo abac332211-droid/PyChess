@@ -360,6 +360,37 @@ def main():
                 "comparison_note_visible": True
             }
 
+            # The Arabic result card must remain inside the viewport and every
+            # score cell must wrap rather than clip at narrow phone widths.
+            saved_viewport = page.viewport_size
+            responsive_evidence = []
+            for width in (320, 360, 390):
+                page.set_viewport_size({"width": width, "height": 900})
+                metrics = page.locator("#best-move-result").evaluate("""card => {
+                  const rect = card.getBoundingClientRect();
+                  const values = Array.from(card.querySelectorAll(".best-move-metrics > div"));
+                  const uci = card.querySelector(".best-move-uci");
+                  return {
+                    left: rect.left,
+                    right: rect.right,
+                    width: rect.width,
+                    cardClient: card.clientWidth,
+                    cardScroll: card.scrollWidth,
+                    uciClient: uci.clientWidth,
+                    uciScroll: uci.scrollWidth,
+                    metricCells: values.map(el => ({client: el.clientWidth, scroll: el.scrollWidth}))
+                  };
+                }""")
+                assert metrics["left"] >= 0, metrics
+                assert metrics["right"] <= width + 1, metrics
+                assert metrics["cardScroll"] <= metrics["cardClient"] + 1, metrics
+                assert metrics["uciScroll"] <= metrics["uciClient"] + 1, metrics
+                assert all(cell["scroll"] <= cell["client"] + 1 for cell in metrics["metricCells"]), metrics
+                assert page.evaluate("() => document.documentElement.scrollWidth") <= width + 1
+                responsive_evidence.append({"viewport": width, **metrics})
+            page.set_viewport_size(saved_viewport)
+            evidence["best_move_card_responsive_widths"] = responsive_evidence
+
             # Exercise a known mate-in-one with the real embedded UCI engine.
             # The browser must render the verified checkmate explanation text.
             mate_fen = "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1"
@@ -640,12 +671,17 @@ def main():
             assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
             evidence["toggle_mode_reset_consistent"] = True
 
-            # Hold a completed real-UCI result until after mode change.
+            # Hold both an old analysis response and the play-mode status response.
+            # The latter is released only after a legal move for the selected piece exists.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__delayNextAnalysis = true;
               window.__analysisResponseCaptured = false;
               window.__releaseDelayedAnalysis = null;
+              window.__delayNextStatus = false;
+              window.__statusResponseCaptured = false;
+              window.__statusResponseReturned = false;
+              window.__releaseDelayedStatus = null;
               window.fetch = async (...args) => {
                 const response = await originalFetch(...args);
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
@@ -654,16 +690,49 @@ def main():
                   window.__analysisResponseCaptured = true;
                   await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
                 }
+                if (url === '/api/status' && window.__delayNextStatus) {
+                  window.__delayNextStatus = false;
+                  window.__statusResponseCaptured = true;
+                  await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
+                  window.__statusResponseReturned = true;
+                }
                 return response;
               };
             }""")
             page.locator("#sq-e2").click()
             page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
+            page.evaluate("() => { window.__delayNextStatus = true; }")
             page.locator("#mode-play").click()
+            page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
+                timeout=15000,
+            )
             page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
             page.wait_for_timeout(250)
             assert page.locator("#arrows .arrow-path").count() == 0
-            assert "اختر قطعة بيضاء ثم مربعًا قانونيًا" in page.locator("#move-list").inner_text()
+            # Legal-move facts arrive before the independently delayed status response.
+            assert page.locator("#analysis-depth").inner_text() == "قانونية فقط"
+            selected_legal_moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
+            assert "e2e4" in selected_legal_moves
+            assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
+            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
+            page.evaluate("() => window.__releaseDelayedStatus && window.__releaseDelayedStatus()")
+            page.wait_for_function(
+                "() => window.__statusResponseReturned === true && " +
+                "window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
+                timeout=15000,
+            )
+            assert page.locator("#sq-e4 .legal-dot").is_visible()
+            assert page.locator("#analysis-depth").inner_text() == "متوقف أثناء اللعب"
+            assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
+            assert page.locator("#move-count").inner_text() == str(len(page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")))
+            evidence["status_revalidation_preserves_selected_piece_moves"] = {
+                "held_status_request": True,
+                "legal_move_after_status_response": "e2e4",
+                "selected_move_preserved": True,
+            }
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
             # A delayed analysis response must not undo a Reset after it was completed.
@@ -900,7 +969,37 @@ def main():
             page.locator("#sq-g7 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-g7").click()
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('كش مات')", timeout=15000)
+            assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
+            assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+            assert page.locator("#busy").is_hidden()
+            final_checkmate_ply = page.locator("#game-moves li").last.inner_text()
+            assert final_checkmate_ply == "1. g6g7", final_checkmate_ply
+            assert "…" not in final_checkmate_ply
             evidence["checkmate_message"] = page.locator("#status").inner_text()
+            evidence["checkmate_terminal_ui_cleanup"] = {
+                "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
+                "piece_analysis_message": page.locator("#move-list").inner_text(),
+                "busy_hidden": page.locator("#busy").is_hidden(),
+                "final_history_ply": final_checkmate_ply,
+                "pending_reply_ellipsis_removed": True,
+            }
+            # A terminal result must restore the same truthful UI state after reload.
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'checkmate' && " +
+                "document.querySelector('#analysis-depth').textContent === 'انتهى اللعب'",
+                timeout=15000,
+            )
+            assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+            reloaded_final_ply = page.locator("#game-moves li").last.inner_text()
+            assert reloaded_final_ply == "1. g6g7", reloaded_final_ply
+            assert "…" not in reloaded_final_ply
+            evidence["checkmate_terminal_state_survives_reload"] = {
+                "status": page.evaluate("() => window.__PYCHESS_TEST__.snapshot().gameStatus"),
+                "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
+                "final_history_ply": reloaded_final_ply,
+                "pending_reply_ellipsis_removed": True,
+            }
 
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
@@ -910,7 +1009,20 @@ def main():
             page.locator("#sq-b6 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-b6").click()
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
+            assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
+            assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+            assert page.locator("#busy").is_hidden()
+            final_stalemate_ply = page.locator("#game-moves li").last.inner_text()
+            assert final_stalemate_ply == "1. b5b6", final_stalemate_ply
+            assert "…" not in final_stalemate_ply
             evidence["stalemate_message"] = page.locator("#status").inner_text()
+            evidence["stalemate_terminal_ui_cleanup"] = {
+                "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
+                "piece_analysis_message": page.locator("#move-list").inner_text(),
+                "busy_hidden": page.locator("#busy").is_hidden(),
+                "final_history_ply": final_stalemate_ply,
+                "pending_reply_ellipsis_removed": True,
+            }
 
             # The UI carries the full UCI history. A third occurrence can be
             # claimed at the root, without asking the engine to make a move.
@@ -942,6 +1054,29 @@ def main():
                 "claim_accepted": True,
                 "history_was_not_inferred_from_fen": True,
             }
+
+            # Undo after an accepted human draw claim must invalidate the saved
+            # claim, restore the earlier full turn, and survive a page reload.
+            assert page.locator("#undo-move").is_enabled()
+            page.locator("#undo-move").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 6 && s.gameClaim === null && " +
+                "s.gameStatus === null && !s.undoBusy; }",
+                timeout=30000,
+            )
+            claimed_undo = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert claimed_undo["history"] == repetition_history[:-2], claimed_undo
+            assert claimed_undo["gameClaim"] is None, claimed_undo
+            assert claimed_undo["gameStatus"] is None, claimed_undo
+            evidence["undo_clears_saved_draw_claim"] = True
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 6 && s.gameClaim === null && s.gameStatus === null; }",
+                timeout=30000,
+            )
+            evidence["undo_claim_state_survives_reload"] = True
 
             # A fifty-move claim can be made by announcing the legal non-zeroing
             # move which will reach the 100-ply halfmove clock.
@@ -1001,11 +1136,15 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
-            # Return to the ordinary start position and verify an actual engine reply.
+            # Verify opponent-level choice is independent from educational depth.
+            start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
-                {"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+                {"fen": start_fen},
             )
+            assert page.locator("#opponent-level").is_visible()
+            assert page.locator("#depth-settings").is_hidden()
+            page.locator("#opponent-level").select_option("1")
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
@@ -1013,7 +1152,36 @@ def main():
                 "() => document.querySelector('#status').textContent.includes('رد المحرك')",
                 timeout=120000,
             )
+            level_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert level_snapshot["opponentLevel"] == 1, level_snapshot
+            assert len(level_snapshot["history"]) == 2, level_snapshot
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
+            evidence["opponent_level_separate_from_analysis_depth"] = {
+                "level": level_snapshot["opponentLevel"],
+                "depth_selector_hidden_during_play": True,
+                "history_plies": len(level_snapshot["history"]),
+            }
+            assert page.locator("#undo-move").is_enabled()
+            page.locator("#undo-move").click()
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && " +
+                "s.opponentLevel === 1 && !s.undoBusy; }",
+                arg=start_fen,
+                timeout=30000,
+            )
+            undone_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert undone_play["gameClaim"] is None, undone_play
+            assert page.locator("#undo-move").is_disabled()
+            page.reload(wait_until="networkidle")
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && s.opponentLevel === 1; }",
+                arg=start_fen,
+                timeout=30000,
+            )
+            evidence["undo_full_turn_restores_position_history_and_level"] = True
+            evidence["undo_full_turn_survives_reload"] = True
 
             if errors:
                 raise AssertionError("Browser runtime errors: " + "; ".join(errors))

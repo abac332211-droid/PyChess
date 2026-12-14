@@ -91,7 +91,7 @@ class TestPlayPayload(unittest.TestCase):
             "fen": app.START_FEN, "move": "e2e4", "depth": 2,
             "clientId": "test-client", "requestId": 1,
         }
-        with patch.object(app.ENGINE, "best_move", return_value="e7e5"):
+        with patch.object(app.ENGINE, "best_move_for_level", return_value="e7e5"):
             result = play_payload(payload)
         self.assertEqual(result["engineMove"], "e7e5")
         self.assertIsNone(result["status"])
@@ -113,8 +113,8 @@ class TestPlayPayload(unittest.TestCase):
                 "pv": ["a2b1q"],
             },
         }
-        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis) as search:
-            with patch.object(app.ENGINE, "best_move") as ordinary_search:
+        with patch.object(app.ENGINE, "best_move_analysis_for_level", return_value=analysis) as search:
+            with patch.object(app.ENGINE, "best_move_for_level") as ordinary_search:
                 result = play_payload(payload)
         search.assert_called_once()
         ordinary_search.assert_not_called()
@@ -139,7 +139,7 @@ class TestPlayPayload(unittest.TestCase):
                 "pv": ["a2b1q"],
             },
         }
-        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
+        with patch.object(app.ENGINE, "best_move_analysis_for_level", return_value=analysis):
             result = play_payload(payload)
         self.assertEqual(result["engineMove"], "a2b1q")
         self.assertIsNone(result["status"])
@@ -150,7 +150,7 @@ class TestPlayPayload(unittest.TestCase):
             "fen": start_fen, "startFen": start_fen, "history": [],
             "move": "a7a8Q", "depth": 1,
         }
-        with patch.object(app.ENGINE, "best_move", return_value="h8g7"):
+        with patch.object(app.ENGINE, "best_move_for_level", return_value="h8g7"):
             result = play_payload(payload)
         self.assertEqual(result["humanMove"], "a7a8q")
         self.assertEqual(result["history"][0], "a7a8q")
@@ -174,7 +174,7 @@ class TestPlayPayload(unittest.TestCase):
                 "pv": ["a2b1q"],
             },
         }
-        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
+        with patch.object(app.ENGINE, "best_move_analysis_for_level", return_value=analysis):
             result = play_payload(payload)
         self.assertEqual(result["engineMove"], "a2b1q")
         self.assertIsNone(result["drawClaimedByEngine"])
@@ -188,14 +188,15 @@ class TestPlayPayload(unittest.TestCase):
         }
         analysis = {
             "bestmove": "a2b1q",
+            "multipv_complete": True,
             "info": {
-                "depth": 2,
+                "depth": app.OPPONENT_PROFILES[3]["depth"],
                 "multipv": 1,
                 "score": {"kind": "cp", "value": -25},
                 "pv": ["a2b1q"],
             },
         }
-        with patch.object(app.ENGINE, "best_move_analysis", return_value=analysis):
+        with patch.object(app.ENGINE, "best_move_analysis_for_level", return_value=analysis):
             result = play_payload(payload)
         self.assertIsNone(result["engineMove"])
         self.assertEqual(result["status"], "draw_claimed_by_engine")
@@ -206,7 +207,7 @@ class TestPlayPayload(unittest.TestCase):
             "fen": "7k/6pp/5KQ1/8/8/8/8/8 w - - 0 1",
             "move": "g6g7", "depth": 2,
         }
-        with patch.object(app.ENGINE, "best_move") as engine:
+        with patch.object(app.ENGINE, "best_move_for_level") as engine:
             result = play_payload(payload)
         engine.assert_not_called()
         self.assertEqual(result["status"], "checkmate")
@@ -218,7 +219,7 @@ class TestPlayPayload(unittest.TestCase):
             "fen": "k7/8/2K5/1Q6/8/8/8/8 w - - 0 1",
             "move": "b5b6", "depth": 2,
         }
-        with patch.object(app.ENGINE, "best_move") as engine:
+        with patch.object(app.ENGINE, "best_move_for_level") as engine:
             result = play_payload(payload)
         engine.assert_not_called()
         self.assertEqual(result["status"], "stalemate")
@@ -229,7 +230,7 @@ class TestPlayPayload(unittest.TestCase):
         payload = {"fen": app.START_FEN, "move": "e2e4", "depth": 2}
         for reply in (None, "e2e5"):
             with self.subTest(reply=reply):
-                with patch.object(app.ENGINE, "best_move", return_value=reply):
+                with patch.object(app.ENGINE, "best_move_for_level", return_value=reply):
                     with self.assertRaises(RuntimeError):
                         play_payload(payload)
         self.assertEqual(payload["fen"], app.START_FEN)
@@ -239,10 +240,10 @@ class TestPlayPayload(unittest.TestCase):
             "fen": app.START_FEN, "move": "e2e4", "depth": 2,
             "clientId": "test-client", "requestId": 2,
         }
-        with patch.object(app.ENGINE, "best_move", side_effect=StaleRequestError("cancelled")):
+        with patch.object(app.ENGINE, "best_move_for_level", side_effect=StaleRequestError("cancelled")):
             with self.assertRaises(StaleRequestError):
                 play_payload(payload)
-        with patch.object(app.ENGINE, "best_move", side_effect=RuntimeError("engine failure")):
+        with patch.object(app.ENGINE, "best_move_for_level", side_effect=RuntimeError("engine failure")):
             with self.assertRaisesRegex(RuntimeError, "engine failure"):
                 play_payload(payload)
         self.assertEqual(payload["fen"], app.START_FEN)

@@ -90,7 +90,7 @@ class GameHistoryTests(unittest.TestCase):
 
     def test_75_move_rule_ends_after_human_move_without_engine_reply(self):
         start = START_FEN.rsplit(" ", 2)[0] + " 149 76"
-        with patch("educational_arrows.server.ENGINE.best_move") as engine:
+        with patch("educational_arrows.server.ENGINE.best_move_for_level") as engine:
             result = play_payload({
                 "fen": start,
                 "startFen": start,
@@ -121,7 +121,7 @@ class GameHistoryTests(unittest.TestCase):
     def test_play_rejects_a_previously_claimed_draw(self):
         pos, moves = replay_game_history(KNIGHT_LOOP * 2)
         claim = {"kind": "threefold", "intendedMove": None}
-        with patch("educational_arrows.server.ENGINE.best_move") as engine:
+        with patch("educational_arrows.server.ENGINE.best_move_for_level") as engine:
             with self.assertRaisesRegex(ValueError, "claimed draw"):
                 play_payload({
                     "fen": pos.to_fen(),
@@ -136,16 +136,20 @@ class GameHistoryTests(unittest.TestCase):
     def test_75_move_rule_ends_after_engine_reply(self):
         start = START_FEN.rsplit(" ", 2)[0] + " 148 75"
         completed_search = {
+            "move": "g8f6",
             "bestmove": "g8f6",
+            "level": 3,
+            "depth": 3,
+            "multipv_complete": True,
             "info": {
-                "depth": 1,
+                "depth": 3,
                 "multipv": 1,
                 "score": {"kind": "cp", "value": 25},
                 "pv": ["g8f6"],
             },
         }
         with patch(
-            "educational_arrows.server.ENGINE.best_move_analysis",
+            "educational_arrows.server.ENGINE.best_move_analysis_for_level",
             return_value=completed_search,
         ):
             result = play_payload({
@@ -162,16 +166,20 @@ class GameHistoryTests(unittest.TestCase):
         history = KNIGHT_LOOP * 3 + ["g1f3", "g8f6"]
         pos, _ = replay_game_history(history)
         completed_search = {
+            "move": "f6g8",
             "bestmove": "f6g8",
+            "level": 3,
+            "depth": 3,
+            "multipv_complete": True,
             "info": {
-                "depth": 1,
+                "depth": 3,
                 "multipv": 1,
                 "score": {"kind": "cp", "value": 25},
                 "pv": ["f6g8"],
             },
         }
         with patch(
-            "educational_arrows.server.ENGINE.best_move_analysis",
+            "educational_arrows.server.ENGINE.best_move_analysis_for_level",
             return_value=completed_search,
         ):
             # Black declines the available optional claim with a completed
@@ -221,7 +229,7 @@ class GameHistoryTests(unittest.TestCase):
     def test_play_payload_passes_full_move_history_to_engine(self):
         history = KNIGHT_LOOP * 2
         pos, _ = replay_game_history(history)
-        with patch("educational_arrows.server.ENGINE.best_move", return_value="e7e5") as best_move:
+        with patch("educational_arrows.server.ENGINE.best_move_for_level", return_value="e7e5") as best_move:
             result = play_payload({
                 "fen": pos.to_fen(),
                 "startFen": START_FEN,
@@ -231,11 +239,11 @@ class GameHistoryTests(unittest.TestCase):
             })
         kwargs = best_move.call_args.kwargs
         self.assertEqual(kwargs["start_fen"], START_FEN)
-        self.assertEqual(kwargs["moves"], history + ["e2e4"])
+        self.assertEqual(kwargs["history"], history + ["e2e4"])
         self.assertEqual(result["moves"], history + ["e2e4", "e7e5"])
 
     def test_play_round_trip_returns_both_moves_and_complete_history(self):
-        with patch("educational_arrows.server.ENGINE.best_move", return_value="e7e5"):
+        with patch("educational_arrows.server.ENGINE.best_move_for_level", return_value="e7e5"):
             result = play_payload({
                 "fen": START_FEN,
                 "moves": [],

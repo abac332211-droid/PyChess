@@ -30,6 +30,20 @@ class RecordingEngine:
         self.play_start_fen = start_fen
         return "a7a6"
 
+    def best_move_for_level(self, fen, level=3, client_id=None, request_id=None,
+                             history=None, start_fen=None):
+        return self.best_move(fen, history=history, start_fen=start_fen)
+
+    def best_move_analysis_for_level(self, fen, level=3, client_id=None, request_id=None,
+                                     history=None, start_fen=None):
+        best = self.best_move(fen, history=history, start_fen=start_fen)
+        return {
+            "move": best, "bestmove": best, "multipv_complete": True,
+            "info": {"score": {"kind": "cp", "value": 100},
+                     "depth": app.OPPONENT_PROFILES[level]["depth"],
+                     "multipv": 1, "pv": [best]},
+        }
+
 
 class TestGameHistoryPropagation(unittest.TestCase):
     def setUp(self):
@@ -76,6 +90,20 @@ class TestGameHistoryPropagation(unittest.TestCase):
                         "multipv": 1,
                     },
                 }
+
+            def best_move_analysis_for_level(self, current_fen, level=3, client_id=None,
+                                             request_id=None, history=None, start_fen=None):
+                result = self.best_move_analysis(
+                    current_fen, depth=app.OPPONENT_PROFILES[level]["depth"],
+                    client_id=client_id, request_id=request_id,
+                    history=history, start_fen=start_fen,
+                )
+                best = result["bestmove"]
+                result["move"] = best
+                result["multipv_complete"] = True
+                result["info"]["depth"] = app.OPPONENT_PROFILES[level]["depth"]
+                result["info"]["pv"] = [best]
+                return result
 
             def best_move(self, *args, **kwargs):
                 self.best_move_called = True
@@ -144,6 +172,23 @@ class TestGameHistoryPropagation(unittest.TestCase):
                         "multipv": 1,
                     },
                 }
+
+            def best_move_analysis_for_level(self, current_fen, level=3, client_id=None,
+                                             request_id=None, history=None, start_fen=None):
+                result = self.best_move_analysis(
+                    current_fen, depth=app.OPPONENT_PROFILES[level]["depth"],
+                    client_id=client_id, request_id=request_id,
+                    history=history, start_fen=start_fen,
+                )
+                best = result["bestmove"]
+                result["move"] = best
+                result["multipv_complete"] = False
+                result["info"]["pv"] = [best]
+                return result
+
+            def best_move_for_level(self, current_fen, level=3, client_id=None,
+                                    request_id=None, history=None, start_fen=None):
+                return self.best_move(current_fen, history=history, start_fen=start_fen)
 
             def best_move(self, current_fen, depth=4, client_id=None,
                           request_id=None, history=None, start_fen=None, moves=None):
@@ -227,6 +272,10 @@ class TestGameHistoryPropagation(unittest.TestCase):
                 self.history = history if history is not None else moves
                 self.position = Position(fen)
                 return "e8f8"
+
+            def best_move_for_level(self, fen, level=3, client_id=None, request_id=None,
+                                    history=None, start_fen=None):
+                return self.best_move(fen, history=history, start_fen=start_fen)
 
         engine = CustomOriginEngine()
         with patch.object(app, "ENGINE", engine):
