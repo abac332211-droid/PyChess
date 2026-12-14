@@ -3,9 +3,9 @@
 > **English summary:** This roadmap prioritizes correctness and release integrity before playing-strength work. It records the current PR/release-gate state, defines a reproducible strength baseline, then sequences SEE, evaluation, Syzygy coverage, performance work, NNUE and true multithreading. Passing CI is not proof of playing strength or human release approval.
 
 - **آخر تحديث للتحقق:** 14 ديسمبر 2026 (فحص مباشر من GitHub).
-- **رأس main الحالي:** `3a8076a548e714c16ae96555a376fbbd599a323f`.
-- **Tree SHA لـ main:** `181cd388e5172ccf8c8f810878ad6ad70e833b8c`.
-- **آخر سلسلة دمج مكتملة:** PRs #20 و#21 و#22 و#23 و#26.
+- **رأس main عند اكتمال سلسلة المنتج #20–#26:** `3a8076a548e714c16ae96555a376fbbd599a323f`.
+- **Tree SHA قبل تنظيف PR #30:** `181cd388e5172ccf8c8f810878ad6ad70e833b8c`.
+- **تنظيف main:** دُمج PR #30 في 14 ديسمبر 2026، ورأس دمجه `90a580c75a6b69dc99309e5f1e6ecf76ac7ffa2a`، وشجرة ما بعد التنظيف `77737f4d99b5ab729af1d10565b7fe740150ba6b`.
 - **نوع الوثيقة:** خطة عمل متدرجة قابلة للتحديث، وليست وعداً بموعد إصدار.
 
 ---
@@ -29,8 +29,9 @@
 
 تم التحقق من الحالة مباشرة عبر GitHub في 14 ديسمبر 2026:
 
-- رأس `main`: `3a8076a548e714c16ae96555a376fbbd599a323f`.
-- Tree SHA: `181cd388e5172ccf8c8f810878ad6ad70e833b8c`.
+- رأس `main` بعد PR #30: `90a580c75a6b69dc99309e5f1e6ecf76ac7ffa2a`.
+- Tree SHA بعد PR #30: `77737f4d99b5ab729af1d10565b7fe740150ba6b`.
+- دمج PR #30 حذف ملف المصدر النصي القديم وحدّث وثائق الحالة والنطاق وقبول الإصدار؛ لم يغيّر ملفات تشغيل المحرك أو Android.
 - سلسلة PRs #20 و#21 و#22 و#23 و#26 مكتملة ومُدمجة في `main` بالترتيب.
 - لا توجد في شجرة `main` ملفات أو مسارات مؤقتة/مسماة Draft؛ أزيلت لقطة المصدر النصية القديمة غير التشغيلية `شطرنج PyChess v5.4.2.txt`.
 - فرع `main` غير محمي حاليًا، وفحوص الحالة الإلزامية غير مفعلة. يجب تفعيل حماية الفرع قبل سلسلة الدمج التالية.
@@ -44,6 +45,7 @@
 | [#22](https://github.com/abac332211-droid/PyChess/pull/22) | `86810555bd1b3803bc788c748819a55bdaef51db` | `bd82468687a73285295b84c013f7040591462c31` | 20:00:25 |
 | [#23](https://github.com/abac332211-droid/PyChess/pull/23) | `96ee3510d6c7ba0a686cde41c4737482449ffdc6` | `9e1a81a641525a1bb2b8b2216df08fb00c191361` | 20:00:47 |
 | [#26](https://github.com/abac332211-droid/PyChess/pull/26) | `559a128c660142498c34baf918503d50c98a4740` | `3a8076a548e714c16ae96555a376fbbd599a323f` | 20:01:32 |
+| [#30](https://github.com/abac332211-droid/PyChess/pull/30) | `410ef2141754a9f7c9e3e3712b1cdb90f1f28c27` | `90a580c75a6b69dc99309e5f1e6ecf76ac7ffa2a` | 20:23:34 (تنظيف وثائق فقط) |
 
 ### أدلة CI والقيود
 
@@ -149,7 +151,7 @@ PRs #7 و#8 و#9 و#10 تتقاطع في البحث والوضعية وUCI وSyz
 - يثبت كل تشغيل SHA كاملًا للنسختين، ونسخة Python وFastchess والجهاز ونظام التشغيل.
 - يشغّل المرشح والمرجع من Git worktrees منفصلين، detached ونظيفين ومثبتين على SHA المحدد لكل نسخة؛ يتحقق من `git rev-parse HEAD` ومن خلو `git status --porcelain` في كل worktree. يوجّه Fastchess كل محرك إلى مجلد نسخته (`dir=`)، ولا يستخدم checkout المنسق للتجربة مجلدًا لتشغيل المحرك. تُزال النسختان المؤقتتان بعد انتهاء القياس. يستخدم الطرفان نفس Python executable وHash=32MB وThreads=1 وOwnBook=false وإعدادات Syzygy متطابقة.
 - يستعمل 320 وضعية EPD فريدة (20 عائلة × 16 تنويعًا) مولّدة ببذرة مسجلة، ومتحققًا من قانونيتها عبر python-chess ثم فحص FEN صارم في Position داخل PyChess؛ يرتبها Fastchess عشوائيًا ببذرة ثابتة ويعيد كل جولة بلونين متبادلين.
-- خط الأساس الافتراضي للتجارب المستقبلية هو رأس `main` الحالي `3a8076a548e714c16ae96555a376fbbd599a323f`. استخدم SHA ثابتًا آخر فقط عندما يكون الهدف عزل تغيير محدد، ووثّق سبب اختيار المرجع.
+- خط الأساس الافتراضي للتجارب المستقبلية هو رأس المصدر المدمج بعد تنظيف PR #30: `90a580c75a6b69dc99309e5f1e6ecf76ac7ffa2a`. استخدم SHA ثابتًا آخر فقط عندما يكون الهدف عزل تغيير محدد، ووثّق سبب اختيار المرجع.
 - يشغل المرشح أولًا في أمر Fastchess؛ وبذلك تشير H1 إلى أن المرشح أقوى من baseline ضمن فرضيتي Elo المعلنتين.
 - ينفذ تجربتين مستقلتين على مجموعة الافتتاحيات نفسها:
   - **Fixed Nodes:** ميزانية عقد متساوية لكل نقلة لعزل اختلاف سرعة الجهاز قدر الإمكان.
@@ -176,7 +178,7 @@ PRs #7 و#8 و#9 و#10 تتقاطع في البحث والوضعية وUCI وSyz
 
 ~~~bash
 python tools/benchmark_engine_ab.py \
-  --baseline-sha 3a8076a548e714c16ae96555a376fbbd599a323f \
+  --baseline-sha 90a580c75a6b69dc99309e5f1e6ecf76ac7ffa2a \
   --candidate-sha "$(git rev-parse HEAD)" \
   --fastchess ./fastchess \
   --rounds 100 --nodes-per-move 100000 --time-control 10+1 \
