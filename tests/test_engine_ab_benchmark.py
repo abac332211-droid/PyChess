@@ -303,6 +303,18 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("PGN move sequence does not match NDJSON" in error for error in result["validation_errors"]))
 
+    def test_pgn_movetext_result_mismatch_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            pgn_path = directory / "games.pgn"
+            pgn = pgn_path.read_text(encoding="utf-8")
+            pgn_path.write_text(pgn.replace("e7e5 {synthetic} 1-0", "e7e5 {synthetic} 0-1", 1), encoding="utf-8")
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("movetext result token" in error or "header/movetext result mismatch" in error
+                                for error in result["validation_errors"]))
+
     def test_tournament_finish_reason_must_be_completed(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
