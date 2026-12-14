@@ -133,6 +133,47 @@ def main():
             assert colors == {"a1": True, "h1": False, "a8": False, "h8": True}, colors
             assert page.locator("#board > [role=row]").count() == 8
             assert page.locator("#board [role=gridcell]").count() == 64
+
+            # The analysis panel sits beside the board when there is room,
+            # then stacks without shrinking the board on narrow phones.
+            page.set_viewport_size({"width": 800, "height": 1050})
+            tablet_layout = page.evaluate("""() => {
+              const board = document.querySelector('.board-wrap').getBoundingClientRect();
+              const panel = document.querySelector('.side-panel').getBoundingClientRect();
+              return {
+                board: {left: board.left, right: board.right, top: board.top, bottom: board.bottom, width: board.width},
+                panel: {left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom},
+                horizontallyAdjacent: panel.right <= board.left + 1 || board.right <= panel.left + 1
+              };
+            }""")
+            assert tablet_layout["horizontallyAdjacent"], tablet_layout
+            assert abs(tablet_layout["board"]["top"] - tablet_layout["panel"]["top"]) < 24, tablet_layout
+
+            page.set_viewport_size({"width": 760, "height": 1050})
+            breakpoint_layout = page.evaluate("""() => {
+              const board = document.querySelector('.board-wrap').getBoundingClientRect();
+              const panel = document.querySelector('.side-panel').getBoundingClientRect();
+              return {boardBottom: board.bottom, panelTop: panel.top};
+            }""")
+            assert breakpoint_layout["boardBottom"] <= breakpoint_layout["panelTop"], breakpoint_layout
+
+            page.set_viewport_size({"width": 286, "height": 1536})
+            phone_layout = page.evaluate("""() => ({
+              boardWidth: document.querySelector('.board-wrap').getBoundingClientRect().width,
+              viewportWidth: document.documentElement.clientWidth,
+              documentWidth: document.documentElement.scrollWidth,
+              panelTop: document.querySelector('.side-panel').getBoundingClientRect().top,
+              boardBottom: document.querySelector('.board-wrap').getBoundingClientRect().bottom
+            })""")
+            assert phone_layout["boardWidth"] >= 240, phone_layout
+            assert phone_layout["documentWidth"] <= phone_layout["viewportWidth"] + 1, phone_layout
+            assert phone_layout["boardBottom"] <= phone_layout["panelTop"], phone_layout
+            evidence["responsive_board_analysis_layout"] = {
+                "tablet_800px_adjacent": tablet_layout,
+                "stack_breakpoint_760px": breakpoint_layout,
+                "phone_286px_no_horizontal_overflow": phone_layout
+            }
+            page.set_viewport_size({"width": 1440, "height": 1050})
             evidence["board_square_colors"] = colors
 
             # Migrate the v1 game schema without deleting its recovery copy.
