@@ -425,58 +425,55 @@ def is_valid_maxmoves_adjudication(finished: dict[str, object]) -> bool:
 def validate_replayed_game_outcome(
     board: chess.Board, finished: dict[str, object], game_id: int
 ) -> list[str]:
-    """Require the final result and Fastchess termination reason to match replayed chess state."""
+    """Match the final result and reason to Fastchess's pinned Board::isGameOver order."""
     errors: list[str] = []
     result = finished.get("result")
     reason = finished.get("reason")
-    plies = finished.get("plies")
     if not isinstance(reason, str) or not reason.strip():
         return [f"Game {game_id} has no termination reason"]
-
     reason_text = reason.strip().casefold()
-    outcome = board.outcome(claim_draw=True)
 
-    if outcome is not None:
-        expected_result = (
-            "1-0" if outcome.winner == chess.WHITE
-            else "0-1" if outcome.winner == chess.BLACK
-            else "1/2-1/2"
-        )
+    expected_result: str | None = None
+    expected_reason: str | None = None
+
+    # Fastchess v1.8.3-alpha checks the current half-move clock first;
+    # checkmate takes precedence inside getHalfMoveDrawType().
+    if board.is_fifty_moves():
+        if board.is_checkmate():
+            expected_result = "0-1" if board.turn == chess.WHITE else "1-0"
+            expected_reason = "black mates" if board.turn == chess.WHITE else "white mates"
+        else:
+            expected_result = "1/2-1/2"
+            expected_reason = "draw by fifty moves rule"
+    elif board.is_insufficient_material():
+        expected_result = "1/2-1/2"
+        expected_reason = "draw by insufficient mating material"
+    elif board.is_repetition(3):
+        expected_result = "1/2-1/2"
+        expected_reason = "draw by 3-fold repetition"
+    elif board.is_checkmate():
+        expected_result = "0-1" if board.turn == chess.WHITE else "1-0"
+        expected_reason = "black mates" if board.turn == chess.WHITE else "white mates"
+    elif board.is_stalemate():
+        expected_result = "1/2-1/2"
+        expected_reason = "draw by stalemate"
+
+    if expected_result is not None:
         if result != expected_result:
             errors.append(
                 f"Game {game_id} result {result!r} conflicts with final board outcome "
-                f"{outcome.termination.name} ({expected_result})"
+                f"{expected_reason!r} ({expected_result})"
             )
-
-        if outcome.termination == chess.Termination.CHECKMATE:
-            expected_reason = "white mates" if outcome.winner == chess.WHITE else "black mates"
-            if reason_text != expected_reason:
-                errors.append(
-                    f"Game {game_id} termination reason {reason!r} does not match "
-                    f"the final checkmate ({expected_reason})"
-                )
-            return errors
-
-        draw_reason_checks = (
-            (board.is_stalemate(), "draw by stalemate"),
-            (board.is_insufficient_material(), "draw by insufficient mating material"),
-            (board.is_fifty_moves(), "draw by fifty moves rule"),
-            (board.is_repetition(3), "draw by 3-fold repetition"),
-        )
-        reason_matches_draw = any(
-            condition and reason_text == expected_reason
-            for condition, expected_reason in draw_reason_checks
-        )
-        if expected_result == "1/2-1/2" and not reason_matches_draw:
+        if reason_text != expected_reason:
             errors.append(
-                f"Game {game_id} draw reason {reason!r} is not supported by the replayed final position"
+                f"Game {game_id} termination reason {reason!r} does not match "
+                f"the final Fastchess board outcome ({expected_reason})"
             )
         return errors
 
-    # This harness configures Fastchess -maxmoves 200; its draw adjudication
-    # event is named 'Draw by adjudication' and fires after 400 plies.
-    move_limit_draw = is_valid_maxmoves_adjudication(finished)
-    if move_limit_draw:
+    # This harness configures Fastchess -maxmoves 200. It is considered
+    # only when no chess-rule terminal condition already applies.
+    if is_valid_maxmoves_adjudication(finished):
         return errors
 
     errors.append(
