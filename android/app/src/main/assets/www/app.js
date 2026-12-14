@@ -97,6 +97,13 @@ function lockUntrustedSavedPlay(message) {
   renderBoard();
 }
 
+function updateStorageWarning(message) {
+  const warning = $("storage-warning");
+  if (!warning) return;
+  warning.textContent = message || "";
+  warning.hidden = !message;
+}
+
 function persistGameState() {
   try {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
@@ -111,8 +118,14 @@ function persistGameState() {
       playHistoryUnavailable: state.playHistoryUnavailable,
       restoreNotice: state.restoreNotice
     }));
+    updateStorageWarning("");
+    return true;
   } catch (_) {
-    // Keep the live game usable when private browsing/WebView storage is unavailable.
+    updateStorageWarning(
+      "تعذر حفظ آخر تغييرات المباراة على هذا الجهاز. ستبقى المباراة متاحة الآن، " +
+      "لكن قد تضيع التغييرات عند إغلاق التطبيق أو إعادة تحميل الصفحة."
+    );
+    return false;
   }
 }
 
@@ -123,6 +136,9 @@ function restoreGameState() {
     if (rawV2) savedV2 = JSON.parse(rawV2);
   } catch (_) {
     // Fall back to the retained v1 recovery copy if v2 is unreadable.
+    updateStorageWarning(
+      "تعذر قراءة المباراة المحفوظة من تخزين هذا الجهاز؛ لم تُحذف البيانات الأصلية."
+    );
   }
 
   if (savedV2 && typeof savedV2.fen === "string" && savedV2.fen.length <= 160) {

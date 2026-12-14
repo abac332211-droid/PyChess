@@ -6,6 +6,7 @@ on:
       - main
       - fix/strict-fen-bounded-uci-stop-2026-12-11
       - feat/opponent-levels-undo-2026-12-11
+      - fix/stale-claim-process-reaping-2026-12-11
   workflow_dispatch:
 
 permissions:
@@ -56,6 +57,9 @@ jobs:
       - name: Build debug APK and Android test APK
         working-directory: android
         run: gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: Verify 16 KiB alignment of native Android libraries
+        run: python tools/check_android_apk_16kb.py android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Calculate APK checksum
         if: success()

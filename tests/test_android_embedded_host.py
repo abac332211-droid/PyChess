@@ -62,6 +62,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         self.assertIsNotNone(session, "Android host startup must prepare the embedded UCI engine")
         self.assertTrue(session["ready"], "Android host must not report ready before UCI handshake")
         self.assertIsNone(session["process"].poll(), "Prepared UCI session must still be alive")
+        self.assertIsInstance(android_host._HTTPD, app.BoundedThreadingHTTPServer)
         port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
         try:
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)

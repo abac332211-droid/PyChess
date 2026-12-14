@@ -13,7 +13,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from http.server import ThreadingHTTPServer
 
 from . import server as app
 
@@ -199,7 +198,7 @@ def _ensure_started_in_process(self):
 
 
 def start(web_root: str, port: int = 18765) -> str:
-    """Start the loopback-only HTTP app and return its local URL."""
+    """Start the loopback app only after the embedded UCI engine is ready."""
     global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
     with _SERVER_LOCK:
         if _HTTPD is not None:
@@ -221,7 +220,9 @@ def start(web_root: str, port: int = 18765) -> str:
             # software CPU emulation, so its cold Python-engine startup needs a
             # larger bounded handshake window than desktop subprocess startup.
             app.ENGINE._ensure_started()
-            httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), app.Handler)
+            httpd = app.BoundedThreadingHTTPServer(
+                ("127.0.0.1", int(port)), app.Handler
+            )
         except Exception:
             try:
                 app.ENGINE.close()

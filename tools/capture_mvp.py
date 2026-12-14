@@ -89,6 +89,43 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
 
+            # A localStorage quota failure must be visible without disabling the
+            # live board, and the warning must clear after a later successful save.
+            storage_failure_context = browser.new_context()
+            storage_failure_context.add_init_script("""(() => {
+              window.__PYCHESS_TEST_STORAGE_FAIL__ = true;
+              const originalSetItem = Storage.prototype.setItem;
+              Storage.prototype.setItem = function(key, value) {
+                if (key === "pychess.game.v2" && window.__PYCHESS_TEST_STORAGE_FAIL__) {
+                  throw new DOMException("Quota exceeded", "QuotaExceededError");
+                }
+                return originalSetItem.call(this, key, value);
+              };
+            })();""")
+            storage_failure_page = storage_failure_context.new_page()
+            storage_failure_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            storage_warning = storage_failure_page.locator("#storage-warning")
+            assert storage_warning.is_visible()
+            assert "قد تضيع التغييرات" in storage_warning.inner_text()
+            storage_failure_page.locator("#sq-e2").click()
+            assert storage_failure_page.locator("#sq-e2.selected").count() == 1
+            storage_failure_page.evaluate(
+                "() => { window.__PYCHESS_TEST_STORAGE_FAIL__ = false; }"
+            )
+            storage_failure_page.locator("#reset-board").click()
+            storage_warning.wait_for(state="hidden", timeout=5000)
+            recovered_storage = storage_failure_page.evaluate(
+                "() => JSON.parse(localStorage.getItem('pychess.game.v2'))"
+            )
+            assert recovered_storage["fen"] == START_FEN, recovered_storage
+            evidence["local_storage_failure_recovery"] = {
+                "quota_failure_visible": True,
+                "board_remained_interactive": True,
+                "warning_cleared_after_successful_save": True,
+                "new_game_state_persisted": True,
+            }
+            storage_failure_context.close()
+
             # Exact board-square parity and accessible row/grid structure.
             colors = page.evaluate("""() => Object.fromEntries(
               ['a1','h1','a8','h8'].map(s => [s, document.querySelector('#sq-' + s).classList.contains('dark')])

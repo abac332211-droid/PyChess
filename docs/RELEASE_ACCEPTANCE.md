@@ -256,7 +256,7 @@ be relabelled stable solely because Android Gradle tasks or the Python CI
 workflow succeed. Any stable release remains blocked until:
 
 1. all CI jobs for the reviewed commit pass and their artifacts/hashes are
-   retained;
+   retained, including the APK native-library 16 KiB ZIP/ELF alignment audit;
 2. a human reviewer examines the implementation and the known limitations;
 3. remaining dead-position and GHI limitations are either accepted explicitly
    or closed with additional proof/tests; and
