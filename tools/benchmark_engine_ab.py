@@ -432,7 +432,7 @@ def run_experiment(command: list[str], output_dir: Path, timeout_seconds: int) -
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-sha", default="42e99cab2a90f3207ee4165577f9624491db5a9a", help="Full baseline SHA (defaults to PR #23 head)")
+    parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Full baseline SHA (defaults to PR #23 head)")
     parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
     parser.add_argument("--rounds", type=int, default=100, help="Maximum paired opening rounds")
@@ -558,6 +558,7 @@ def main() -> int:
             },
             "fixed_nodes_per_move": args.nodes_per_move,
             "fixed_time_control": args.time_control,
+            "timeout_minutes_per_experiment": args.timeout_minutes,
         },
         "openings": opening_metadata,
         "experiments": {},
