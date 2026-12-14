@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       baseline_sha:
-        description: Full baseline commit SHA
+        description: Full baseline SHA (defaults to PR #23 head)
         required: true
         type: string
-        default: d7440f6172ee2d530b4212e886a59ae02819c9b6
+        default: 42e99cab2a90f3207ee4165577f9624491db5a9a
       candidate_sha:
         description: Candidate SHA (defaults to the workflow checkout)
         required: false
         type: string
       rounds:
-        description: Maximum paired opening rounds per experiment
+        description: Maximum paired opening rounds (2-320)
         required: true
         type: number
         default: 100
@@ -26,12 +26,17 @@ on:
         type: number
         default: 100000
       time_control:
-        description: Equal Fastchess time control, e.g. 10+0.1
+        description: Equal UCI time control; use 10+0.1 or slower for Python engine
         required: true
         type: string
-        default: 2+0.02
+        default: 10+0.1
+      opening_seed:
+        description: Reproducible seed for opening generation and order
+        required: true
+        type: number
+        default: 20261214
       elo1:
-        description: Upper SPRT hypothesis in Elo
+        description: Upper SPRT hypothesis in Elo (candidate is H1)
         required: true
         type: number
         default: 2
@@ -58,19 +63,21 @@ jobs:
 
       - name: Validate candidate, baseline and benchmark inputs
         env:
-          BASELINE_SHA: ${{ inputs.baseline_sha || 'd7440f6172ee2d530b4212e886a59ae02819c9b6' }}
+          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
           ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
           NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
-          TIME_CONTROL: ${{ github.event_name == 'push' && '1+0.01' || inputs.time_control || '2+0.02' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '10+0.1' || inputs.time_control || '10+0.1' }}
+          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 10000 ))
+          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 320 ))
           [[ "$NODES_PER_MOVE" =~ ^[0-9]+$ ]] && (( NODES_PER_MOVE >= 1000 ))
           [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
+          [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( OPENING_SEED <= 9223372036854775807 ))
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           git cat-file -e "$BASELINE_SHA^{commit}"
 
@@ -88,6 +95,7 @@ jobs:
           chmod +x "$binary"
           echo "FASTCHESS=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"
           "$GITHUB_WORKSPACE/$binary" -version
+          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-strict'
 
       - name: Install pinned engine verification dependency
         run: python -m pip install --require-hashes -r requirements-test.txt
@@ -97,11 +105,12 @@ jobs:
 
       - name: Run fixed-nodes and fixed-time SPRT tournaments
         env:
-          BASELINE_SHA: ${{ inputs.baseline_sha || 'd7440f6172ee2d530b4212e886a59ae02819c9b6' }}
+          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
           ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
           NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
-          TIME_CONTROL: ${{ github.event_name == 'push' && '1+0.01' || inputs.time_control || '2+0.02' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '10+0.1' || inputs.time_control || '10+0.1' }}
+          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
           ELO1: ${{ inputs.elo1 || 2 }}
         shell: bash
         run: |
@@ -113,18 +122,19 @@ jobs:
             --rounds "$ROUNDS" \
             --nodes-per-move "$NODES_PER_MOVE" \
             --time-control "$TIME_CONTROL" \
+            --opening-seed "$OPENING_SEED" \
             --elo0 0 \
             --elo1 "$ELO1" \
             --alpha 0.05 \
             --beta 0.05 \
-            --timeout-minutes 360 \
+            --timeout-minutes 150 \
             --output-dir artifacts/engine-ab
 
       - name: Upload complete match evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-engine-ab-${{ github.sha }}-${{ inputs.baseline_sha || 'main' }}
+          name: pychess-engine-ab-${{ github.sha }}-pr23
           path: artifacts/engine-ab/
           if-no-files-found: warn
           retention-days: 30
