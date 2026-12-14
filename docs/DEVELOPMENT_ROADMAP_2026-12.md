@@ -26,11 +26,11 @@
 
 ### سلسلة PR الحالية
 
-الحالة التالية فُحصت مباشرة من GitHub في 14 ديسمبر 2026. جميع الرؤوس متصلة بترتيب #20 ← #21 ← #22 ← #23، وكل طلب ما زال مفتوحًا وفي حالة Draft.
+الحالة التالية فُحصت مباشرة من GitHub في 14 ديسمبر 2026. الرؤوس متصلة بترتيب #20 ← #21 ← #22 ← #23؛ نُقل #20 إلى Ready for review بعد نجاح فحوص رأسه، وبقيت الطلبات التابعة #21–#23 في Draft.
 
 | PR | الرأس | القاعدة | CI على الرأس الحالي | الحالة الإدارية |
 |---|---|---|---|---|
-| [#20](https://github.com/abac332211-droid/PyChess/pull/20) | 9ef08bf… | main | Python 584، Android 277: نجاح | Draft، لا مراجعة رسمية |
+| [#20](https://github.com/abac332211-droid/PyChess/pull/20) | 9ef08bf… | main | [Python وBrowser](https://github.com/abac332211-droid/PyChess/actions/runs/49070102650)، [Android instrumentation](https://github.com/abac332211-droid/PyChess/actions/runs/49070102714): نجاح | Ready for review، لا مراجعة رسمية بعد |
 | [#21](https://github.com/abac332211-droid/PyChess/pull/21) | 2946cc4… | #20 / 9ef08bf… | Python وBrowser 594، Android 286: نجاح | Draft، لا مراجعة رسمية |
 | [#22](https://github.com/abac332211-droid/PyChess/pull/22) | 3d29b16… | #21 / 2946cc4… | Python وBrowser [49228647640](https://github.com/abac332211-droid/PyChess/actions/runs/49228647640)، Android [49228647622](https://github.com/abac332211-droid/PyChess/actions/runs/49228647622): نجاح | Draft، لا مراجعة رسمية |
 | [#23](https://github.com/abac332211-droid/PyChess/pull/23) | 42e99ca… | #22 / 3d29b16… | Python وBrowser [49229122298](https://github.com/abac332211-droid/PyChess/actions/runs/49229122298)، Android [49229122365](https://github.com/abac332211-droid/PyChess/actions/runs/49229122365): نجاح | Draft، لا مراجعة رسمية |
@@ -52,7 +52,7 @@
 - لم يحدث دمج لهذه السلسلة في main؛ بقي main عند d7440f6….
 - CI الحالي أخضر على الرؤوس الأربعة المحددة، لكنه لا يمنح موافقة بشرية ولا اعتماد إصدار.
 - اختبار جهاز Android فعلي، وتوقيع Release، ومراجعة حدود قواعد الشطرنج والبحث تبقى بوابات مستقلة.
-- تبقى الطلبات الأربعة Draft إلى أن تُستكمل المراجعة البشرية الرسمية ويُتخذ قرار الدمج صراحة.
+- #20 أصبح Ready for review؛ أما #21–#23 فتبقى Draft حتى تندمج الطلبات السابقة في ترتيب السلسلة وتُستكمل مراجعتها البشرية. لا تعني حالة Ready موافقة مراجِع ولا قرار دمج.
 
 ## 3. صورة تقنية مختصرة لخط الأساس
 
