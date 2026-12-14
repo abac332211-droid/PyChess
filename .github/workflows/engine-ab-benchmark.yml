@@ -1,0 +1,148 @@
+name: engine-ab-benchmark
+
+on:
+  push:
+    branches:
+      - research/engine-ab-baseline-2026-12-14
+  workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: Full baseline SHA (defaults to PR #23 head)
+        required: true
+        type: string
+        default: 42e99cab2a90f3207ee4165577f9624491db5a9a
+      candidate_sha:
+        description: Candidate SHA (defaults to the workflow checkout)
+        required: false
+        type: string
+      rounds:
+        description: Maximum paired opening rounds (2-320)
+        required: true
+        type: number
+        default: 100
+      nodes_per_move:
+        description: Equal node budget per move
+        required: true
+        type: number
+        default: 100000
+      time_control:
+        description: Equal UCI time control; use 10+1 or slower for Python engine
+        required: true
+        type: string
+        default: 10+1
+      opening_seed:
+        description: Reproducible decimal seed for opening generation and order
+        required: true
+        type: string
+        default: "20261214"
+      elo1:
+        description: Upper SPRT hypothesis in Elo (candidate is H1)
+        required: true
+        type: number
+        default: 2
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Paired PyChess A/B matches
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out the exact candidate with full Git history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate candidate, baseline and benchmark inputs
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
+          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
+          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
+          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 320 ))
+          [[ "$NODES_PER_MOVE" =~ ^[0-9]+$ ]] && (( NODES_PER_MOVE >= 1000 ))
+          [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
+          [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( 10#$OPENING_SEED <= 9223372036854775807 ))
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git cat-file -e "$BASELINE_SHA^{commit}"
+
+      - name: Download pinned Fastchess release
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/Disservin/fastchess/releases/download/v1.8.3-alpha/fastchess-linux-x86-64.tar"
+          curl --fail --location --retry 3 "$url" -o fastchess.tar
+          echo "7ab4879eda78de88f210d87c04c65f9ea274d20e18d4f1745c6a3ddd8ef35d7e  fastchess.tar" | sha256sum --check
+          mkdir -p .tools/fastchess
+          tar -xf fastchess.tar -C .tools/fastchess
+          binary="$(find .tools/fastchess -type f -name fastchess -print -quit)"
+          test -n "$binary"
+          chmod +x "$binary"
+          echo "FASTCHESS=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/$binary" -version
+          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-strict'
+
+      - name: Install pinned engine verification dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+
+      - name: Validate A/B harness and opening positions
+        run: python -m unittest tests.test_engine_ab_benchmark -v
+
+      - name: Run fixed-nodes and fixed-time SPRT tournaments
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
+          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
+          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
+          TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
+          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
+          ELO1: ${{ inputs.elo1 || 2 }}
+          SMOKE_TEST: ${{ github.event_name == 'push' && 'true' || 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_ARGS=()
+          if [[ "$SMOKE_TEST" == "true" ]]; then SMOKE_ARGS+=(--smoke-test); fi
+          python tools/benchmark_engine_ab.py \
+            --baseline-sha "$BASELINE_SHA" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --fastchess "$FASTCHESS" \
+            --rounds "$ROUNDS" \
+            --nodes-per-move "$NODES_PER_MOVE" \
+            --time-control "$TIME_CONTROL" \
+            --opening-seed "$OPENING_SEED" \
+            --elo0 0 \
+            --elo1 "$ELO1" \
+            --alpha 0.05 \
+            --beta 0.05 \
+            --timeout-minutes 150 \
+            "${SMOKE_ARGS[@]}" \
+            --output-dir artifacts/engine-ab
+
+      - name: Upload complete match evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-engine-ab-${{ inputs.candidate_sha || github.sha }}-${{ inputs.baseline_sha || 'pr23' }}
+          path: artifacts/engine-ab/
+          if-no-files-found: warn
+          retention-days: 30
