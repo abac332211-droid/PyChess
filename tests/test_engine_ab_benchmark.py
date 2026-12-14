@@ -19,6 +19,7 @@ from tools.benchmark_engine_ab import (
     remove_engine_worktrees,
     parse_sprt_summary,
     summarize_strength_status,
+    validate_replayed_game_outcome,
     validate_fastchess_result,
     validate_sha,
 )
@@ -484,6 +485,30 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertTrue(any(
                 "draw reason" in error for error in result["validation_errors"]
             ))
+
+    def test_fastchess_insufficient_mating_material_reason_is_valid(self):
+        board = chess.Board("k7/8/8/8/8/8/8/4K3 w - - 0 1")
+        errors = validate_replayed_game_outcome(
+            board,
+            {"result": "1/2-1/2", "reason": "Draw by insufficient mating material", "plies": 0},
+            1,
+        )
+        self.assertEqual(errors, [])
+
+    def test_fastchess_maxmoves_adjudication_requires_400_plies(self):
+        board = chess.Board(chess.STARTING_FEN)
+        valid = validate_replayed_game_outcome(
+            board,
+            {"result": "1/2-1/2", "reason": "Draw by adjudication", "plies": 400},
+            1,
+        )
+        invalid = validate_replayed_game_outcome(
+            board,
+            {"result": "1/2-1/2", "reason": "Draw by adjudication", "plies": 399},
+            1,
+        )
+        self.assertEqual(valid, [])
+        self.assertTrue(invalid)
 
     def test_replayed_checkmate_with_matching_result_is_valid(self):
         with tempfile.TemporaryDirectory() as temp:
