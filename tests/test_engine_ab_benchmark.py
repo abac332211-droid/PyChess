@@ -165,7 +165,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             "not_evaluable_smoke_or_no_engine_change",
         )
 
-    def _write_valid_tournament(self, directory: Path, *, termination="normal", rounds=2, warning=False, llr="0.01"):
+    def _write_valid_tournament(self, directory: Path, *, termination="normal", rounds=2, warning=False):
         directory.mkdir(parents=True, exist_ok=True)
         events = [{
             "event": "tournament_started", "schema": 1, "total_games": rounds * 2,
@@ -174,28 +174,54 @@ class TestEngineABBenchmark(unittest.TestCase):
         pgn_blocks = []
         for round_no in range(1, rounds + 1):
             first_id, second_id = round_no * 2 - 1, round_no * 2
-            fen = chess.STARTING_FEN
+            start_fen = chess.STARTING_FEN
             pair = [
                 (first_id, "PyChess-candidate", "PyChess-baseline"),
                 (second_id, "PyChess-baseline", "PyChess-candidate"),
             ]
             for game_id, white, black in pair:
-                events.append({"event": "game_started", "game": game_id, "round": round_no,
-                               "white": white, "black": black, "start_fen": fen})
-                events.append({"event": "move", "game": game_id, "ply": 1,
-                               "side": "white", "engine": white, "move": "e2e4", "legal": True})
+                events.append({
+                    "event": "game_started", "game": game_id, "round": round_no,
+                    "white": white, "black": black, "start_fen": start_fen,
+                })
+                board = chess.Board(start_fen)
+                uci_moves = ["e2e4", "e7e5"]
+                for ply, token in enumerate(uci_moves, start=1):
+                    move = chess.Move.from_uci(token)
+                    side = "white" if board.turn == chess.WHITE else "black"
+                    engine = white if side == "white" else black
+                    self.assertTrue(board.is_legal(move))
+                    board.push(move)
+                    events.append({
+                        "event": "move", "game": game_id, "ply": ply, "side": side,
+                        "engine": engine, "move": token, "legal": True,
+                        "fen": board.fen(en_passant="fen"),
+                    })
                 result = "1-0" if white == "PyChess-candidate" else "0-1"
-                events.append({"event": "game_finished", "game": game_id, "result": result,
-                               "termination": termination, "reason": "synthetic termination",
-                               "pgn_game_id": game_id})
+                events.append({
+                    "event": "game_finished", "game": game_id, "result": result,
+                    "termination": termination, "reason": "synthetic termination",
+                    "plies": len(uci_moves), "pgn_game_id": game_id,
+                })
                 pgn_blocks.append(
-                    f'[Event "synthetic"]\n[Result "{result}"]\n[GameId "{game_id}"]\n\n1. e4 {result}\n'
+                    f'[Event "synthetic"]\n'
+                    f'[Site "?"]\n'
+                    f'[Round "{round_no}"]\n'
+                    f'[GameId "{game_id}"]\n'
+                    f'[White "{white}"]\n'
+                    f'[Black "{black}"]\n'
+                    f'[Result "{result}"]\n'
+                    f'[SetUp "1"]\n'
+                    f'[FEN "{start_fen}"]\n'
+                    f'[PlyCount "{len(uci_moves)}"]\n'
+                    f'[Termination "normal"]\n\n'
+                    f'1. e2e4 {{synthetic}} e7e5 {{synthetic}} {result}\n'
                 )
-        events.append({"event": "tournament_finished", "reason": "completed"})
+        events.append({"event": "tournament_finished", "reason": "completed", "resumable": False})
         (directory / "events.ndjson").write_text(
             "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
         )
-        (directory / "games.pgn").write_text("\n".join(pgn_blocks), encoding="utf-8")
+        (directory / "games.pgn").write_text("\n\n".join(pgn_blocks), encoding="utf-8")
         if warning:
             (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
 
@@ -227,25 +253,67 @@ class TestEngineABBenchmark(unittest.TestCase):
             self._write_valid_tournament(directory)
             event_path = directory / "events.ndjson"
             raw = event_path.read_text(encoding="utf-8")
-            raw = raw.replace('{"event": "tournament_finished"', '{"event": "game_aborted", "game": 99}\n{"event": "tournament_finished"')
+            raw = raw.replace(
+                '{"event": "tournament_finished"',
+                '{"event": "game_aborted", "game": 99}\n{"event": "tournament_finished"',
+            )
             event_path.write_text(raw, encoding="utf-8")
             (directory / "games.pgn").unlink()
             result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("aborted game" in error for error in result["validation_errors"]))
-            self.assertTrue(any("PGN file is missing" in error for error in result["validation_errors"]))
+            self.assertTrue(any("missing or empty" in error for error in result["validation_errors"]))
 
-    def test_finished_game_without_legal_move_is_invalid(self):
+    def test_finished_game_without_moves_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory)
             event_path = directory / "events.ndjson"
             events = [json.loads(line) for line in event_path.read_text().splitlines()]
-            events = [e for e in events if not (e["event"] == "move" and e.get("game") == 1)]
-            event_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            events = [event for event in events if not (event["event"] == "move" and event.get("game") == 1)]
+            event_path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
             result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
             self.assertFalse(result["measurement_valid"])
-            self.assertTrue(any("without a verified legal move" in error for error in result["validation_errors"]))
+            self.assertTrue(any("NDJSON ply sequence" in error for error in result["validation_errors"]))
+
+    def test_missing_one_middle_move_is_invalid_even_when_another_move_remains(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text().splitlines()]
+            events = [
+                event for event in events
+                if not (event["event"] == "move" and event.get("game") == 1 and event.get("ply") == 2)
+            ]
+            event_path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("finished plies=2" in error or "ply sequence" in error for error in result["validation_errors"]))
+            self.assertTrue(any("PGN move sequence does not match NDJSON" in error for error in result["validation_errors"]))
+
+    def test_pgn_move_mismatch_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            pgn_path = directory / "games.pgn"
+            pgn = pgn_path.read_text(encoding="utf-8")
+            pgn_path.write_text(pgn.replace("e7e5", "e7e6", 1), encoding="utf-8")
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("PGN move sequence does not match NDJSON" in error for error in result["validation_errors"]))
+
+    def test_tournament_finish_reason_must_be_completed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text().splitlines()]
+            events[-1]["reason"] = "error"
+            event_path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("did not complete normally" in error for error in result["validation_errors"]))
 
     def test_valid_pair_with_inconclusive_sprt_is_valid_but_not_strength_pass(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -257,6 +325,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             self.assertTrue(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "inconclusive")
+            self.assertEqual(result["sprt"]["tournament_finish_reason"], "completed")
 
     def test_missing_sprt_summary_is_not_strength_decision(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -273,7 +342,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             path = directory / "events.ndjson"
             events = [json.loads(line) for line in path.read_text().splitlines()]
             events[0]["total_games"] = 8
-            path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
             result = validate_fastchess_result(
                 directory, returncode=0,
                 stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
@@ -287,7 +356,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             path = directory / "events.ndjson"
             events = [json.loads(line) for line in path.read_text().splitlines()]
             events[0]["total_games"] = 100
-            path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
             result = validate_fastchess_result(
                 directory, returncode=0,
                 stdout="LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
@@ -301,7 +370,6 @@ class TestEngineABBenchmark(unittest.TestCase):
             self._write_valid_tournament(directory)
             result = validate_fastchess_result(directory, returncode=1, stdout="", stderr="")
             self.assertFalse(result["measurement_valid"])
-
 
 if __name__ == "__main__":
     unittest.main()
