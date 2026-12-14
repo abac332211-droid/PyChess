@@ -419,7 +419,7 @@ def is_valid_maxmoves_adjudication(finished: dict[str, object]) -> bool:
         and not isinstance(plies, bool)
         and plies == MAX_MOVES * 2
         and isinstance(reason, str)
-        and reason.strip().casefold() == "draw by adjudication"
+        and reason == "Draw by adjudication"
     )
 
 
@@ -463,7 +463,7 @@ def validate_replayed_game_outcome(
     reason = finished.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         return [f"Game {game_id} has no termination reason"]
-    reason_text = reason.strip().casefold()
+    reason_text = reason
 
     expected_result: str | None = None
     expected_reason: str | None = None
@@ -473,22 +473,22 @@ def validate_replayed_game_outcome(
     if board.halfmove_clock >= 100:
         if board.is_checkmate():
             expected_result = "0-1" if board.turn == chess.WHITE else "1-0"
-            expected_reason = "black mates" if board.turn == chess.WHITE else "white mates"
+            expected_reason = "Black mates" if board.turn == chess.WHITE else "White mates"
         else:
             expected_result = "1/2-1/2"
-            expected_reason = "draw by fifty moves rule"
+            expected_reason = "Draw by fifty moves rule"
     elif is_fastchess_insufficient_material(board):
         expected_result = "1/2-1/2"
-        expected_reason = "draw by insufficient mating material"
+        expected_reason = "Draw by insufficient mating material"
     elif board.is_repetition(3):
         expected_result = "1/2-1/2"
-        expected_reason = "draw by 3-fold repetition"
+        expected_reason = "Draw by 3-fold repetition"
     elif board.is_checkmate():
         expected_result = "0-1" if board.turn == chess.WHITE else "1-0"
-        expected_reason = "black mates" if board.turn == chess.WHITE else "white mates"
+        expected_reason = "Black mates" if board.turn == chess.WHITE else "White mates"
     elif board.is_stalemate():
         expected_result = "1/2-1/2"
-        expected_reason = "draw by stalemate"
+        expected_reason = "Draw by stalemate"
 
     if expected_result is not None:
         if result != expected_result:
