@@ -1,11 +1,15 @@
 import unittest
 from pathlib import Path
 import re
+from unittest.mock import patch
 
 from educational_arrows.server import (
     DEFAULT_DEPTH,
     MAX_DEPTH,
+    START_FEN,
+    analyze_payload,
     annotate_depth_completion,
+    best_move_payload,
     parse_request_depth,
 )
 
@@ -59,6 +63,59 @@ class SearchDepthOptionTests(unittest.TestCase):
         self.assertFalse(result["depthReached"])
         self.assertIn("لم تكتمل مجموعة MultiPV.", result["warning"])
         self.assertIn("لم يصل البحث إلى العمق المطلوب 8", result["warning"])
+
+    @patch("educational_arrows.server.ENGINE.analyze_moves")
+    def test_selected_piece_api_reports_partial_depth_truthfully(self, mocked_analyze):
+        mocked_analyze.return_value = {
+            "depth": 4,
+            "complete": True,
+            "legalMoveCount": 2,
+            "moves": [],
+            "warning": None,
+        }
+        result = analyze_payload({"fen": START_FEN, "from": "e2", "depth": 8})
+        self.assertEqual(result["requestedDepth"], 8)
+        self.assertEqual(result["depth"], 4)
+        self.assertFalse(result["depthReached"])
+        self.assertTrue(result["complete"])
+        self.assertIn("لم يصل البحث إلى العمق المطلوب 8", result["warning"])
+
+    @patch("educational_arrows.server.ENGINE.best_move_analysis")
+    def test_best_move_api_warns_when_valid_pv_is_shallower_than_requested(self, mocked_best_move):
+        first = {
+            "depth": 4, "multipv": 1, "score": {"kind": "cp", "value": 25},
+            "pv": ["e2e4", "e7e5"],
+        }
+        second = {
+            "depth": 4, "multipv": 2, "score": {"kind": "cp", "value": 10},
+            "pv": ["d2d4", "d7d5"],
+        }
+        mocked_best_move.return_value = {
+            "bestmove": "e2e4", "info": first, "infos": {1: first, 2: second},
+        }
+        result = best_move_payload({"fen": START_FEN, "depth": 8})
+        self.assertEqual(result["requestedDepth"], 8)
+        self.assertEqual(result["depth"], 4)
+        self.assertFalse(result["depthReached"])
+        self.assertEqual(result["uci"], "e2e4")
+        self.assertIn("لم يصل البحث إلى العمق المطلوب 8", result["warning"])
+
+    @patch("educational_arrows.server.ENGINE.best_move_analysis")
+    def test_best_move_api_marks_requested_depth_reached_when_exact(self, mocked_best_move):
+        first = {
+            "depth": 8, "multipv": 1, "score": {"kind": "cp", "value": 25},
+            "pv": ["e2e4", "e7e5"],
+        }
+        second = {
+            "depth": 8, "multipv": 2, "score": {"kind": "cp", "value": 10},
+            "pv": ["d2d4", "d7d5"],
+        }
+        mocked_best_move.return_value = {
+            "bestmove": "e2e4", "info": first, "infos": {1: first, 2: second},
+        }
+        result = best_move_payload({"fen": START_FEN, "depth": 8})
+        self.assertTrue(result["depthReached"])
+        self.assertIsNone(result["warning"])
 
     def test_web_and_android_depth_selectors_are_identical_and_offer_two_to_eight(self):
         paths = (
