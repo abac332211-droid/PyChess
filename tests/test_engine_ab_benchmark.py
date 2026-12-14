@@ -494,6 +494,16 @@ class TestEngineABBenchmark(unittest.TestCase):
                 "draw reason" in error for error in result["validation_errors"]
             ))
 
+    def test_draw_reason_must_be_supported_by_fastchess_version(self):
+        board = chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 150 76")
+        self.assertIsNotNone(board.outcome(claim_draw=True))
+        errors = validate_replayed_game_outcome(
+            board,
+            {"result": "1/2-1/2", "reason": "Draw by 75-move rule", "plies": 150},
+            1,
+        )
+        self.assertTrue(any("draw reason" in error for error in errors))
+
     def test_fastchess_insufficient_mating_material_reason_is_valid(self):
         board = chess.Board("k7/8/8/8/8/8/8/4K3 w - - 0 1")
         errors = validate_replayed_game_outcome(
