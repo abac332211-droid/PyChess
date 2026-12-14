@@ -8,7 +8,7 @@
 
 - `run_succeeded`: انتهت عملية Fastchess من دون timeout وبالرمز المتوقع.
 - `measurement_valid`: اجتازت سجلات الأحداث وPGN وفحوص سلامة المباريات؛ هذا لا يعني أن SPRT حسم الفرضية.
-- `strength_status`: قرار SPRT. غياب حد قرار SPRT أو عدم توفر LLR يعني `inconclusive_or_unavailable`، وليس تحسنًا ولا تراجعًا مثبتًا.
+- `strength_status`: قرار SPRT فقط عندما تكون كلتا التجربتين صالحتين. عند وجود بيانات غير صالحة تكون القيمة `not_evaluable_invalid_measurement` مهما كانت LLR الخام؛ وعند صلاحية البيانات لكن غياب حد القرار تكون `inconclusive_or_unavailable`، ولا يعني ذلك تحسنًا ولا تراجعًا مثبتًا.
 
 لا يُقبل أي قياس يحوي تجاوز وقت أو إنهاء غير طبيعي أو مباراة ملغاة أو تحذير Fastchess أو سجلًا ناقصًا، حتى عندما تكون قيمة exit code صفرًا.
 
