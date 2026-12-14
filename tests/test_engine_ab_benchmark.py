@@ -123,7 +123,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             "candidate_h1_accepted_in_both_modes",
         )
     def test_sprt_parser_uses_last_summary_not_intermediate_summary(self):
-        stdout = "\\n".join([
+        stdout = "\n".join([
             "LLR: -3.00 (-3.2%) (-2.94, 2.94) [0.00, 2.00]",
             "ongoing match output",
             "LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]",
