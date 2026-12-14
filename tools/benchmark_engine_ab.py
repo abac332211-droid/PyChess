@@ -110,6 +110,51 @@ def resolve_commit(value: str) -> str:
     return resolved
 
 
+def add_verified_worktree(
+    worktree: Path, commit_sha: str, *, repository: Path = ROOT
+) -> Path:
+    """Create a clean detached worktree pinned to one exact commit."""
+    repository = repository.resolve()
+    worktree = worktree.resolve()
+    _run_git("worktree", "add", "--detach", str(worktree), commit_sha, cwd=repository)
+    try:
+        actual_sha = _run_git("rev-parse", "HEAD", cwd=worktree)
+        if actual_sha != commit_sha:
+            raise ValueError(
+                f"Worktree {worktree} resolved to {actual_sha}, expected {commit_sha}"
+            )
+        status = _run_git("status", "--porcelain", cwd=worktree)
+        if status:
+            raise ValueError(
+                f"Worktree {worktree} is not clean after checkout: {status}"
+            )
+    except Exception:
+        try:
+            _run_git("worktree", "remove", "--force", str(worktree), cwd=repository)
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        raise
+    return worktree
+
+
+def remove_engine_worktrees(
+    worktrees: list[Path], *, repository: Path = ROOT
+) -> list[str]:
+    """Remove detached engine worktrees and prune stale Git metadata."""
+    warnings: list[str] = []
+    repository = repository.resolve()
+    for worktree in reversed(worktrees):
+        try:
+            _run_git("worktree", "remove", "--force", str(worktree), cwd=repository)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            warnings.append(f"Could not remove worktree {worktree}: {exc}")
+    try:
+        _run_git("worktree", "prune", cwd=repository)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        warnings.append(f"Could not prune Git worktree metadata: {exc}")
+    return warnings
+
+
 def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list[dict[str, object]]]:
     """Build a deterministic 320-position EPD suite checked by python-chess and PyChess."""
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2**63 - 1:
@@ -675,6 +720,9 @@ def main() -> int:
                 f"Candidate SHA must equal checked-out HEAD: HEAD={checked_out_sha}, "
                 f"candidate={candidate_sha}"
             )
+        # Workflow downloads and output directories may be untracked in the
+        # orchestration checkout. Engine processes run only from clean, pinned
+        # worktrees below, so those files cannot contaminate either revision.
         if _run_git("status", "--porcelain", "--untracked-files=no"):
             raise ValueError("Tracked working-tree changes are present; use a clean candidate checkout")
         if args.rounds < 2 or args.rounds > len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY:
@@ -729,16 +777,20 @@ def main() -> int:
         "engine_runtime_files_changed": runtime_changed,
         "strength_source_sha256": {
             "baseline": None,
-            "candidate": _hash_files(ROOT, STRENGTH_FILES),
+            "candidate": None,
         },
         "decision_logic_sha256": {
             "baseline": None,
-            "candidate": _hash_files(ROOT, DECISION_FILES),
+            "candidate": None,
         },
         "all_engine_source_sha256": {
             "baseline": None,
-            "candidate": _hash_files(ROOT, ALL_ENGINE_FILES),
+            "candidate": None,
         },
+        "source_isolation": (
+            "Both engine revisions run from clean detached worktrees pinned to "
+            "their exact commit SHAs; the caller checkout is not used as an engine directory."
+        ),
         "fastchess_version": version,
         "environment": {
             "python": platform.python_version(),
@@ -793,19 +845,28 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="pychess-engine-ab-") as temporary:
             baseline_worktree = Path(temporary) / "baseline"
+            candidate_worktree = Path(temporary) / "candidate"
+            worktrees: list[Path] = []
             try:
-                _run_git("worktree", "add", "--detach", str(baseline_worktree), baseline_sha)
-                if not (baseline_worktree / "engine.py").is_file() or not (ROOT / "engine.py").is_file():
+                baseline_worktree = add_verified_worktree(baseline_worktree, baseline_sha)
+                worktrees.append(baseline_worktree)
+                candidate_worktree = add_verified_worktree(candidate_worktree, candidate_sha)
+                worktrees.append(candidate_worktree)
+
+                if not (baseline_worktree / "engine.py").is_file() or not (candidate_worktree / "engine.py").is_file():
                     raise FileNotFoundError("Both commits must contain engine.py")
 
                 report["strength_source_sha256"]["baseline"] = _hash_files(baseline_worktree, STRENGTH_FILES)
+                report["strength_source_sha256"]["candidate"] = _hash_files(candidate_worktree, STRENGTH_FILES)
                 report["decision_logic_sha256"]["baseline"] = _hash_files(baseline_worktree, DECISION_FILES)
+                report["decision_logic_sha256"]["candidate"] = _hash_files(candidate_worktree, DECISION_FILES)
                 report["all_engine_source_sha256"]["baseline"] = _hash_files(baseline_worktree, ALL_ENGINE_FILES)
+                report["all_engine_source_sha256"]["candidate"] = _hash_files(candidate_worktree, ALL_ENGINE_FILES)
 
                 for mode in ("fixed_nodes", "fixed_time"):
                     experiment_dir = output_dir / mode
                     command = build_fastchess_command(
-                        fastchess, sys.executable, baseline_worktree, ROOT,
+                        fastchess, sys.executable, baseline_worktree, candidate_worktree,
                         output_dir / "openings.epd", experiment_dir,
                         mode=mode, rounds=args.rounds, nodes_per_move=args.nodes_per_move,
                         time_control=args.time_control, hash_mb=args.hash_mb, elo0=args.elo0,
@@ -823,18 +884,10 @@ def main() -> int:
                     if not result.get("measurement_valid"):
                         failed = True
             finally:
-                # Remove the linked worktree before TemporaryDirectory deletes its path.
-                if baseline_worktree.exists() and (baseline_worktree / ".git").exists():
-                    try:
-                        _run_git("worktree", "remove", str(baseline_worktree))
-                    except (OSError, subprocess.CalledProcessError):
-                        failed = True
-                        report["cleanup_warning"] = "Baseline worktree could not be cleanly removed"
-        try:
-            _run_git("worktree", "prune")
-        except (OSError, subprocess.CalledProcessError):
-            failed = True
-            report["cleanup_warning"] = "Stale Git worktree metadata could not be pruned"
+                cleanup_warnings = remove_engine_worktrees(worktrees)
+                if cleanup_warnings:
+                    failed = True
+                    report["cleanup_warnings"] = cleanup_warnings
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         report["execution_error"] = str(exc)
         failed = True

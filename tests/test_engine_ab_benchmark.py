@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -12,8 +13,10 @@ from tools.benchmark_engine_ab import (
     DECISION_FILES,
     OPENINGS,
     OPENING_VARIANTS_PER_FAMILY,
+    add_verified_worktree,
     build_fastchess_command,
     build_opening_epd,
+    remove_engine_worktrees,
     parse_sprt_summary,
     summarize_strength_status,
     validate_fastchess_result,
@@ -31,6 +34,66 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_baseline_defaults_to_integrated_pr23_head(self):
         self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
+
+    def test_both_engine_revisions_use_clean_exact_sha_worktrees(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repository = root / "repository"
+            repository.mkdir()
+            subprocess.run(["git", "init", str(repository)], check=True, capture_output=True, text=True)
+
+            def git(*args):
+                result = subprocess.run(
+                    ["git", *args], cwd=repository, check=True,
+                    capture_output=True, text=True,
+                )
+                return result.stdout.strip()
+
+            git("config", "user.name", "PyChess tests")
+            git("config", "user.email", "pychess-tests@example.invalid")
+            (repository / "engine.py").write_text('ENGINE_REVISION = "baseline"\\n', encoding="utf-8")
+            git("add", "engine.py")
+            git("commit", "-m", "baseline engine")
+            baseline_sha = git("rev-parse", "HEAD")
+
+            (repository / "engine.py").write_text('ENGINE_REVISION = "candidate"\\n', encoding="utf-8")
+            git("commit", "-am", "candidate engine")
+            candidate_sha = git("rev-parse", "HEAD")
+
+            # This file exists only in the caller checkout and must not leak into
+            # either engine process through its working directory.
+            (repository / "sitecustomize.py").write_text(
+                "raise RuntimeError('untracked checkout contamination')\\n", encoding="utf-8"
+            )
+            worktree_root = root / "worktrees"
+            worktree_root.mkdir()
+            baseline_dir = worktree_root / "baseline"
+            candidate_dir = worktree_root / "candidate"
+            worktrees = []
+            try:
+                baseline = add_verified_worktree(baseline_dir, baseline_sha, repository=repository)
+                worktrees.append(baseline)
+                candidate = add_verified_worktree(candidate_dir, candidate_sha, repository=repository)
+                worktrees.append(candidate)
+
+                self.assertNotEqual(baseline, candidate)
+                self.assertNotEqual(baseline, repository)
+                self.assertNotEqual(candidate, repository)
+                self.assertEqual(git("-C", str(baseline), "rev-parse", "HEAD"), baseline_sha)
+                self.assertEqual(git("-C", str(candidate), "rev-parse", "HEAD"), candidate_sha)
+                self.assertIn('"baseline"', (baseline / "engine.py").read_text(encoding="utf-8"))
+                self.assertIn('"candidate"', (candidate / "engine.py").read_text(encoding="utf-8"))
+                self.assertFalse((baseline / "sitecustomize.py").exists())
+                self.assertFalse((candidate / "sitecustomize.py").exists())
+                self.assertTrue((repository / "sitecustomize.py").is_file())
+                self.assertEqual(git("-C", str(baseline), "status", "--porcelain"), "")
+                self.assertEqual(git("-C", str(candidate), "status", "--porcelain"), "")
+            finally:
+                cleanup_warnings = remove_engine_worktrees(worktrees, repository=repository)
+                self.assertEqual(cleanup_warnings, [])
+            self.assertFalse(baseline_dir.exists())
+            self.assertFalse(candidate_dir.exists())
+
 
     def test_move_generation_changes_are_counted_as_decision_changes(self):
         self.assertIn("pychess_engine/position.py", DECISION_FILES)
