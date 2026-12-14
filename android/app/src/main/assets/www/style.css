@@ -185,7 +185,7 @@ button, select { font: inherit; }
   .brand-copy h1 { font-size: 16px; }
   .brand-copy h1 span { display: block; margin: 3px 0 0; }
   .brand-copy p { font-size: 11px; line-height: 1.55; }
-  .engine-state { width: 100%; margin-inline-start: 50px; font-size: 10px; }
+  .engine-state { width: calc(100% - 50px); margin-inline-start: 50px; font-size: 10px; }
   .layout { padding-inline: 10px; gap: 12px; margin-top: 12px; }
   .board-heading { flex-direction: column; gap: 9px; }
   .board-actions { width: 100%; }
