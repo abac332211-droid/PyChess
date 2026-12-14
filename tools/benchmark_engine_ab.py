@@ -438,7 +438,7 @@ def validate_replayed_game_outcome(
 
     # Fastchess v1.8.3-alpha checks the current half-move clock first;
     # checkmate takes precedence inside getHalfMoveDrawType().
-    if board.is_fifty_moves():
+    if board.halfmove_clock >= 100:
         if board.is_checkmate():
             expected_result = "0-1" if board.turn == chess.WHITE else "1-0"
             expected_reason = "black mates" if board.turn == chess.WHITE else "white mates"
