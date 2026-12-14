@@ -74,7 +74,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             ), patch("pychess_engine.uci.UCI_STOP_TIMEOUT_SECONDS", 0.05):
                 process = _InProcessUCIProcess()
                 process.stdin.write(
-                    "uci\\nisready\\nposition startpos\\ngo infinite\\n"
+                    "uci\nisready\nposition startpos\ngo infinite\n"
                 )
                 process.stdin.flush()
                 self.assertTrue(
