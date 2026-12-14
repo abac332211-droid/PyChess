@@ -405,6 +405,94 @@ def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[
     return games, errors
 
 
+
+def validate_replayed_game_outcome(
+    board: chess.Board, finished: dict[str, object], game_id: int
+) -> list[str]:
+    """Require the final result and Fastchess termination reason to match replayed chess state."""
+    errors: list[str] = []
+    result = finished.get("result")
+    reason = finished.get("reason")
+    plies = finished.get("plies")
+    if not isinstance(reason, str) or not reason.strip():
+        return [f"Game {game_id} has no termination reason"]
+
+    reason_text = reason.strip().casefold()
+    outcome = board.outcome(claim_draw=True)
+
+    if outcome is not None:
+        expected_result = (
+            "1-0" if outcome.winner == chess.WHITE
+            else "0-1" if outcome.winner == chess.BLACK
+            else "1/2-1/2"
+        )
+        if result != expected_result:
+            errors.append(
+                f"Game {game_id} result {result!r} conflicts with final board outcome "
+                f"{outcome.termination.name} ({expected_result})"
+            )
+
+        if outcome.termination == chess.Termination.CHECKMATE:
+            expected_reason = "white mates" if outcome.winner == chess.WHITE else "black mates"
+            if reason_text != expected_reason:
+                errors.append(
+                    f"Game {game_id} termination reason {reason!r} does not match "
+                    f"the final checkmate ({expected_reason})"
+                )
+            return errors
+
+        draw_reason_checks = (
+            (board.is_stalemate(), r"\\bstalemate\\b"),
+            (board.is_insufficient_material(), r"\\binsufficient material\\b"),
+            (board.is_seventyfive_moves(), r"\\b(?:75|seventy[ -]five)[ -]?moves?(?: rule)?\\b"),
+            (board.is_fivefold_repetition(), r"\\b(?:5[ -]?fold|fivefold) repetition\\b"),
+            (board.can_claim_fifty_moves(), r"\\b(?:50|fifty)[ -]?moves?(?: rule)?\\b"),
+            (board.can_claim_threefold_repetition(), r"\\b(?:3[ -]?fold|threefold) repetition\\b"),
+        )
+        reason_matches_draw = any(
+            condition and re.search(pattern, reason_text, re.IGNORECASE)
+            for condition, pattern in draw_reason_checks
+        )
+        move_limit_draw = (
+            result == "1/2-1/2"
+            and isinstance(plies, int)
+            and not isinstance(plies, bool)
+            and plies >= 400
+            and re.search(r"\\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\\b", reason_text)
+        )
+        if expected_result == "1/2-1/2" and not reason_matches_draw and not move_limit_draw:
+            errors.append(
+                f"Game {game_id} draw reason {reason!r} is not supported by the replayed final position"
+            )
+        return errors
+
+    # Fastchess can also award a decisive result on an explicit resignation,
+    # or a draw when the configured 200-full-move cap is reached.
+    resignation = re.fullmatch(r"(white|black) resigns", reason_text)
+    if resignation:
+        expected_result = "0-1" if resignation.group(1) == "white" else "1-0"
+        if result != expected_result:
+            errors.append(
+                f"Game {game_id} result {result!r} conflicts with {reason!r}"
+            )
+        return errors
+
+    move_limit_draw = (
+        result == "1/2-1/2"
+        and isinstance(plies, int)
+        and not isinstance(plies, bool)
+        and plies >= 400
+        and re.search(r"\\b(?:max(?:imum)? moves?|moves? limit|maximum number of moves?)\\b", reason_text)
+    )
+    if move_limit_draw:
+        return errors
+
+    errors.append(
+        f"Game {game_id} result {result!r} is not supported by the replayed final position "
+        f"or recognized termination reason {reason!r}"
+    )
+    return errors
+
 def validate_fastchess_result(
     output_dir: Path, *, returncode: int | None, stdout: str, stderr: str
 ) -> dict[str, object]:
@@ -614,6 +702,7 @@ def validate_fastchess_result(
         if pgn_moves != event_moves:
             errors.append(f"PGN move sequence does not match NDJSON for game {game_id}")
         ply = 0
+        replay_ok = True
         try:
             replay_board = chess.Board(started["start_fen"])
             for ply, move_text in enumerate(pgn_moves, start=1):
@@ -622,7 +711,16 @@ def validate_fastchess_result(
                     raise ValueError(f"illegal move {move_text!r}")
                 replay_board.push(move)
         except (TypeError, ValueError) as exc:
+            replay_ok = False
             errors.append(f"PGN game {game_id} has illegal move sequence at ply {ply}: {exc}")
+        if (
+            replay_ok
+            and isinstance(expected_plies, int)
+            and not isinstance(expected_plies, bool)
+            and len(pgn_moves) == expected_plies
+            and pgn_moves == event_moves
+        ):
+            errors.extend(validate_replayed_game_outcome(replay_board, finished, game_id))
     sprt = parse_sprt_summary(stdout)
     sprt["tournament_finish_reason"] = finish_reason
     expected_sprt_decision = {"sprt_h0": "h0_accepted", "sprt_h1": "h1_accepted"}.get(finish_reason)
