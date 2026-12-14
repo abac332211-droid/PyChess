@@ -13,6 +13,7 @@ from tools.benchmark_engine_ab import (
     DECISION_FILES,
     OPENINGS,
     OPENING_VARIANTS_PER_FAMILY,
+    MAX_MOVES,
     add_verified_worktree,
     build_fastchess_command,
     build_opening_epd,
@@ -141,6 +142,8 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertIn("option.OwnBook=false", command)
         self.assertIn("option.Threads=1", command)
         self.assertIn("-strict", command)
+        self.assertIn("-maxmoves", command)
+        self.assertEqual(command[command.index("-maxmoves") + 1], str(MAX_MOVES))
         self.assertIn("order=random", command)
         self.assertEqual(command[command.index("-srand") + 1], "1234")
         self.assertIn("-sprt", command)
@@ -504,13 +507,15 @@ class TestEngineABBenchmark(unittest.TestCase):
         board = chess.Board(chess.STARTING_FEN)
         valid_finished = {
             "termination": "adjudication", "result": "1/2-1/2",
-            "reason": "Draw by adjudication", "plies": 400,
+            "reason": "Draw by adjudication", "plies": MAX_MOVES * 2,
         }
-        short_finished = {**valid_finished, "plies": 399}
+        short_finished = {**valid_finished, "plies": MAX_MOVES * 2 - 1}
+        long_finished = {**valid_finished, "plies": MAX_MOVES * 2 + 1}
         wrong_termination = {**valid_finished, "termination": "normal"}
         wrong_reason = {**valid_finished, "reason": "Draw by 3-fold repetition"}
         self.assertTrue(is_valid_maxmoves_adjudication(valid_finished))
         self.assertFalse(is_valid_maxmoves_adjudication(short_finished))
+        self.assertFalse(is_valid_maxmoves_adjudication(long_finished))
         self.assertFalse(is_valid_maxmoves_adjudication(wrong_termination))
         self.assertFalse(is_valid_maxmoves_adjudication(wrong_reason))
         valid = validate_replayed_game_outcome(board, valid_finished, 1)
