@@ -9,6 +9,7 @@ import chess
 from tools.benchmark_engine_ab import (
     DEFAULT_BASELINE_SHA,
     DEFAULT_OPENING_SEED,
+    DECISION_FILES,
     OPENINGS,
     OPENING_VARIANTS_PER_FAMILY,
     build_fastchess_command,
@@ -29,6 +30,10 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_baseline_defaults_to_integrated_pr23_head(self):
         self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
+
+    def test_move_generation_changes_are_counted_as_decision_changes(self):
+        self.assertIn("pychess_engine/position.py", DECISION_FILES)
+        self.assertIn("pychess_engine/search.py", DECISION_FILES)
 
     def test_openings_are_320_unique_legal_and_deterministic(self):
         lines, metadata = build_opening_epd(DEFAULT_OPENING_SEED)
