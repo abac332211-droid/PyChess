@@ -286,7 +286,7 @@ def parse_info_line(line: str) -> dict | None:
 
 
 class ProcessTerminationError(RuntimeError):
-    """Raised when the UCI child process cannot be proven fully reaped."""
+    """Raised when the UCI child process or stdout reader cannot be proven stopped."""
 
 
 class EngineBridge:
@@ -392,7 +392,8 @@ class EngineBridge:
             except (subprocess.TimeoutExpired, OSError):
                 pass
 
-        # Do not forget a child process until poll() proves that it exited.
+        # Retain every session reference unless poll() proves that the child
+        # has exited. _ensure_started() must not create an overlapping process.
         if proc.poll() is None:
             with self.state_lock:
                 if self.session is session:
@@ -403,16 +404,19 @@ class EngineBridge:
             )
 
         reader = session.get("reader_thread")
-        if reader is not None and reader is not threading.current_thread():
+        if reader is threading.current_thread():
+            with self.state_lock:
+                if self.session is session:
+                    session["ready"] = False
+            raise ProcessTerminationError(
+                "UCI stdout reader cannot reap itself; retaining the session"
+            )
+        if reader is not None:
             reader.join(timeout=1.0)
             if reader.is_alive():
-                try:
-                    if proc.stdout is not None:
-                        proc.stdout.close()
-                except (OSError, ValueError):
-                    pass
-                reader.join(timeout=1.0)
-            if reader.is_alive():
+                # Do not close TextIOWrapper.stdout from another thread here:
+                # close() can wait on the same I/O lock held by a blocked read.
+                # Retain stdout and the reader reference and fail closed instead.
                 with self.state_lock:
                     if self.session is session:
                         session["ready"] = False
