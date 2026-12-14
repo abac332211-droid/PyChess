@@ -1441,6 +1441,26 @@ def main():
                 arg=start_fen,
                 timeout=30000,
             )
+            assert page.locator("#best-move-panel").is_visible()
+            assert page.locator("#depth-settings").is_visible()
+            assert page.locator("#board-title").inner_text() == "اللعب والتحليل"
+            # A restored live game must retain the independent full-position
+            # analysis action and render its recommendation without playing it.
+            page.locator("#best-move-button").click()
+            page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
+            wait_analysis(page)
+            restored_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert restored_analysis["fen"] == start_fen, restored_analysis
+            assert restored_analysis["history"] == [], restored_analysis
+            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            evidence["best_move_analysis_after_play_restore"] = {
+                "panel_visible": True,
+                "depth_control_visible": True,
+                "board_title_correct": True,
+                "board_fen_unchanged": True,
+                "history_unchanged": True,
+                "recommendation_arrow_visible": True
+            }
             evidence["undo_full_turn_restores_position_history_and_level"] = True
             evidence["undo_full_turn_survives_reload"] = True
 

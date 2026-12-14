@@ -74,9 +74,12 @@ function applySavedGameUi() {
   $("mode-play").classList.toggle("active", state.mode === "play");
   $("mode-teach").setAttribute("aria-pressed", String(state.mode === "teach"));
   $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
-  $("board-title").textContent = state.mode === "teach" ? "الوضع التعليمي" : "اللعب ضد المحرك";
+  $("board-title").textContent = state.mode === "teach" ? "دراسة وضعية" : "اللعب والتحليل";
   $("play-help").hidden = state.mode !== "play";
-  $("depth-settings").hidden = state.mode === "play";
+  // Full-position analysis and its independent search-depth control remain
+  // available when a saved live game is restored after reload.
+  $("best-move-panel").hidden = false;
+  $("depth-settings").hidden = false;
   const levelPicker = $("opponent-level");
   if (levelPicker) levelPicker.value = String(state.opponentLevel);
 }
