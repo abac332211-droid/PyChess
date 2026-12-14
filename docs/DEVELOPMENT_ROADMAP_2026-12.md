@@ -4,9 +4,9 @@
 
 - **آخر تحديث للتحقق:** 14 ديسمبر 2026 (فحص حي من GitHub)
 - **الرأس المتكامل محل التحقق:** `42e99cab2a90f3207ee4165577f9624491db5a9a` في فرع #23.
-- **آخر تعديل لمدقق نتائج A/B:** `c3cf22864b568e78188e318fd363aa5d75b3067d`.
-- **آخر تعديل لاختبارات A/B:** `3a047bd89dcb456c2cf08af5b83d4e533271fb39`.
-- **آخر تحديث لمواصفة A/B:** `f011011e8ab6594eb338b65c2b26755374211387`.
+- **آخر تعديل لمدقق نتائج A/B:** `9e872b13e4c2103229e180328726754363dc00ac`.
+- **آخر تعديل لاختبارات A/B:** `11b000cb11cb90ed5391428581c7ec84cf815039`.
+- **آخر تحديث لمواصفة A/B:** `fbdb9e489ec69688d0c7b70d1502a0098f4b7572`.
 - **رأس main عند التحقق:** `d7440f6172ee2d530b4212e886a59ae02819c9b6`.
 - **نوع الوثيقة:** خطة عمل متدرجة قابلة للتحديث، وليست وعداً بموعد إصدار.
 
@@ -37,11 +37,11 @@
 | [#21](https://github.com/abac332211-droid/PyChess/pull/21) | 2946cc4… | #20 / 9ef08bf… | Python وBrowser 594، Android 286: نجاح | Draft، لا مراجعة رسمية |
 | [#22](https://github.com/abac332211-droid/PyChess/pull/22) | 3d29b16… | #21 / 2946cc4… | Python وBrowser [49228647640](https://github.com/abac332211-droid/PyChess/actions/runs/49228647640)، Android [49228647622](https://github.com/abac332211-droid/PyChess/actions/runs/49228647622): نجاح | Draft، لا مراجعة رسمية |
 | [#23](https://github.com/abac332211-droid/PyChess/pull/23) | 42e99ca… | #22 / 3d29b16… | Python وBrowser [49229122298](https://github.com/abac332211-droid/PyChess/actions/runs/49229122298)، Android [49229122365](https://github.com/abac332211-droid/PyChess/actions/runs/49229122365): نجاح | Draft، لا مراجعة رسمية |
-| [#26](https://github.com/abac332211-droid/PyChess/pull/26) | مدقق `c3cf228…` واختبارات `3a047bd…` | #23 / 42e99ca… | إعادة CI بعد التحقق من نتائج المباراة وقواعد Fastchess؛ التشغيل على الرأس الأحدث قيد التنفيذ | Draft، لا مراجعة رسمية |
+| [#26](https://github.com/abac332211-droid/PyChess/pull/26) | مدقق `9e872b1…` واختبارات `11b000c…` | #23 / 42e99ca… | إعادة CI على تعديل النتيجة النهائية ومطابقة أسباب Fastchess الحرفية؛ التحقق النهائي قيد التنفيذ | Draft، لا مراجعة رسمية |
 
 في تشغيل Android الخاص بـ#23، نجحت خطوة **Verify 16 KiB alignment of native Android libraries** وكذلك اختبار instrumentation على المحاكي. هذا دليل CI على الحزمة والرؤوس المحددة، وليس بديلًا عن تجربة جهاز Android فعلي.
 
-خلال المراجعة المصدرية اللاحقة لـPR #26، عولج نقص في مدقق المباريات: يعيد الآن اشتقاق النتيجة من الوضعية النهائية، ويربطها بسبب Fastchess ووسم `Termination` في PGN. اقتصرت أسباب التعادل المقبولة على ما يخرجه Fastchess المثبت: stalemate، insufficient mating material، 3-fold repetition وfifty moves rule. واستُثني حد `-maxmoves 200` باستثناء مضبوط: `termination=adjudication` و`Termination=adjudication` و`Draw by adjudication` عند 400 ply بالضبط. أضيفت اختبارات ترفض النتائج وأسباب التعادل غير المدعومة. إعادة CI على الرأس الذي يحمل هذه التغييرات قيد التنفيذ؛ لا يُسجل نجاح قبل اكتمال وظائف Python/Browser وA/B على الرأس النهائي.
+خلال المراجعة المصدرية اللاحقة لـPR #26، عولج نقص في مدقق المباريات: يعيد الآن اشتقاق النتيجة من الوضعية النهائية، ويربطها بسبب Fastchess ووسم `Termination` في PGN. يُشترط تطابق السبب النصي حرفيًا مع أسباب Fastchess المثبتة للتعادل (stalemate، insufficient mating material، 3-fold repetition، وfifty moves rule). واستُثني حد `-maxmoves 200` باستثناء مضبوط: `termination=adjudication` و`Termination=adjudication` و`Draw by adjudication` عند 400 ply بالضبط، وفقط إذا لم تكن الوضعية قد انتهت أصلًا بقاعدة تعادل شطرنجية. أضيفت اختبارات ترفض النتائج وأسباب التعادل غير المدعومة وتتحقق من أولوية قواعد التعادل على حد النقلات. إعادة CI على تغييرات المدقق والاختبارات قيد التنفيذ؛ لا يُسجل نجاح قبل اكتمال وظائف Python/Browser وA/B على الرأس النهائي.
 
 ### PRs الأقدم ذات الصلة
 
