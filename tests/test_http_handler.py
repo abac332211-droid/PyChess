@@ -217,15 +217,19 @@ class TestHttpHandler(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertTrue(json.loads(body)["stale"])
 
-    def test_real_engine_failure_redacts_details_and_timeout_keeps_distinct_status(self):
+    def test_real_engine_failure_redacts_details_but_logs_traceback_and_timeout_keeps_status(self):
         payload = {"fen": app.START_FEN, "from": "e2"}
-        with patch.object(app, "analyze_payload", side_effect=RuntimeError("private engine path")):
-            status_502, _, body_502 = self.request("POST", "/api/analyze", payload)
+        with self.assertLogs(app.LOGGER, level="ERROR") as failure_log:
+            with patch.object(app, "analyze_payload", side_effect=RuntimeError("private engine path")):
+                status_502, _, body_502 = self.request("POST", "/api/analyze", payload)
         with patch.object(app, "analyze_payload", side_effect=TimeoutError("engine timed out")):
             status_504, _, body_504 = self.request("POST", "/api/analyze", payload)
         self.assertEqual(status_502, 502)
         self.assertEqual(json.loads(body_502), {"error": "Engine/API failure"})
         self.assertNotIn(b"private engine path", body_502)
+        logged = "\\n".join(failure_log.output)
+        self.assertIn("Unhandled PyChess HTTP request failure", logged)
+        self.assertIn("RuntimeError: private engine path", logged)
         self.assertEqual(status_504, 504)
         self.assertEqual(json.loads(body_504), {"error": "engine timed out"})
 
