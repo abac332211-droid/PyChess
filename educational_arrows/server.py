@@ -975,8 +975,18 @@ class EngineBridge:
         position = Position(fen, strict_fen=True)
         legal_uci = [move_to_uci(move) for move in position.legal_moves()]
         if not legal_uci:
-            return {"move": None, "bestmove": None, "info": None, "level": level,
-                    "depth": profile["depth"], "multipv_complete": False}
+            return {
+                "move": None,
+                "bestmove": None,
+                "info": None,
+                "level": level,
+                "depth": profile["depth"],
+                "multipv_complete": False,
+                "nodes": None,
+                "nps": None,
+                "elapsedMs": 0,
+                "stopReason": "not_searched",
+            }
         requested = min(profile["multipv"], len(legal_uci))
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
