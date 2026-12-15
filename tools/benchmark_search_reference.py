@@ -125,6 +125,8 @@ def run_suite(records: list[dict], depth: int) -> dict:
                 reasons = []
                 if not bestmove:
                     reasons.append("missing_bestmove")
+                elif not pv:
+                    reasons.append("missing_pv")
                 else:
                     position = Position(record["fen"], strict_fen=True)
                     if uci_to_move(position, bestmove) is None:
