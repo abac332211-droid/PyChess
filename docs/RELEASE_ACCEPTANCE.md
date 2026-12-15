@@ -173,11 +173,18 @@ cooperative stop request and raises `OSError` if the thread is still alive; it
 does not claim to have force-killed it. `EngineBridge._shutdown_session()` then
 retains the old session, marks it not ready, and refuses to create a replacement
 until `poll()` confirms that the worker has exited. This is deliberately
-fail-closed, not automatic recovery. A regression test injects a UCI loop that
-ignores `stop` and `quit`, verifies that the session is retained, and proves that
-a second session is not started while the first thread remains alive. It does
-not prove that Android can recover the user experience without restarting the
-application process; that remains a device-level release question.
+fail-closed, not automatic recovery. One regression test injects a UCI command
+loop that ignores `stop` and `quit`, verifying that the adapter remains alive
+and the session is retained. A second regression test exercises the more subtle
+nested-worker case: the real UCI command loop receives `stop`, reaches its
+bounded worker-join timeout, and exits while a deliberately non-cooperative
+`Searcher` thread remains blocked. The Android adapter retains the same
+`EngineState` and joins that active search thread before setting its finished
+event; therefore `poll()` cannot report process exit while the nested worker is
+still alive, and `EngineBridge` cannot treat the session as reaped or create a
+replacement. These tests verify fail-closed lifecycle behavior, not recovery of
+the user experience without restarting the Android application process; that
+remains a device-level release question.
 
 ## Graph History Interaction and TT context
 
