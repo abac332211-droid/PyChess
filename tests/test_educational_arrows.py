@@ -266,6 +266,8 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(result["depth"], 0)
         self.assertEqual(result["score"], {"kind": "cp", "value": 25})
         self.assertEqual(result["pv"], ["e2e4"])
+        self.assertFalse(result["depthReached"])
+        # A verified Syzygy depth-zero line is complete without iterative deepening.
         self.assertIsNone(result["warning"])
 
     def test_best_move_payload_rejects_boolean_actual_depth(self):
