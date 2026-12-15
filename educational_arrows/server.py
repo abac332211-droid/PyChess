@@ -2053,14 +2053,14 @@ def play_payload(payload: dict) -> dict:
             info = engine_analysis.get("info")
             score = info.get("score") if isinstance(info, dict) else None
             score_valid = (
-                analysis.get("multipv_complete") is True
+                engine_analysis.get("multipv_complete") is True
                 and _valid_opponent_score(score)
                 and type(info.get("depth")) is int
                 and info["depth"] == OPPONENT_PROFILES[opponent_level]["depth"]
                 and type(info.get("multipv", 1)) is int
                 and info.get("multipv", 1) == 1
                 and isinstance(info.get("pv"), list) and bool(info["pv"])
-                and info["pv"][0] == analysis.get("bestmove")
+                and info["pv"][0] == engine_analysis.get("bestmove")
             )
             if score_valid and (
                 (score["kind"] == "cp" and score["value"] <= 0)
