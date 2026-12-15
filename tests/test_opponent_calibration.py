@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from pychess_engine.constants import START_FEN
 from pychess_engine.position import Position, uci_to_move
@@ -8,6 +9,7 @@ from tools.benchmark_opponent_strength import (
     elo_from_score,
     summarize_pairs,
     validate_openings,
+    play_game,
 )
 
 
@@ -69,6 +71,59 @@ class OpponentCalibrationTests(unittest.TestCase):
         ]
         result = summarize_pairs(pairs, seed=9, min_pairs=20)
         self.assertEqual(result["verdict"], "INSUFFICIENT_SAMPLE")
+
+
+    def test_terminal_state_after_exact_ply_cap_is_not_censored(self):
+        class FakePosition:
+            def __init__(self, *_args, **_kwargs):
+                self.move_count = 0
+                self.turn = "w"
+
+            def automatic_draw_status(self):
+                return None
+
+            def legal_moves(self):
+                return [object()] if self.move_count == 0 else []
+
+            def in_check(self):
+                return True
+
+            def to_fen(self):
+                return "7k/6Q1/6K1/8/8/8/8/8 b - - 1 1"
+
+            def make_move(self, _move):
+                self.move_count += 1
+                self.turn = "b"
+
+        class FakeEngine:
+            def best_move_for_level(self, *_args, **_kwargs):
+                return "e2e4"
+
+            def close(self):
+                pass
+
+        with (
+            patch("tools.benchmark_opponent_strength.Position", FakePosition),
+            patch("tools.benchmark_opponent_strength.EngineBridge", FakeEngine),
+            patch("tools.benchmark_opponent_strength.uci_to_move", return_value=object()),
+        ):
+            result = play_game(
+                lower_level=3,
+                higher_level=4,
+                opening_name="boundary-test",
+                opening_moves=(),
+                lower_is_white=True,
+                max_plies=1,
+            )
+
+        self.assertEqual(result["termination"], "checkmate")
+        self.assertEqual(result["score_lower"], 1.0)
+        self.assertEqual(result["plies"], 1)
+        self.assertEqual(result["move_history_uci"], ["e2e4"])
+        self.assertEqual(result["final_fen"], "7k/6Q1/6K1/8/8/8/8/8 b - - 1 1")
+        self.assertEqual(result["halfmove_clock"], 1)
+        self.assertEqual(result["fullmove_number"], 1)
+
 
 
 if __name__ == "__main__":
