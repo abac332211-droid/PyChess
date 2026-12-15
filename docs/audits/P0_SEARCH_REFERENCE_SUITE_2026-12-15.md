@@ -17,13 +17,17 @@ it does not vendor a third-party chess puzzle collection.
   fixed depth and records bestmove, score, PV, nodes, NPS, and bridge elapsed
   time. A result passes only when the requested depth completed, the PV is
   legal, and the engine satisfies the declared `bm` or `am` condition.
+- Optional `--depth-ladder` searches depths 1 through the requested maximum
+  and reports adjacent-depth bestmove changes, common PV-prefix ratio, and
+  absolute centipawn-score changes. Missing depths are not compared across,
+  and mate scores are not coerced into centipawns.
 
 Run locally:
 
 ~~~bash
 python -m pip install --require-hashes -r requirements-test.txt
 python tools/benchmark_search_reference.py --depth 2
-python tools/benchmark_search_reference.py --depth 6 --output artifacts/search-reference-depth6.json
+python tools/benchmark_search_reference.py --depth 6 --depth-ladder --output artifacts/search-reference-depth6.json
 ~~~
 
 ## Interpretation
