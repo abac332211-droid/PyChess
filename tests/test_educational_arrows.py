@@ -126,10 +126,16 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIsNone(parse_info_line("info string score cp 25 pv e2e4"))
 
     def test_uci_info_line_is_parsed_with_pv_and_multipv(self):
-        parsed = parse_info_line("info depth 4 multipv 2 score cp -32 nodes 100 pv e2e4 e7e5")
+        parsed = parse_info_line(
+            "info depth 4 multipv 2 score cp -32 "
+            "nodes 100 nps 2500 time 40 pv e2e4 e7e5"
+        )
         self.assertEqual(parsed["depth"], 4)
         self.assertEqual(parsed["multipv"], 2)
         self.assertEqual(parsed["score"], {"kind": "cp", "value": -32})
+        self.assertEqual(parsed["nodes"], 100)
+        self.assertEqual(parsed["nps"], 2500)
+        self.assertEqual(parsed["engineTimeMs"], 40)
         self.assertEqual(parsed["pv"], ["e2e4", "e7e5"])
 
     def test_selected_piece_analysis_rejects_illegal_later_pv_move(self):
@@ -235,13 +241,24 @@ class EducationalArrowsTests(unittest.TestCase):
         info = {"depth": 2, "multipv": 1, "score": {"kind": "cp", "value": 24},
                 "pv": ["e2e4", "e7e5"]}
         with patch("educational_arrows.server.ENGINE") as engine:
-            engine.best_move_analysis.return_value = {"bestmove": "e2e4", "info": info}
+            engine.best_move_analysis.return_value = {
+                "bestmove": "e2e4",
+                "info": info,
+                "nodes": 321,
+                "nps": 4567,
+                "elapsedMs": 18,
+                "stopReason": "depth_reached",
+            }
             result = best_move_payload({"fen": START, "depth": 2})
         self.assertEqual(result["uci"], "e2e4")
         self.assertEqual((result["from"], result["to"]), ("e2", "e4"))
         self.assertEqual(result["score"], {"kind": "cp", "value": 24})
         self.assertEqual(result["pv"], ["e2e4", "e7e5"])
         self.assertEqual(result["depth"], 2)
+        self.assertEqual(result["nodes"], 321)
+        self.assertEqual(result["nps"], 4567)
+        self.assertEqual(result["elapsedMs"], 18)
+        self.assertEqual(result["stopReason"], "depth_reached")
         self.assertEqual(result["source"], "PyChess UCI")
         args, kwargs = engine.best_move_analysis.call_args
         self.assertEqual(args, (START,))
