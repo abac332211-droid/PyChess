@@ -93,7 +93,10 @@ for raw in sys.stdin:
                 emit("info depth 0 score cp 25 pv e2e4")
             else:
                 for line in range(1, multipv + 1):
-                    emit(f"info depth 1 multipv {line} score cp {30 - line} pv e2e4")
+                    emit(
+                        f"info depth 1 multipv {line} score cp {30 - line} "
+                        "nodes 120 nps 3000 time 40 pv e2e4"
+                    )
             emit("bestmove e2e4")
 
         threading.Thread(target=search_worker, args=(this_go,), daemon=True).start()
@@ -229,6 +232,32 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertEqual(bestmove, "e2e4")
         self.assertEqual(infos[1]["depth"], 0)
         self.assertEqual(infos[1]["pv"], ["e2e4"])
+
+    def test_bridge_attaches_root_telemetry_without_changing_search_tuple(self):
+        token = self.bridge._begin_request()
+        search_token, infos, bestmove = self.bridge._run_search(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            1, None, 1, token,
+        )
+
+        self.assertEqual(search_token, token)
+        self.assertEqual(bestmove, "e2e4")
+        self.assertEqual(infos[1]["nodes"], 120)
+        self.assertEqual(infos[1]["nps"], 3000)
+        self.assertEqual(infos[1]["elapsedMs"], infos.telemetry["elapsedMs"])
+        self.assertGreaterEqual(infos[1]["elapsedMs"], 0)
+        self.assertEqual(infos[1]["stopReason"], "depth_reached")
+        self.assertEqual(infos.telemetry["stopReason"], "depth_reached")
+
+    def test_bridge_marks_search_that_returns_before_requested_depth(self):
+        token = self.bridge._begin_request()
+        _search_token, infos, _bestmove = self.bridge._run_search(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            2, None, 1, token,
+        )
+
+        self.assertEqual(infos[1]["depth"], 1)
+        self.assertEqual(infos[1]["stopReason"], "stopped_before_requested_depth")
 
     def test_stop_waits_for_bestmove_before_isready(self):
         self.set_mode("slow")
