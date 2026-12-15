@@ -191,7 +191,7 @@ class TestRulesAndDraws(unittest.TestCase):
         self.assertTrue(pos.is_threefold())
         options = pos.draw_claim_options()
         self.assertIn({"claim": "threefold_repetition", "move": None}, options)
-        self.assertIn({"claim": "fifty_moves", "move": "e2e3"}, options)
+        self.assertIn({"claim": "fifty_moves", "move": "b1a3"}, options)
 
     def test_automatic_fivefold_and_seventyfive_move_draws(self):
         pos = Position()

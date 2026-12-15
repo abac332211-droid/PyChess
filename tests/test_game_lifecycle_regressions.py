@@ -46,7 +46,7 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             "startFen": start_fen,
             "history": history,
             "claim": "fifty_moves",
-            "move": "e2e3",
+            "move": "b1a3",
         })
         self.assertEqual(accepted["status"], "fifty_moves")
         saved_claim = {
