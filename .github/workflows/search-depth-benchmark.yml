@@ -1,6 +1,9 @@
 name: Search depth performance benchmark
 
 on:
+  push:
+    branches:
+      - feature/search-depth-8-2026-12-14
   pull_request:
     branches:
       - main
