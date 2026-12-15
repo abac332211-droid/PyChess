@@ -97,6 +97,17 @@ jobs:
         run: python engine.py verify
       - name: Run perft suite
         run: python engine.py perft
+      - name: Run curated EPD reference smoke benchmark (Python 3.12 only)
+        if: matrix.python-version == '3.12'
+        run: python tools/benchmark_search_reference.py --depth 2 --output artifacts/search-reference-smoke.json
+      - name: Upload EPD reference smoke report
+        if: always() && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-search-reference-smoke-${{ github.sha }}
+          path: artifacts/search-reference-smoke.json
+          if-no-files-found: warn
+          retention-days: 14
 
   browser-evidence:
     name: Browser integration and evidence (Python 3.12)
