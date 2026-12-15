@@ -249,6 +249,32 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertEqual(infos[1]["stopReason"], "depth_reached")
         self.assertEqual(infos.telemetry["stopReason"], "depth_reached")
 
+    def test_legacy_best_move_for_level_keeps_string_result_and_exposes_telemetry(self):
+        with patch.object(
+            self.bridge,
+            "best_move_analysis_for_level",
+            return_value={
+                "move": "e2e4",
+                "nodes": 250,
+                "nps": 5000,
+                "elapsedMs": 50,
+                "stopReason": "depth_reached",
+            },
+        ):
+            self.bridge.clear_last_search_telemetry()
+            move = self.bridge.best_move_for_level(
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                level=1,
+            )
+
+        self.assertEqual(move, "e2e4")
+        self.assertEqual(self.bridge.last_search_telemetry(), {
+            "nodes": 250,
+            "nps": 5000,
+            "elapsedMs": 50,
+            "stopReason": "depth_reached",
+        })
+
     def test_bridge_marks_search_that_returns_before_requested_depth(self):
         token = self.bridge._begin_request()
         _search_token, infos, _bestmove = self.bridge._run_search(
