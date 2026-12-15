@@ -1,6 +1,7 @@
 import http.client
 import json
 import queue
+import subprocess
 import threading
 import time
 import unittest
@@ -111,6 +112,86 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             release_worker.set()
             if process is not None:
                 self.assertEqual(process.wait(timeout=3), 0)
+                bridge._shutdown_session(session)
+
+    def test_noncooperative_search_worker_keeps_android_session_alive_after_uci_loop_exits(self):
+        search_entered = threading.Event()
+        release_worker = threading.Event()
+        uci_loop_exited = threading.Event()
+        original_uci_loop = uci_module.uci_loop
+        bridge = app.EngineBridge()
+        bridge.HANDSHAKE_TIMEOUT = 2.0
+        session = None
+        process = None
+
+        def noncooperative_search(_searcher, **_kwargs):
+            # Model a Python search routine that does not observe request_stop().
+            search_entered.set()
+            release_worker.wait()
+            return None, []
+
+        def observe_uci_loop(*args, **kwargs):
+            try:
+                return original_uci_loop(*args, **kwargs)
+            finally:
+                uci_loop_exited.set()
+
+        try:
+            with patch.object(
+                app.EngineBridge, "_ensure_started", android_host._ensure_started_in_process
+            ), patch.object(
+                uci_module.Searcher, "search_with_pv", new=noncooperative_search
+            ), patch.object(
+                uci_module, "uci_loop", side_effect=observe_uci_loop
+            ), patch.object(
+                uci_module, "UCI_STOP_TIMEOUT_SECONDS", 0.05
+            ):
+                session = bridge._ensure_started()
+                process = session["process"]
+                bridge._write("setoption name OwnBook value false", session)
+                bridge._write("position startpos", session)
+                bridge._write("go depth 1", session)
+                self.assertTrue(
+                    search_entered.wait(2),
+                    "The nested Searcher thread did not enter its non-cooperative search",
+                )
+
+                # stop makes the UCI command loop hit its bounded worker-join
+                # timeout and return, while the nested Searcher thread is still
+                # blocked. The adapter must remain alive until that thread ends.
+                bridge._write("stop", session)
+                self.assertTrue(
+                    uci_loop_exited.wait(2),
+                    "The UCI command loop did not exit after its bounded stop timeout",
+                )
+                self.assertTrue(process._thread.is_alive())
+                self.assertIsNone(
+                    process.poll(),
+                    "The in-process adapter reported exit while its Searcher thread was alive",
+                )
+                self.assertFalse(session["ready"])
+
+                with self.assertRaises(app.ProcessTerminationError):
+                    bridge._shutdown_session(session)
+
+                self.assertIs(bridge.session, session)
+                self.assertIs(bridge.process, process)
+                self.assertEqual(bridge._session_counter, 1)
+
+                # A later start must still refuse a replacement while the
+                # actual nested search thread, not just the command loop, lives.
+                with patch.object(
+                    bridge, "_shutdown_session",
+                    side_effect=app.ProcessTerminationError("nested worker is still alive"),
+                ):
+                    with self.assertRaises(app.ProcessTerminationError):
+                        bridge._ensure_started()
+                self.assertEqual(bridge._session_counter, 1)
+        finally:
+            release_worker.set()
+            if process is not None:
+                self.assertEqual(process.wait(timeout=3), 0)
+            if session is not None and bridge.session is session:
                 bridge._shutdown_session(session)
 
     def test_embedded_server_and_uci_engine(self):
