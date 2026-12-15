@@ -120,7 +120,7 @@ def _write_report(payload: dict, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".tmp")
     temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\\n",
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     temporary.replace(output)
@@ -436,9 +436,7 @@ def main() -> int:
         print(f"Calibration failed closed: {exc}", file=sys.stderr)
         return 2
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    encoded = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    args.output.write_text(encoded, encoding="utf-8")
+    _write_report(report, args.output)
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2), flush=True)
     print(f"Report: {args.output}", flush=True)
     if report["summary"]["verdict"] == "INCOMPLETE":
