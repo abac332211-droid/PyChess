@@ -75,14 +75,12 @@ button, select { font: inherit; }
 .arrow-path.yellow { stroke: var(--yellow); }
 .arrow-path.red { stroke: var(--red); }
 .arrow-path.active { stroke-width: 5; opacity: 1; }
-.best-move-path {
-  fill: none; stroke: var(--best-move); stroke-width: 8; stroke-linecap: round;
-  opacity: 1; pointer-events: none; vector-effect: non-scaling-stroke;
-  filter: drop-shadow(0 2px 3px rgba(28, 12, 54, .72));
-}
 .best-move-square { pointer-events: none; vector-effect: non-scaling-stroke; }
-.best-move-origin { fill: rgba(133, 84, 214, .16); stroke: var(--best-move); stroke-width: 5; }
-.best-move-target { fill: rgba(133, 84, 214, .22); stroke: var(--best-move-deep); stroke-width: 6; }
+.best-move-target {
+  fill: rgba(133, 84, 214, .06);
+  stroke: var(--best-move-deep);
+  stroke-width: 3.5;
+}
 .arrow-label { font-size: 15px; font-weight: 800; fill: #fff; stroke: rgba(22,35,28,.55); stroke-width: 4px; paint-order: stroke; text-anchor: middle; pointer-events: none; direction: ltr; }
 .board-footer { width: min(100%, 710px); margin: 10px auto 0; display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
 .side-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 7px 22px rgba(27, 48, 37, .055); padding: 16px; }

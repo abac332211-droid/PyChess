@@ -408,7 +408,10 @@ def main():
             assert best_position["requestedDepth"] == 2, best_position
             assert best_position["depth"] >= 1, best_position
             assert best_position["pv"] and best_position["pv"][0] == best_position["uci"], best_position
-            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 0
+            assert page.locator("#best-move-layer .best-move-path").count() == 0
+            assert page.locator("#best-move-layer .best-move-target").get_attribute("data-square") == best_position["to"]
             assert page.locator("#arrows .arrow-path").count() == 0
 
             # The real UCI result must reach the Arabic explanation renderer,
@@ -557,7 +560,7 @@ def main():
             page.wait_for_timeout(200)
             cancelled_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert cancelled_snapshot["bestMoveResult"] is None, cancelled_snapshot
-            assert page.locator("#best-move-layer .best-move-path").count() == 0
+            assert page.locator("#best-move-layer .best-move-target").count() == 0
             assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
             evidence["best_move_cancelled_without_stale_render"] = True
 
@@ -569,11 +572,11 @@ def main():
             wait_analysis(page)
             page.locator("#toggle-arrows").click()
             assert page.locator("#arrow-layer").is_visible()
-            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
             assert page.locator("#arrows").is_hidden()
             page.locator("#toggle-arrows").click()
             evidence["best_move_full_position"] = best_position
-            evidence["best_move_arrow_independent"] = True
+            evidence["best_move_circle_independent"] = True
 
             # Real PyChess UCI search for e2 pawn moves.
             page.locator("#sq-e2").click()
@@ -1439,13 +1442,13 @@ def main():
             assert in_play_analysis["bestMoveResult"]["uci"], in_play_analysis
             assert in_play_analysis["fen"] == start_fen, in_play_analysis
             assert in_play_analysis["history"] == [], in_play_analysis
-            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
             assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
             evidence["best_move_analysis_during_play"] = {
                 "separate_button_visible": True,
                 "board_fen_unchanged": True,
                 "history_unchanged": True,
-                "recommendation_arrow_visible": True,
+                "recommendation_destination_circle_visible": True,
                 "depth_selector_visible": True
             }
             page.locator("#opponent-level").select_option("1")
@@ -1496,14 +1499,14 @@ def main():
             restored_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert restored_analysis["fen"] == start_fen, restored_analysis
             assert restored_analysis["history"] == [], restored_analysis
-            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
             evidence["best_move_analysis_after_play_restore"] = {
                 "panel_visible": True,
                 "depth_control_visible": True,
                 "board_title_correct": True,
                 "board_fen_unchanged": True,
                 "history_unchanged": True,
-                "recommendation_arrow_visible": True
+                "recommendation_destination_circle_visible": True
             }
             evidence["undo_full_turn_restores_position_history_and_level"] = True
             evidence["undo_full_turn_survives_reload"] = True

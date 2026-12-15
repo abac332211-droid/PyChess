@@ -626,40 +626,20 @@ function drawBestMoveArrow() {
   if (!bestMoveLayer) return;
   bestMoveLayer.innerHTML = "";
   const result = state.bestMoveResult;
-  if (!result || !result.from || !result.to) return;
-  const a = coord(result.from);
-  const b = coord(result.to);
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const length = Math.hypot(dx, dy);
-  if (!length) return;
-  const px = -dy / length;
-  const py = dx / length;
-  const start = {x: a.x + dx * 0.20 + px * 16, y: a.y + dy * 0.20 + py * 16};
-  const end = {x: b.x - dx * 0.23 + px * 16, y: b.y - dy * 0.23 + py * 16};
+  if (!result || !result.to) return;
+  const destination = coord(result.to);
   const ns = "http://www.w3.org/2000/svg";
 
-  const origin = document.createElementNS(ns, "circle");
-  origin.setAttribute("cx", a.x);
-  origin.setAttribute("cy", a.y);
-  origin.setAttribute("r", "42");
-  origin.setAttribute("class", "best-move-square best-move-origin");
-  bestMoveLayer.appendChild(origin);
-
+  // Mark only the engine recommendation's destination square.
+  // This avoids drawing a second arrow over the educational move arrows.
   const target = document.createElementNS(ns, "circle");
-  target.setAttribute("cx", b.x);
-  target.setAttribute("cy", b.y);
-  target.setAttribute("r", "44");
+  target.setAttribute("cx", destination.x);
+  target.setAttribute("cy", destination.y);
+  target.setAttribute("r", "36");
   target.setAttribute("class", "best-move-square best-move-target");
+  target.dataset.square = result.to;
+  target.setAttribute("aria-label", "مربع وصول أفضل نقلة للموقف " + result.to);
   bestMoveLayer.appendChild(target);
-
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", "M " + start.x + " " + start.y + " L " + end.x + " " + end.y);
-  path.setAttribute("class", "best-move-path");
-  path.setAttribute("marker-end", "url(#head-best-move)");
-  path.dataset.uci = result.uci;
-  path.setAttribute("aria-label", "أفضل نقلة للموقف " + result.uci);
-  bestMoveLayer.appendChild(path);
 }
 function clearBestMove(message) {
   state.bestMoveResult = null;
