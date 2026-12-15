@@ -72,15 +72,70 @@ def _outcome_score_for_lower(position: Position, terminal: str, lower_is_white: 
     return 1.0 if winner_is_white == lower_is_white else 0.0
 
 
+def _termination_status(
+    position: Position, plies: int, max_plies: int | None
+) -> str | None:
+    """Check FIDE automatic endings before an optional administrative cap."""
+    terminal = position.automatic_draw_status()
+    if terminal is not None:
+        return terminal
+    if max_plies is not None and plies >= max_plies:
+        return "ply_cap_censored"
+    return None
+
+
+def _game_record(
+    position: Position,
+    history: list[str],
+    opening_name: str,
+    lower_is_white: bool,
+    termination: str,
+    move_counts: dict[str, int],
+    elapsed: dict[str, float],
+) -> dict:
+    """Capture a replayable record for finished, capped, or in-progress games."""
+    censored = termination in ("ply_cap_censored", "in_progress")
+    return {
+        "opening": opening_name,
+        "lower_is_white": lower_is_white,
+        "score_lower": None if censored else _outcome_score_for_lower(
+            position, termination, lower_is_white
+        ),
+        "termination": termination,
+        "plies": len(history),
+        "moves_by_player": dict(move_counts),
+        "search_seconds_by_player": dict(elapsed),
+        "moves_uci": list(history),
+        "final_fen": position.to_fen(),
+        "final_halfmove_clock": position.halfmove,
+        "final_repetition_count": position.repetition_count(),
+        "claimable_draws_at_end": (
+            position.claimable_draws() if termination == "ply_cap_censored" else []
+        ),
+    }
+
+
+def _write_report(payload: dict, output: Path) -> None:
+    """Atomically persist the latest complete game/pair checkpoint."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(output.name + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\\n",
+        encoding="utf-8",
+    )
+    temporary.replace(output)
+
+
 def play_game(
     lower_level: int,
     higher_level: int,
     opening_name: str,
     opening_moves: tuple[str, ...],
     lower_is_white: bool,
-    max_plies: int,
+    max_plies: int | None,
+    progress_callback=None,
 ) -> dict:
-    """Play one game; None score means the ply cap censored the result."""
+    """Play until a chess-rule termination; an optional cap only censors."""
     position = Position(START_FEN, strict_fen=True)
     history: list[str] = []
     for token in opening_moves:
@@ -94,31 +149,23 @@ def play_game(
     higher_engine = EngineBridge()
     move_counts = {"lower": 0, "higher": 0}
     elapsed = {"lower": 0.0, "higher": 0.0}
-    try:
-        while len(history) < max_plies:
-            terminal = position.automatic_draw_status()
-            if terminal is not None:
-                return {
-                    "opening": opening_name,
-                    "lower_is_white": lower_is_white,
-                    "score_lower": _outcome_score_for_lower(position, terminal, lower_is_white),
-                    "termination": terminal,
-                    "plies": len(history),
-                    "moves_by_player": move_counts,
-                    "search_seconds_by_player": elapsed,
-                }
 
-            if not position.legal_moves():
-                terminal = "checkmate" if position.in_check() else "stalemate"
-                return {
-                    "opening": opening_name,
-                    "lower_is_white": lower_is_white,
-                    "score_lower": _outcome_score_for_lower(position, terminal, lower_is_white),
-                    "termination": terminal,
-                    "plies": len(history),
-                    "moves_by_player": move_counts,
-                    "search_seconds_by_player": elapsed,
-                }
+    def save_in_progress() -> None:
+        if progress_callback is not None:
+            progress_callback(_game_record(
+                position, history, opening_name, lower_is_white, "in_progress",
+                move_counts, elapsed,
+            ))
+
+    try:
+        save_in_progress()
+        while True:
+            termination = _termination_status(position, len(history), max_plies)
+            if termination is not None:
+                return _game_record(
+                    position, history, opening_name, lower_is_white, termination,
+                    move_counts, elapsed,
+                )
 
             is_white_to_move = position.turn == "w"
             is_lower_turn = is_white_to_move == lower_is_white
@@ -145,20 +192,11 @@ def play_game(
             position.make_move(move)
             history.append(selected)
             move_counts[player] += 1
-
-        return {
-            "opening": opening_name,
-            "lower_is_white": lower_is_white,
-            "score_lower": None,
-            "termination": "ply_cap_censored",
-            "plies": len(history),
-            "moves_by_player": move_counts,
-            "search_seconds_by_player": elapsed,
-        }
+            if len(history) % 8 == 0:
+                save_in_progress()
     finally:
         lower_engine.close()
         higher_engine.close()
-
 
 def _quantile(sorted_values: list[float], probability: float) -> float:
     if not sorted_values:
@@ -262,7 +300,8 @@ def run_calibration(
     higher_level: int,
     pairs: int,
     seed: int,
-    max_plies: int,
+    max_plies: int | None,
+    checkpoint_path: Path | None = None,
 ) -> dict:
     if higher_level != lower_level + 1:
         raise ValueError("Only adjacent levels may be compared (for example 2-3)")
@@ -270,37 +309,20 @@ def run_calibration(
         raise ValueError("Levels must be in the range 1..5")
     if not 2 <= pairs <= len(OPENINGS):
         raise ValueError(f"pairs must be between 2 and {len(OPENINGS)}")
-    if not 1 <= max_plies <= 500 or max_plies <= max(len(line) for _, line in OPENINGS):
-        raise ValueError("max_plies must be between the longest opening and 500")
+    if max_plies is not None and (
+        not 1 <= max_plies <= 500
+        or max_plies <= max(len(line) for _, line in OPENINGS)
+    ):
+        raise ValueError("max_plies must be None or between the longest opening and 500")
     validate_openings()
 
     ordered_openings = list(OPENINGS)
     random.Random(seed).shuffle(ordered_openings)
     selected_openings = ordered_openings[:pairs]
     results = []
-    for index, (name, moves) in enumerate(selected_openings, start=1):
-        print(
-            f"[{index}/{pairs}] {name}: levels {lower_level} vs {higher_level}; "
-            "lower plays White first, then colors reverse",
-            flush=True,
-        )
-        first = play_game(lower_level, higher_level, name, moves, True, max_plies)
-        print(
-            f"  game 1: {first['termination']}, score(lower)={first['score_lower']}, "
-            f"plies={first['plies']}",
-            flush=True,
-        )
-        second = play_game(lower_level, higher_level, name, moves, False, max_plies)
-        print(
-            f"  game 2: {second['termination']}, score(lower)={second['score_lower']}, "
-            f"plies={second['plies']}",
-            flush=True,
-        )
-        results.append({"opening": name, "games": [first, second]})
-
-    summary = summarize_pairs(results, seed=seed + lower_level * 100 + higher_level)
+    summary_seed = seed + lower_level * 100 + higher_level
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository_commit": os.environ.get("GITHUB_SHA") or _git_head(),
         "environment": {
@@ -316,6 +338,22 @@ def run_calibration(
             "engine_threads": 1,
             "own_book": False,
             "max_total_plies": max_plies,
+            "administrative_ply_cap": (
+                "none; games continue until a chess-rule termination"
+                if max_plies is None else f"{max_plies}; capped games are censored"
+            ),
+            "draw_claim_policy": (
+                "claims_not_adjudicated; automatic_draws_only; "
+                "threefold and fifty-move claims do not terminate games"
+            ),
+            "automatic_termination_policy": (
+                "checkmate; stalemate; dead_position; fivefold_repetition; "
+                "seventyfive_moves"
+            ),
+            "interruption_policy": (
+                "checkpoint after opening setup and every 8 plies; an interrupted "
+                "game remains in_progress with no score; workflow timeout is not a draw"
+            ),
             "bootstrap_resamples": 10000,
             "bootstrap_unit": "two-game color-swapped opening pair",
         },
@@ -329,23 +367,71 @@ def run_calibration(
             json.dumps(selected_openings, ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest(),
         "pair_results": results,
-        "summary": summary,
+        "summary": summarize_pairs(results, seed=summary_seed),
     }
-    return payload
 
+    def checkpoint() -> None:
+        payload["pair_results"] = results
+        payload["summary"] = summarize_pairs(results, seed=summary_seed)
+        if checkpoint_path is not None:
+            _write_report(payload, checkpoint_path)
+
+    checkpoint()
+    for index, (name, moves) in enumerate(selected_openings, start=1):
+        print(
+            f"[{index}/{pairs}] {name}: levels {lower_level} vs {higher_level}; "
+            "lower plays White first, then colors reverse",
+            flush=True,
+        )
+        pair_entry = {"opening": name, "games": []}
+        results.append(pair_entry)
+        for game_index, lower_is_white in enumerate((True, False)):
+            def save_game_progress(record: dict, slot: int = game_index) -> None:
+                pair_entry["games"][slot] = record
+                checkpoint()
+
+            pair_entry["games"].append({
+                "opening": name,
+                "lower_is_white": lower_is_white,
+                "score_lower": None,
+                "termination": "in_progress",
+                "plies": len(moves),
+                "moves_uci": list(moves),
+            })
+            checkpoint()
+            game = play_game(
+                lower_level, higher_level, name, moves, lower_is_white,
+                max_plies, progress_callback=save_game_progress,
+            )
+            pair_entry["games"][game_index] = game
+            checkpoint()
+            print(
+                f"  game {game_index + 1}: {game['termination']}, "
+                f"score(lower)={game['score_lower']}, plies={game['plies']}",
+                flush=True,
+            )
+
+    checkpoint()
+    return payload
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pair", required=True, choices=("1-2", "2-3", "3-4", "4-5"))
     parser.add_argument("--pairs", type=int, default=20, help="Unique opening pairs (2..20)")
     parser.add_argument("--seed", type=int, default=20261209)
-    parser.add_argument("--max-plies", type=int, default=300)
+    parser.add_argument(
+        "--max-plies", type=int, default=None,
+        help="Optional administrative cap; without it, automatic chess rules end games",
+    )
     parser.add_argument("--output", type=Path, default=Path("artifacts/opponent-calibration.json"))
     args = parser.parse_args()
     lower, higher = (int(value) for value in args.pair.split("-"))
 
     try:
-        report = run_calibration(lower, higher, args.pairs, args.seed, args.max_plies)
+        report = run_calibration(
+            lower, higher, args.pairs, args.seed, args.max_plies,
+            checkpoint_path=args.output,
+        )
     except (ValueError, RuntimeError, TimeoutError) as exc:
         print(f"Calibration failed closed: {exc}", file=sys.stderr)
         return 2
