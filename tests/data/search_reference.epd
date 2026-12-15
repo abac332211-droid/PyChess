@@ -1,0 +1,8 @@
+# PyChess regression seed: reference moves mirror project-owned test fixtures.
+# bm/am operands are standard SAN; hmvc/fmvn preserve FEN clock metadata.
+6k1/5ppp/8/8/8/8/8/3Q2K1 w - - bm Qd8#; id "back_rank_mate"; theme "mate_in_one";
+7k/6pp/5KQ1/8/8/8/8/8 w - - bm Qxg7#; id "king_in_check_mate"; theme "mate_in_one";
+7k/8/8/8/8/8/p7/1R5K b - - bm axb1=Q+; hmvc 100; fmvn 60; id "winning_promotion_over_draw"; theme "promotion_and_draw_rule";
+1r5k/P7/8/8/8/8/8/7K w - - bm axb8=Q+; id "promotion_capture_rook"; theme "promotion_and_check";
+5r1k/8/5n2/8/4K3/2B5/8/8 w - - am Bxf6; hmvc 99; fmvn 1; id "avoid_losing_check_evasion_capture"; theme "defensive_tactic";
+4k3/8/8/4q3/3P4/8/8/4K3 w - - bm dxe5; id "capture_queen_giving_check"; theme "forced_check_evasion";
