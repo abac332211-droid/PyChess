@@ -50,8 +50,10 @@ emulator-instrumentation requirement for the same application source tree.
 A separate older #9 attempt did reach its instrumentation test and reported
 two renderer exits during initial page startup, before the test's deliberate
 renderer-termination checks. That signal is not erased by the later
-Package-Manager startup failure; the unified candidate must demonstrate that
-the WebView startup path now passes on an exact-head run.
+Package-Manager startup failure. The subsequent exact-source-tree run #337,
+recorded above, passed the WebView startup and embedded-engine smoke test;
+physical-device validation and the deliberate renderer-failure recovery path
+remain separate coverage items.
 
 The Android project embeds the Python UCI engine through Chaquopy and hosts
 the Arabic WebView interface on loopback. CI compares the packaged
