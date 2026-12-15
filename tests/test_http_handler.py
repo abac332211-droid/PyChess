@@ -231,7 +231,8 @@ class TestHttpHandler(unittest.TestCase):
         self.assertIn("Unhandled PyChess HTTP request failure", logged)
         self.assertIn("RuntimeError: private engine path", logged)
         self.assertEqual(status_504, 504)
-        self.assertEqual(json.loads(body_504), {"error": "engine timed out"})
+        self.assertEqual(json.loads(body_504), {"error": "Engine request timed out"})
+        self.assertNotIn(b"engine timed out", body_504)
 
     def test_http_best_move_uses_real_engine_and_returns_verified_multipv_comparison(self):
         status, _, body = self.request(
