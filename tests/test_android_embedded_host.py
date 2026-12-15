@@ -2,6 +2,7 @@ import http.client
 import json
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -15,6 +16,80 @@ from educational_arrows.android_host import _InProcessUCIProcess, _OUTPUT_END, _
 
 
 class TestAndroidEmbeddedHost(unittest.TestCase):
+    def test_start_waits_until_concurrent_stop_finishes_engine_teardown(self):
+        android_host.stop()
+        close_entered = threading.Event()
+        release_close = threading.Event()
+        start_returned = threading.Event()
+        start_result = []
+        stop_errors = []
+        start_errors = []
+
+        class FakeHTTPServer:
+            def __init__(self, address, _handler):
+                self.server_address = (address[0], 19001)
+                self._stopped = threading.Event()
+
+            def serve_forever(self):
+                self._stopped.wait()
+
+            def shutdown(self):
+                self._stopped.set()
+
+            def server_close(self):
+                self._stopped.set()
+
+        def blocked_engine_close():
+            close_entered.set()
+            if not release_close.wait(3):
+                raise TimeoutError("test did not release EngineBridge.close")
+
+        with tempfile.TemporaryDirectory(prefix="pychess-host-race-") as tmp:
+            Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
+
+            def stop_host():
+                try:
+                    android_host.stop()
+                except Exception as exc:
+                    stop_errors.append(exc)
+
+            def start_host():
+                try:
+                    start_result.append(android_host.start(tmp, 0))
+                except Exception as exc:
+                    start_errors.append(exc)
+                finally:
+                    start_returned.set()
+
+            with patch.object(app.ENGINE, "close", side_effect=blocked_engine_close), \
+                 patch.object(android_host, "_ensure_started_in_process", new=lambda _self: None), \
+                 patch.object(app, "BoundedThreadingHTTPServer", FakeHTTPServer):
+                stopper = threading.Thread(target=stop_host, daemon=True)
+                starter = None
+                stopper.start()
+                try:
+                    self.assertTrue(close_entered.wait(2), "stop did not reach EngineBridge.close")
+                    starter = threading.Thread(target=start_host, daemon=True)
+                    starter.start()
+                    time.sleep(0.1)
+                    self.assertFalse(
+                        start_returned.is_set(),
+                        "start raced ahead before the previous engine teardown completed",
+                    )
+                finally:
+                    release_close.set()
+                    stopper.join(timeout=3)
+                    if starter is not None:
+                        starter.join(timeout=3)
+
+                self.assertFalse(stopper.is_alive(), "stop thread did not finish")
+                self.assertFalse(starter.is_alive(), "start thread did not finish")
+                self.assertFalse(stop_errors, stop_errors)
+                self.assertFalse(start_errors, start_errors)
+                self.assertTrue(start_returned.is_set())
+                self.assertEqual(start_result, ["http://127.0.0.1:19001/"])
+                android_host.stop()
+
     def test_queue_reader_close_unblocks_a_waiting_consumer(self):
         reader = _QueueReader(queue.Queue(), _OUTPUT_END)
         finished = threading.Event()
