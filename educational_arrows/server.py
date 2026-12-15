@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import queue
 import re
 import socket
@@ -14,6 +15,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit
+
+LOGGER = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = ROOT / "web"
@@ -2168,8 +2171,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(409, {"stale": True, "error": str(exc)})
         except TimeoutError as exc:
             self._json(504, {"error": str(exc)})
-        except Exception as exc:
-            self._json(502, {"error": "Engine/API failure", "detail": str(exc)})
+        except Exception:
+            LOGGER.exception("Unhandled PyChess HTTP request failure")
+            self._json(502, {"error": "Engine/API failure"})
 
 
 
