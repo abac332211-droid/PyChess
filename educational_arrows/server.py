@@ -2169,8 +2169,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
         except StaleRequestError as exc:
             self._json(409, {"stale": True, "error": str(exc)})
-        except TimeoutError as exc:
-            self._json(504, {"error": str(exc)})
+        except TimeoutError:
+            LOGGER.warning("PyChess HTTP engine/API request timed out")
+            self._json(504, {"error": "Engine request timed out"})
         except Exception:
             LOGGER.exception("Unhandled PyChess HTTP request failure")
             self._json(502, {"error": "Engine/API failure"})
