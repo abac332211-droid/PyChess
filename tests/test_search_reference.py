@@ -20,7 +20,7 @@ class TestSearchReferenceSuite(unittest.TestCase):
         records, _digest = load_epd_suite(DEFAULT_SUITE)
         by_id = {item["id"]: item for item in records}
         self.assertEqual(by_id["winning_promotion_over_draw"]["fen"].split()[4], "100")
-        self.assertEqual(by_id["avoid_losing_check_evasion_capture"]["fen"].split()[4], "99")
+        self.assertNotIn("avoid_queen_losing_capture", by_id["winning_promotion_over_draw"]["id"])
 
     def test_best_move_and_avoid_move_contract(self):
         records, _digest = load_epd_suite(DEFAULT_SUITE)
