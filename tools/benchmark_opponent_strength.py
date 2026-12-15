@@ -72,6 +72,52 @@ def _outcome_score_for_lower(position: Position, terminal: str, lower_is_white: 
     return 1.0 if winner_is_white == lower_is_white else 0.0
 
 
+def _terminal_status(position: Position) -> str | None:
+    """Return an automatic/forced terminal status for the current position."""
+    terminal = position.automatic_draw_status()
+    if terminal is not None:
+        return terminal
+    if not position.legal_moves():
+        return "checkmate" if position.in_check() else "stalemate"
+    return None
+
+
+def _game_record(
+    position: Position,
+    opening_name: str,
+    lower_is_white: bool,
+    terminal: str,
+    history: list[str],
+    move_counts: dict[str, int],
+    elapsed: dict[str, float],
+) -> dict:
+    """Build an auditable result, preserving the full UCI line and final FEN."""
+    final_fen = position.to_fen()
+    fen_fields = final_fen.split()
+    try:
+        halfmove_clock = int(fen_fields[4])
+        fullmove_number = int(fen_fields[5])
+    except (IndexError, ValueError):
+        halfmove_clock = None
+        fullmove_number = None
+    return {
+        "opening": opening_name,
+        "lower_is_white": lower_is_white,
+        "score_lower": (
+            None if terminal == "ply_cap_censored"
+            else _outcome_score_for_lower(position, terminal, lower_is_white)
+        ),
+        "termination": terminal,
+        "plies": len(history),
+        "moves_by_player": dict(move_counts),
+        "search_seconds_by_player": dict(elapsed),
+        "move_history_uci": list(history),
+        "final_fen": final_fen,
+        "halfmove_clock": halfmove_clock,
+        "fullmove_number": fullmove_number,
+    }
+
+
 def play_game(
     lower_level: int,
     higher_level: int,
@@ -80,7 +126,7 @@ def play_game(
     lower_is_white: bool,
     max_plies: int,
 ) -> dict:
-    """Play one game; None score means the ply cap censored the result."""
+    """Play one game; a still-live position at the exact cap is censored."""
     position = Position(START_FEN, strict_fen=True)
     history: list[str] = []
     for token in opening_moves:
@@ -96,29 +142,12 @@ def play_game(
     elapsed = {"lower": 0.0, "higher": 0.0}
     try:
         while len(history) < max_plies:
-            terminal = position.automatic_draw_status()
+            terminal = _terminal_status(position)
             if terminal is not None:
-                return {
-                    "opening": opening_name,
-                    "lower_is_white": lower_is_white,
-                    "score_lower": _outcome_score_for_lower(position, terminal, lower_is_white),
-                    "termination": terminal,
-                    "plies": len(history),
-                    "moves_by_player": move_counts,
-                    "search_seconds_by_player": elapsed,
-                }
-
-            if not position.legal_moves():
-                terminal = "checkmate" if position.in_check() else "stalemate"
-                return {
-                    "opening": opening_name,
-                    "lower_is_white": lower_is_white,
-                    "score_lower": _outcome_score_for_lower(position, terminal, lower_is_white),
-                    "termination": terminal,
-                    "plies": len(history),
-                    "moves_by_player": move_counts,
-                    "search_seconds_by_player": elapsed,
-                }
+                return _game_record(
+                    position, opening_name, lower_is_white, terminal,
+                    history, move_counts, elapsed
+                )
 
             is_white_to_move = position.turn == "w"
             is_lower_turn = is_white_to_move == lower_is_white
@@ -146,19 +175,21 @@ def play_game(
             history.append(selected)
             move_counts[player] += 1
 
-        return {
-            "opening": opening_name,
-            "lower_is_white": lower_is_white,
-            "score_lower": None,
-            "termination": "ply_cap_censored",
-            "plies": len(history),
-            "moves_by_player": move_counts,
-            "search_seconds_by_player": elapsed,
-        }
+        # The last move may itself have delivered mate or an automatic draw.
+        # Re-check at the boundary before classifying the game as censored.
+        terminal = _terminal_status(position)
+        if terminal is not None:
+            return _game_record(
+                position, opening_name, lower_is_white, terminal,
+                history, move_counts, elapsed
+            )
+        return _game_record(
+            position, opening_name, lower_is_white, "ply_cap_censored",
+            history, move_counts, elapsed
+        )
     finally:
         lower_engine.close()
         higher_engine.close()
-
 
 def _quantile(sorted_values: list[float], probability: float) -> float:
     if not sorted_values:
