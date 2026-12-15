@@ -8,6 +8,8 @@ from tools.benchmark_opponent_strength import (
     elo_from_score,
     summarize_pairs,
     validate_openings,
+    _termination_status,
+    _game_record,
 )
 
 
@@ -61,6 +63,30 @@ class OpponentCalibrationTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "INCOMPLETE")
         self.assertIsNone(result["score_95_ci"])
         self.assertEqual(result["incomplete_opening_pairs"], 1)
+
+    def test_terminal_rules_are_checked_before_the_ply_cap(self):
+        # Checkmate has precedence over the 75-move automatic draw rule.
+        mate_at_cap = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 150 60")
+        self.assertEqual(_termination_status(mate_at_cap, 300, 300), "checkmate")
+
+        draw_at_cap = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        self.assertEqual(_termination_status(draw_at_cap, 300, 300), "seventyfive_moves")
+
+    def test_nonterminal_position_at_ply_cap_is_censored_and_auditable(self):
+        position = Position(START_FEN, strict_fen=True)
+        self.assertEqual(_termination_status(position, 300, 300), "ply_cap_censored")
+        record = _game_record(
+            position, ["e2e4"] * 300, "test-opening", True,
+            "ply_cap_censored", {"lower": 150, "higher": 150},
+            {"lower": 1.25, "higher": 1.5},
+        )
+        self.assertIsNone(record["score_lower"])
+        self.assertEqual(record["plies"], 300)
+        self.assertEqual(record["final_fen"], position.to_fen())
+        self.assertEqual(record["final_halfmove_clock"], position.halfmove)
+        self.assertEqual(record["final_repetition_count"], position.repetition_count())
+        self.assertEqual(len(record["moves_uci"]), 300)
+        self.assertIsInstance(record["claimable_draws_at_end"], list)
 
     def test_small_samples_cannot_be_reported_as_calibrated(self):
         pairs = [

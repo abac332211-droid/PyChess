@@ -72,6 +72,45 @@ def _outcome_score_for_lower(position: Position, terminal: str, lower_is_white: 
     return 1.0 if winner_is_white == lower_is_white else 0.0
 
 
+def _termination_status(position: Position, plies: int, max_plies: int) -> str | None:
+    """Adjudicate terminal rules before applying the administrative ply cap."""
+    terminal = position.automatic_draw_status()
+    if terminal is not None:
+        return terminal
+    if plies >= max_plies:
+        return "ply_cap_censored"
+    return None
+
+
+def _game_record(
+    position: Position,
+    history: list[str],
+    opening_name: str,
+    lower_is_white: bool,
+    termination: str,
+    move_counts: dict[str, int],
+    elapsed: dict[str, float],
+) -> dict:
+    """Capture enough final-state data to audit every completed or capped game."""
+    censored = termination == "ply_cap_censored"
+    return {
+        "opening": opening_name,
+        "lower_is_white": lower_is_white,
+        "score_lower": None if censored else _outcome_score_for_lower(
+            position, termination, lower_is_white
+        ),
+        "termination": termination,
+        "plies": len(history),
+        "moves_by_player": dict(move_counts),
+        "search_seconds_by_player": dict(elapsed),
+        "moves_uci": list(history),
+        "final_fen": position.to_fen(),
+        "final_halfmove_clock": position.halfmove,
+        "final_repetition_count": position.repetition_count(),
+        "claimable_draws_at_end": position.claimable_draws() if censored else [],
+    }
+
+
 def play_game(
     lower_level: int,
     higher_level: int,
@@ -95,30 +134,13 @@ def play_game(
     move_counts = {"lower": 0, "higher": 0}
     elapsed = {"lower": 0.0, "higher": 0.0}
     try:
-        while len(history) < max_plies:
-            terminal = position.automatic_draw_status()
-            if terminal is not None:
-                return {
-                    "opening": opening_name,
-                    "lower_is_white": lower_is_white,
-                    "score_lower": _outcome_score_for_lower(position, terminal, lower_is_white),
-                    "termination": terminal,
-                    "plies": len(history),
-                    "moves_by_player": move_counts,
-                    "search_seconds_by_player": elapsed,
-                }
-
-            if not position.legal_moves():
-                terminal = "checkmate" if position.in_check() else "stalemate"
-                return {
-                    "opening": opening_name,
-                    "lower_is_white": lower_is_white,
-                    "score_lower": _outcome_score_for_lower(position, terminal, lower_is_white),
-                    "termination": terminal,
-                    "plies": len(history),
-                    "moves_by_player": move_counts,
-                    "search_seconds_by_player": elapsed,
-                }
+        while True:
+            termination = _termination_status(position, len(history), max_plies)
+            if termination is not None:
+                return _game_record(
+                    position, history, opening_name, lower_is_white, termination,
+                    move_counts, elapsed,
+                )
 
             is_white_to_move = position.turn == "w"
             is_lower_turn = is_white_to_move == lower_is_white
@@ -145,16 +167,6 @@ def play_game(
             position.make_move(move)
             history.append(selected)
             move_counts[player] += 1
-
-        return {
-            "opening": opening_name,
-            "lower_is_white": lower_is_white,
-            "score_lower": None,
-            "termination": "ply_cap_censored",
-            "plies": len(history),
-            "moves_by_player": move_counts,
-            "search_seconds_by_player": elapsed,
-        }
     finally:
         lower_engine.close()
         higher_engine.close()
@@ -316,6 +328,7 @@ def run_calibration(
             "engine_threads": 1,
             "own_book": False,
             "max_total_plies": max_plies,
+            "draw_claim_policy": "claims_not_adjudicated; automatic_draws_only; claimable_draws_recorded_at_ply_cap",
             "bootstrap_resamples": 10000,
             "bootstrap_unit": "two-game color-swapped opening pair",
         },
