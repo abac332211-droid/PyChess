@@ -73,13 +73,13 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             for raw in input_stream:
                 command = raw.strip()
                 if command == "uci":
-                    output_stream.write("id name UncooperativeTestEngine\\nuciok\\n")
+                    output_stream.write("id name UncooperativeTestEngine\nuciok\n")
                 elif command == "isready":
-                    output_stream.write("readyok\\n")
+                    output_stream.write("readyok\n")
                 elif command.startswith("go "):
                     search_entered.set()
                     release_worker.wait()
-                    output_stream.write("bestmove 0000\\n")
+                    output_stream.write("bestmove 0000\n")
                 elif command == "quit":
                     return
 
