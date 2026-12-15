@@ -271,21 +271,28 @@ def start(web_root: str, port: int = 18765) -> str:
 
 
 def stop():
-    """Stop the embedded HTTP server and UCI worker cleanly."""
+    """Stop the embedded HTTP server and UCI worker before allowing a restart."""
     global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
+    # Keep the same lock across startup and the *entire* teardown. Clearing
+    # _HTTPD and releasing the lock before EngineBridge.close() allowed a new
+    # Activity to start another server while the old host was still closing.
     with _SERVER_LOCK:
         httpd, thread = _HTTPD, _HTTP_THREAD
-        _HTTPD = None
-        _HTTP_THREAD = None
-    if httpd is not None:
-        httpd.shutdown()
-        httpd.server_close()
-    try:
-        app.ENGINE.close()
-    finally:
-        app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-        if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
-            app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
-            _PREVIOUS_HANDSHAKE_TIMEOUT = None
-    if thread is not None and thread is not threading.current_thread():
-        thread.join(timeout=2.0)
+        try:
+            if httpd is not None:
+                try:
+                    httpd.shutdown()
+                finally:
+                    httpd.server_close()
+        finally:
+            try:
+                app.ENGINE.close()
+            finally:
+                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+                if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
+                    app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
+                    _PREVIOUS_HANDSHAKE_TIMEOUT = None
+                _HTTPD = None
+                _HTTP_THREAD = None
+                if thread is not None and thread is not threading.current_thread():
+                    thread.join(timeout=2.0)
