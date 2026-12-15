@@ -1,6 +1,16 @@
 # Android release gate
 
-## Current status: Android Runtime acceptance blocked — instrumentation process crashed
+## Current verified state — 14 December 2026
+
+Emulator instrumentation passed in [workflow run #337](https://github.com/abac332211-droid/PyChess/actions/runs/49384564675) (run ID `49384564675`). The run was triggered for PR #31 at head `46158b2090f81fbdc567515340535adaa8b28d86`; PR #31 changes only the development-roadmap document relative to `main` at `90a580c75a6b69dc99309e5f1e6ecf76ac7ffa2a`. The application source tree exercised by this run is therefore the same application source tree as that `main` baseline.
+
+The job built the debug APK and instrumentation APK, passed the native-library 16 KiB alignment check, installed both packages, and ran `MainActivitySmokeTest.launchesArabicBoardAndRunsEmbeddedEngine`. The captured AndroidJUnitRunner log ends with `OK (1 test)`. The test checks Activity startup, the embedded Python host and loopback health endpoint, the Arabic WebView, and real engine/API analysis.
+
+This closes the emulator-instrumentation requirement for the application source tree identified above. It does **not** establish physical-device compatibility, prove recovery from a deliberately non-cooperative embedded UCI thread, provide independent human approval, or create a release-signed stable APK. The stable Android release remains blocked on those separate gates and the remaining chess/search limitations.
+
+The failure history below is an archived chronology from before run #337. Statements that an exact-head emulator pass was still required are superseded by the successful run above; physical-device testing and release signing remain outstanding.
+
+## Historical pre-run status (superseded by successful run #337)
 
 Latest completed exact-head run: [Actions run 48498776983](https://github.com/abac332211-droid/PyChess/actions/runs/48498776983), PR head `687b8cd2bd1de975794b17e7da671f39d3eeb3c0`, merge ref `5a463302b65124b79fefc9ba57c51aeb92970de7`.
 
@@ -33,7 +43,9 @@ instrumentation failed before any test started. The install log reported
 evidence that the application passed or failed at runtime. The workflow now
 waits for Android boot completion and successful Package Manager readiness
 before invoking instrumentation, and exits explicitly if the service never
-becomes available. A fresh run on the exact integrated head is still required.
+becomes available. At the time of this historical snapshot, a fresh exact-head
+run was still required; run #337 recorded above subsequently satisfied the
+emulator-instrumentation requirement for the same application source tree.
 
 A separate older #9 attempt did reach its instrumentation test and reported
 two renderer exits during initial page startup, before the test's deliberate
@@ -96,7 +108,7 @@ The exact-head run [48526485695](https://github.com/abac332211-droid/PyChess/act
 
 The instrumentation wrapper now selects `org.pychess.educational.MainActivitySmokeTest` explicitly with AndroidJUnitRunner's `-e class` argument. This bypasses broad class-path test discovery while retaining the same end-to-end test assertions: Activity launch, embedded Python host readiness, loopback health endpoint, loaded Arabic WebView, depth-1 engine analysis, and bounded renderer recovery. The failure collector additionally records `dumpsys activity lastanr`, `data_app_anr` DropBox entries, and application memory state.
 
-This is a test-startup/hosted-emulator mitigation based on observed logs, not a claim that Android runtime acceptance has passed. The exact-head retry must still return a non-zero successful test count before the gate can pass.
+This is a test-startup/hosted-emulator mitigation based on observed logs, not a claim that Android runtime acceptance has passed. This pre-run requirement was subsequently satisfied by run #337 recorded above; physical-device testing and release signing remain separate gates.
 
 
 ## Hosted-emulator system-service failure and optimized retry — 10 December 2026
@@ -105,7 +117,7 @@ The exact-head Android run [48577859323](https://github.com/abac332211-droid/PyC
 
 The workflow is being moved to the resource-optimized Google Android Test Device (ATD) image at API 30, using its x86 system image and the app's Python 3.11 x86 runtime. Chaquopy supports x86 for Python 3.11; this adds x86 to the debug/release ABI package set. The readiness gate now requires four consecutive successful responses from Package Manager and Activity Manager, including a real Package Manager package query and an Activity Manager user query, before installation. This prevents the prior false-positive readiness check.
 
-This is a CI emulator stability adjustment. It does not change the app's Android minimum API (24), target API (35), or runtime engine. A new non-zero instrumentation pass on the exact updated PR head is still required; no Android runtime acceptance is claimed until that passes. Physical-device validation and release signing remain separate gates.
+This is a CI emulator stability adjustment. It does not change the app's Android minimum API (24), target API (35), or runtime engine. The later run #337 recorded above produced a non-zero successful instrumentation result on the same application source tree. Physical-device validation and release signing remain separate gates.
 
 
 ## Native-library 16 KiB audit — 12 December 2026
