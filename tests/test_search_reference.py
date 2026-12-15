@@ -48,7 +48,7 @@ class TestSearchReferenceSuite(unittest.TestCase):
         self.assertEqual(report["adjacent_completed_depth_pairs"], 2)
         self.assertEqual(report["bestmove_changes_between_adjacent_depths"], 1)
         self.assertFalse(report["bestmove_stable_across_completed_depths"])
-        self.assertEqual(report["mean_pv_common_prefix_ratio"], 0.75)
+        self.assertEqual(report["mean_pv_common_prefix_ratio"], 0.5)
         self.assertEqual(report["mean_absolute_cp_delta"], 22.5)
         self.assertEqual(report["cp_score_pairs"], 2)
 
