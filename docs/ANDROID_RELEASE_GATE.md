@@ -52,8 +52,11 @@ two renderer exits during initial page startup, before the test's deliberate
 renderer-termination checks. That signal is not erased by the later
 Package-Manager startup failure. The subsequent exact-source-tree run #337,
 recorded above, passed the WebView startup and embedded-engine smoke test;
-physical-device validation and the deliberate renderer-failure recovery path
-remain separate coverage items.
+the same instrumentation test also terminated the WebView renderer twice,
+verified one replacement WebView, and confirmed that a second renderer exit
+reached the bounded failure state without another retry. This renderer-recovery
+path is therefore covered on the API 30 emulator; physical-device validation
+and the deliberately non-cooperative embedded UCI worker remain separate gates.
 
 The Android project embeds the Python UCI engine through Chaquopy and hosts
 the Arabic WebView interface on loopback. CI compares the packaged
