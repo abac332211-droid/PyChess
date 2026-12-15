@@ -40,8 +40,10 @@ def load_epd_suite(path: Path = DEFAULT_SUITE) -> tuple[list[dict], str]:
             board, operations = chess.Board.from_epd(line)
         except (ValueError, IndexError) as exc:
             raise ValueError(f"Invalid EPD on line {line_number}: {exc}") from exc
-        if not board.is_valid() or board.is_game_over(claim_draw=True):
-            raise ValueError(f"EPD line {line_number} is invalid or terminal")
+        # A claimable 50-move draw is still a playable root position: the
+        # engine may have a winning move that avoids accepting the claim.
+        if not board.is_valid() or board.is_game_over(claim_draw=False):
+            raise ValueError(f"EPD line {line_number} is invalid or automatically terminal")
         best_moves = [move.uci() for move in operations.get("bm", [])]
         avoid_moves = [move.uci() for move in operations.get("am", [])]
         if bool(best_moves) == bool(avoid_moves):
