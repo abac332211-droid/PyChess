@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/opponent-levels-undo-2026-12-11
+      - ops/strength-calibration-dispatch-2026-12-15
   workflow_dispatch:
     inputs:
       pair:
@@ -53,9 +54,28 @@ jobs:
           INPUT_MAX_PLIES: ${{ inputs.max_plies }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            pair="1-2"
-            pairs="2"
-            max_plies="180"
+            if [[ "$GITHUB_REF_NAME" == "ops/strength-calibration-dispatch-2026-12-15" ]]; then
+              subject="$(git log -1 --format=%s)"
+              case "$subject" in
+                "CALIBRATION-1-2") pair="1-2" ;;
+                "CALIBRATION-2-3") pair="2-3" ;;
+                "CALIBRATION-3-4") pair="3-4" ;;
+                "CALIBRATION-4-5") pair="4-5" ;;
+                *)
+                  echo "Unexpected calibration trigger commit subject: $subject" >&2
+                  exit 2
+                  ;;
+              esac
+              pairs="20"
+              max_plies="300"
+            elif [[ "$GITHUB_REF_NAME" == "feat/opponent-levels-undo-2026-12-11" ]]; then
+              pair="1-2"
+              pairs="2"
+              max_plies="180"
+            else
+              echo "Unexpected push ref for calibration workflow: $GITHUB_REF_NAME" >&2
+              exit 2
+            fi
           else
             pair="$INPUT_PAIR"
             pairs="$INPUT_PAIRS"
