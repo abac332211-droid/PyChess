@@ -21,6 +21,22 @@ class TestRulesAndDraws(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Position(fen, strict_fen=True)
 
+    def test_strict_fen_counters_require_ascii_decimal_digits(self):
+        valid = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+        invalid = (
+            "4k3/8/8/8/8/8/8/4K3 w - - ١ 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 １",
+            "4k3/8/8/8/8/8/8/4K3 w - - +0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 +1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 1_0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1_0",
+        )
+        self.assertEqual(Position(valid, strict_fen=True).to_fen(), valid)
+        for fen in invalid:
+            with self.subTest(fen=fen):
+                with self.assertRaisesRegex(ValueError, "ASCII decimal digits"):
+                    Position(fen, strict_fen=True)
+
     def test_strict_fen_requires_six_fields_and_permissive_mode_pads(self):
         complete_fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
         fields = complete_fen.split()
