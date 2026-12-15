@@ -613,7 +613,7 @@ function updateArrowToggle() {
   button.hidden = state.mode === "play";
   button.disabled = state.mode !== "teach" || state.moves.length === 0;
   drawArrows();
-  drawBestMoveArrow();
+  drawBestMoveMarker();
 }
 function updateBestMoveButton() {
   const button = $("best-move-button");
@@ -622,7 +622,7 @@ function updateBestMoveButton() {
   button.setAttribute("aria-pressed", String(state.bestMoveBusy));
   button.disabled = state.busy && !state.bestMoveBusy;
 }
-function drawBestMoveArrow() {
+function drawBestMoveMarker() {
   if (!bestMoveLayer) return;
   bestMoveLayer.innerHTML = "";
   const result = state.bestMoveResult;
@@ -659,7 +659,7 @@ function renderBestMoveResult(result) {
   if (result.terminal) {
     element.className = "best-move-result empty";
     element.textContent = result.terminalText || "الوضعية منتهية؛ لا توجد نقلة للبحث.";
-    drawBestMoveArrow();
+    drawBestMoveMarker();
     return;
   }
   const score = result.scoreText || "لم يتوفر تقييم متطابق مع النقلة";
