@@ -8,7 +8,7 @@ it does not vendor a third-party chess puzzle collection.
 
 - File: `tests/data/search_reference.epd`
 - Six positions covering mate in one, promotion, promotion while a draw claim is
-  available, a defensive check evasion, and capturing a checking queen.
+  available, avoiding a losing queen capture, and capturing a checking queen.
 - `bm` and `am` use standard SAN EPD operands. `hmvc` and `fmvn` preserve
   half-move and full-move counters for clock-sensitive cases.
 - The loader validates EPD syntax, unique IDs, position legality, and legality
