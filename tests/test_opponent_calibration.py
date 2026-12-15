@@ -4,6 +4,8 @@ from pychess_engine.constants import START_FEN
 from pychess_engine.position import Position, uci_to_move
 from tools.benchmark_opponent_strength import (
     OPENINGS,
+    _game_record,
+    _termination_status,
     bootstrap_mean_interval,
     elo_from_score,
     summarize_pairs,
@@ -61,6 +63,76 @@ class OpponentCalibrationTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "INCOMPLETE")
         self.assertIsNone(result["score_95_ci"])
         self.assertEqual(result["incomplete_opening_pairs"], 1)
+
+    def test_checkmate_and_automatic_draw_take_precedence_at_the_ply_cap(self):
+        mate_at_cap = Position("6rk/5Npp/8/8/8/8/8/6K1 b - - 150 60")
+        self.assertEqual(_termination_status(mate_at_cap, 300, 300), "checkmate")
+
+        draw_at_cap = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 150 80")
+        self.assertEqual(
+            _termination_status(draw_at_cap, 300, 300), "seventyfive_moves"
+        )
+
+    def test_nonterminal_position_at_optional_cap_is_censored_and_auditable(self):
+        position = Position(START_FEN, strict_fen=True)
+        moves = ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5")
+        for token in moves:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+
+        self.assertEqual(
+            _termination_status(position, 300, 300), "ply_cap_censored"
+        )
+        record = _game_record(
+            position, list(moves), "test-opening", True,
+            "ply_cap_censored", {"lower": 3, "higher": 2},
+            {"lower": 1.25, "higher": 1.5},
+        )
+        self.assertIsNone(record["score_lower"])
+        self.assertEqual(record["plies"], len(moves))
+        self.assertEqual(record["final_fen"], position.to_fen())
+        self.assertEqual(record["final_halfmove_clock"], position.halfmove)
+        self.assertEqual(record["final_repetition_count"], position.repetition_count())
+        self.assertEqual(record["moves_uci"], list(moves))
+        self.assertIsInstance(record["claimable_draws_at_end"], list)
+
+    def test_threefold_and_fifty_move_claims_are_not_automatically_adjudicated(self):
+        position = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 2:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+
+        self.assertEqual(position.repetition_count(), 3)
+        self.assertTrue(position.has_draw_claim_option())
+        self.assertIsNone(_termination_status(position, len(cycle) * 2, None))
+
+        at_99 = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 99 50")
+        self.assertTrue(at_99.has_draw_claim_option())
+        self.assertIsNone(_termination_status(at_99, 99, None))
+
+    def test_fivefold_repetition_remains_an_automatic_termination(self):
+        position = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 4:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+
+        self.assertEqual(position.repetition_count(), 5)
+        self.assertEqual(
+            _termination_status(position, len(cycle) * 4, None),
+            "fivefold_repetition",
+        )
+
+    def test_no_administrative_ply_cap_leaves_nonterminal_games_running(self):
+        position = Position(START_FEN, strict_fen=True)
+        moves = ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5")
+        for token in moves:
+            position.make_move(uci_to_move(position, token))
+        self.assertIsNone(_termination_status(position, len(moves), None))
 
     def test_small_samples_cannot_be_reported_as_calibrated(self):
         pairs = [
