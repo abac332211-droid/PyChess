@@ -62,7 +62,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             pass
         self.assertEqual(process.wait(timeout=10), 0)
 
-    def test_unresponsive_embedded_worker_is_not_misreported_as_killed_or_replaced(self):
+    def test_unresponsive_uci_loop_is_not_misreported_as_killed_or_replaced(self):
         search_entered = threading.Event()
         release_worker = threading.Event()
         bridge = app.EngineBridge()
