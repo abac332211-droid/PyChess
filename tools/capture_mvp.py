@@ -471,6 +471,36 @@ def main():
                 assert metrics["uciScroll"] <= metrics["uciClient"] + 1, metrics
                 assert all(cell["scroll"] <= cell["client"] + 1 for cell in metrics["metricCells"]), metrics
                 assert page.evaluate("() => document.documentElement.scrollWidth") <= width + 1
+                if width == 320:
+                    # Capture the actual destination circle on a narrow phone
+                    # while the full-position result is still rendered.
+                    marker_metrics = page.evaluate("""() => {
+                      const move = window.__PYCHESS_TEST__.snapshot().bestMoveResult;
+                      const marker = document.querySelector("#best-move-layer .best-move-target");
+                      const square = document.querySelector("#sq-" + move.to);
+                      const markerRect = marker.getBoundingClientRect();
+                      const squareRect = square.getBoundingClientRect();
+                      return {
+                        destination: move.to,
+                        markerSquare: marker.dataset.square,
+                        markerWidth: markerRect.width,
+                        markerHeight: markerRect.height,
+                        squareWidth: squareRect.width,
+                        squareHeight: squareRect.height,
+                        documentWidth: document.documentElement.scrollWidth,
+                        viewportWidth: document.documentElement.clientWidth
+                      };
+                    }""")
+                    assert marker_metrics["destination"] == marker_metrics["markerSquare"], marker_metrics
+                    assert marker_metrics["markerWidth"] < marker_metrics["squareWidth"], marker_metrics
+                    assert marker_metrics["markerHeight"] < marker_metrics["squareHeight"], marker_metrics
+                    assert marker_metrics["documentWidth"] <= marker_metrics["viewportWidth"] + 1, marker_metrics
+                    narrow_best_move_screenshot = ARTIFACTS / "educational-arrows-best-move-mobile.png"
+                    page.screenshot(path=str(narrow_best_move_screenshot), full_page=True)
+                    evidence["best_move_destination_circle_mobile"] = {
+                        **marker_metrics,
+                        "screenshot": str(narrow_best_move_screenshot.relative_to(ROOT))
+                    }
                 responsive_evidence.append({"viewport": width, **metrics})
             page.set_viewport_size(saved_viewport)
             evidence["best_move_card_responsive_widths"] = responsive_evidence
