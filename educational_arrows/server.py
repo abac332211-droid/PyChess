@@ -353,6 +353,9 @@ class EngineBridge:
         self._cancel_deadlines = {}
         self.request_search_ids = {}
         self.cancelled_request_ids = set()
+        # Per-request-thread telemetry preserves the legacy best_move_for_level
+        # string return type without allowing concurrent HTTP requests to mix metrics.
+        self._search_local = threading.local()
 
     @staticmethod
     def _pump_stdout(proc, process_id: int, output_queue: queue.Queue):
@@ -1027,14 +1030,31 @@ class EngineBridge:
             "stopReason": telemetry.get("stopReason"),
         }
 
+    def clear_last_search_telemetry(self):
+        """Clear telemetry for the current request thread before a legacy search call."""
+        self._search_local.telemetry = {
+            "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
+        }
+
+    def last_search_telemetry(self) -> dict:
+        """Return telemetry from the last best_move_for_level call in this thread."""
+        return dict(getattr(self._search_local, "telemetry", {
+            "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
+        }))
+
     def best_move_for_level(
         self, fen: str, level: int = DEFAULT_OPPONENT_LEVEL,
         client_id=None, request_id=None, history=None, start_fen=None,
     ) -> str | None:
-        return self.best_move_analysis_for_level(
+        analysis = self.best_move_analysis_for_level(
             fen, level=level, client_id=client_id, request_id=request_id,
             history=history, start_fen=start_fen,
-        ).get("move")
+        )
+        self._search_local.telemetry = {
+            key: analysis.get(key)
+            for key in ("nodes", "nps", "elapsedMs", "stopReason")
+        }
+        return analysis.get("move")
 
     def close(self):
         # Invalidate first; if a search owns the protocol, it alone consumes
@@ -2047,17 +2067,20 @@ def play_payload(payload: dict) -> dict:
     engine_move = None
     draw_claimed_by_engine = None
     engine_analysis = None
+    engine_telemetry = {
+        "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
+    }
 
     if status is None:
         black_claims = pos.draw_claim_options()
         engine_history = None if next_history is None else list(next_history)
-        engine_analysis = ENGINE.best_move_analysis_for_level(
-            pos.to_fen(), level=opponent_level,
-            client_id=client_id, request_id=request_id,
-            history=engine_history, start_fen=start_fen,
-        )
-        engine_move = engine_analysis.get("move") or engine_analysis.get("bestmove")
         if black_claims:
+            engine_analysis = ENGINE.best_move_analysis_for_level(
+                pos.to_fen(), level=opponent_level,
+                client_id=client_id, request_id=request_id,
+                history=engine_history, start_fen=start_fen,
+            )
+            engine_move = engine_analysis.get("move") or engine_analysis.get("bestmove")
             # Draw claims remain controller decisions. Only a complete, legal
             # rank-1 line at the selected profile's exact depth can justify one.
             info = engine_analysis.get("info")
@@ -2079,6 +2102,19 @@ def play_payload(payload: dict) -> dict:
                 draw_claimed_by_engine = black_claims[0]
                 engine_move = None
                 status = "draw_claimed_by_engine"
+        else:
+            clear_telemetry = getattr(ENGINE, "clear_last_search_telemetry", None)
+            if callable(clear_telemetry):
+                clear_telemetry()
+            engine_move = ENGINE.best_move_for_level(
+                pos.to_fen(), level=opponent_level,
+                client_id=client_id, request_id=request_id,
+                history=engine_history, start_fen=start_fen,
+            )
+            read_telemetry = getattr(ENGINE, "last_search_telemetry", None)
+            if callable(read_telemetry):
+                engine_telemetry = read_telemetry()
+
         if status is None:
             if not engine_move:
                 raise RuntimeError("Engine did not return a legal reply for a non-terminal position")
@@ -2111,10 +2147,10 @@ def play_payload(payload: dict) -> dict:
         "humanMove": canonical_human_move,
         "engineMove": engine_move,
         "opponentLevel": opponent_level,
-        "nodes": engine_analysis.get("nodes") if engine_analysis else None,
-        "nps": engine_analysis.get("nps") if engine_analysis else None,
-        "elapsedMs": engine_analysis.get("elapsedMs", 0) if engine_analysis else 0,
-        "stopReason": engine_analysis.get("stopReason", "not_searched") if engine_analysis else "not_searched",
+        "nodes": engine_analysis.get("nodes") if engine_analysis else engine_telemetry.get("nodes"),
+        "nps": engine_analysis.get("nps") if engine_analysis else engine_telemetry.get("nps"),
+        "elapsedMs": engine_analysis.get("elapsedMs", 0) if engine_analysis else engine_telemetry.get("elapsedMs", 0),
+        "stopReason": engine_analysis.get("stopReason", "not_searched") if engine_analysis else engine_telemetry.get("stopReason", "not_searched"),
         "status": status,
         "message": messages.get(status),
         "drawClaimedByEngine": draw_claimed_by_engine,
