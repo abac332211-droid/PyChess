@@ -35,6 +35,7 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(result["depth"], 0)
         self.assertEqual(result["legalMoveCount"], 0)
         self.assertEqual(result["moves"], [])
+        self.assertEqual(result["startFen"], START)
 
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")
@@ -120,6 +121,9 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(ordered[1]["relativeLabel"], "مات ضد صاحب الدور")
         self.assertIn("ضد صاحب الدور", ordered[1]["relativeText"])
         self.assertNotIn("ضدك", ordered[1]["relativeText"])
+
+    def test_uci_info_string_is_not_parsed_as_analysis(self):
+        self.assertIsNone(parse_info_line("info string score cp 25 pv e2e4"))
 
     def test_uci_info_line_is_parsed_with_pv_and_multipv(self):
         parsed = parse_info_line("info depth 4 multipv 2 score cp -32 nodes 100 pv e2e4 e7e5")
@@ -245,6 +249,24 @@ class EducationalArrowsTests(unittest.TestCase):
             "depth": 2, "client_id": None, "request_id": None,
             "history": None, "start_fen": START, "multipv": 2,
         })
+
+    def test_best_move_payload_accepts_verified_syzygy_depth_zero_line(self):
+        info = {
+            "depth": 0, "multipv": 1,
+            "score": {"kind": "cp", "value": 25},
+            "pv": ["e2e4"],
+        }
+        with patch("educational_arrows.server.MAX_BEST_MOVE_COMPARISON_LINES", 1):
+            with patch("educational_arrows.server.ENGINE") as engine:
+                engine.best_move_analysis.return_value = {
+                    "bestmove": "e2e4", "info": info,
+                }
+                result = best_move_payload({"fen": START, "depth": 4})
+        self.assertEqual(result["uci"], "e2e4")
+        self.assertEqual(result["depth"], 0)
+        self.assertEqual(result["score"], {"kind": "cp", "value": 25})
+        self.assertEqual(result["pv"], ["e2e4"])
+        self.assertIsNone(result["warning"])
 
     def test_best_move_payload_rejects_boolean_actual_depth(self):
         with patch("educational_arrows.server.ENGINE") as engine:
@@ -511,6 +533,72 @@ class EducationalArrowsTests(unittest.TestCase):
         )
         profiles = _capture_profiles(position, "b")
         self.assertNotIn("b4", profiles)
+
+    def test_explanation_note_does_not_claim_a_missing_main_line(self):
+        position = Position(START, strict_fen=True)
+        move = uci_to_move(position, "e2e4")
+        self.assertIsNotNone(move)
+        explanation = build_move_explanation(position, move, pv=[], depth=0)
+        self.assertIsNone(explanation["line"])
+        self.assertNotIn("الخط الرئيسي", explanation["note"])
+        self.assertIn("لم يتوفر خط رئيسي موثوق", explanation["note"])
+
+    def test_black_piece_defended_reason_is_emitted_for_a_legal_recapture(self):
+        position = Position(
+            "k3q3/8/8/3n4/8/8/8/K2R4 b - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e8d7")
+        self.assertIsNotNone(move)
+        explanation = build_move_explanation(position, move, pv=["e8d7"], depth=2)
+        protected = [
+            item for item in explanation["reasons"]
+            if item["code"] == "piece_defended"
+        ]
+        self.assertTrue(protected)
+        self.assertIn("لا يثبت أن التبادل رابح", protected[0]["text"])
+
+    def test_black_piece_saved_reason_is_emitted_for_a_real_legal_escape(self):
+        position = Position(
+            "3k3q/8/8/8/8/8/8/3K3R b - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "h8g8")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+        reasons = _protection_reasons(position, move, after)
+        self.assertTrue(any(
+            item["code"] == "piece_saved" and item["square"] == "g8"
+            for item in reasons
+        ))
+
+    def test_black_promotion_is_reported_as_a_move_fact(self):
+        position = Position(
+            "k7/8/8/8/8/8/7p/K7 b - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "h2h1q")
+        self.assertIsNotNone(move)
+        explanation = build_move_explanation(position, move, pv=["h2h1q"], depth=1)
+        self.assertTrue(any(
+            item["code"] == "promotion" for item in explanation["reasons"]
+        ))
+
+    def test_black_checkmate_and_mate_evaluation_are_explained(self):
+        position = Position(
+            "8/8/8/8/8/5k2/5q2/7K b - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "f2g2")
+        self.assertIsNotNone(move)
+        explanation = build_move_explanation(
+            position, move, pv=["f2g2"],
+            score={"kind": "mate", "value": 1}, depth=2,
+        )
+        codes = {item["code"] for item in explanation["reasons"]}
+        self.assertIn("checkmate", codes)
+        self.assertIn("mate_evaluation", codes)
 
     def test_piece_saved_reason_is_emitted_for_a_real_legal_escape(self):
         position = Position(

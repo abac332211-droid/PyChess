@@ -324,9 +324,6 @@ class Position:
             options.append({"claim": "threefold_repetition", "move": None})
         if self.halfmove >= 100:
             options.append({"claim": "fifty_moves", "move": None})
-        if options:
-            return options
-
         for move in self.legal_moves():
             undo = self.make_move(move)
             try:

@@ -389,6 +389,18 @@ def build_move_explanation(
     validated_pv = (
         pv if isinstance(pv, list) and pv and pv[0] == move_uci else []
     )
+    line = _describe_pv(position, validated_pv)
+    if line is None:
+        note = (
+            "لم يتوفر خط رئيسي موثوق من المحرك؛ يقتصر الشرح على الوقائع التي تحققنا منها."
+        )
+    elif depth:
+        note = (
+            f"هذا شرح لنتيجة البحث عند عمق {depth}؛ الخط الرئيسي توقعٌ من المحرك "
+            "وليس ضمانًا أن الخصم سيلعبه، وقد يتغير الحكم بزيادة عمق البحث."
+        )
+    else:
+        note = "الخط الرئيسي توقعٌ من المحرك، وليس ضمانًا أن الخصم سيلعبه."
 
     return {
         "move": move_uci,
@@ -399,11 +411,6 @@ def build_move_explanation(
         "reasons": reasons,
         "fallback": fallback,
         "scoreWarning": score_warning,
-        "line": _describe_pv(position, validated_pv),
-        "note": (
-            f"هذا شرح لنتيجة البحث عند عمق {depth}؛ الخط الرئيسي توقعٌ من المحرك "
-            "وليس ضمانًا أن الخصم سيلعبه، وقد يتغير الحكم بزيادة عمق البحث."
-        ) if depth else (
-            "الخط الرئيسي توقعٌ من المحرك، وليس ضمانًا أن الخصم سيلعبه."
-        ),
+        "line": line,
+        "note": note,
     }

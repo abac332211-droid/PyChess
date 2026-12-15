@@ -21,7 +21,8 @@ translator, and allows a longer cold boot. This mode is slower than hardware
 acceleration; a successful build/upload must not be reported as a successful
 emulator test unless the instrumentation step itself passes.
 
-The workflow also verifies that the packaged Android copies of\n`index.html`, `app.js`, and `style.css` are byte-identical to the PWA\nfiles under `web/`. This prevents a browser-only feature from silently\nbeing omitted from the APK.\n\nThe workflow artifact is named pychess-android-debug-<commit SHA> and
+The workflow also verifies that the packaged Android copies of
+`index.html`, `app.js`, and `style.css` are byte-identical to the PWA\nfiles under `web/`. This prevents a browser-only feature from silently\nbeing omitted from the APK.\n\nThe workflow artifact is named pychess-android-debug-<commit SHA> and
 contains app-debug.apk, its SHA-256 checksum, and test reports. The APK is an
 experimental debug build, not a signed stable release.
 
@@ -36,7 +37,7 @@ experimental debug build, not a signed stable release.
    then test normal play against the engine at several search depths.
 
 The app currently targets API 35 and requires Android API 24 or newer. The
-package includes arm64-v8a, armeabi-v7a, and x86_64 ABIs.
+package includes arm64-v8a, armeabi-v7a, x86, and x86_64 ABIs.
 
 ## Important limits
 

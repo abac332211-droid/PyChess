@@ -178,6 +178,21 @@ class TestRulesAndDraws(unittest.TestCase):
             for option in at_100.draw_claim_options()
         ))
 
+    def test_current_claim_does_not_hide_announced_fifty_move_claim(self):
+        start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 91 1"
+        pos = Position(start_fen, strict_fen=True)
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 2:
+            move = uci_to_move(pos, token)
+            self.assertIsNotNone(move, token)
+            pos.make_move(move)
+
+        self.assertEqual(pos.halfmove, 99)
+        self.assertTrue(pos.is_threefold())
+        options = pos.draw_claim_options()
+        self.assertIn({"claim": "threefold_repetition", "move": None}, options)
+        self.assertIn({"claim": "fifty_moves", "move": "e2e3"}, options)
+
     def test_automatic_fivefold_and_seventyfive_move_draws(self):
         pos = Position()
         cycle = ("g1f3", "g8f6", "f3g1", "f6g8")

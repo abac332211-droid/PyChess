@@ -45,7 +45,7 @@ Color bands compare candidates within the current search: first-ranked move gree
 
 ## Source provenance and limitation
 
-The full engine and test source files were reconstructed from the repository's committed text source file "شطرنج PyChess v5.4.2.txt" on main. That file explicitly labels its bundled implementation v5.4.5. It is not evidence of byte-for-byte recovery of the original v5.4.1 files. This branch therefore uses the full v5.4.5 source supplied in the repository and does not claim v5.4.1 provenance.
+The full engine and test source files were reconstructed from a historical text dump named "شطرنج PyChess v5.4.2.txt". That file was later removed from the current main branch as obsolete; its earlier committed revision remains part of repository history. The dump labels its bundled implementation v5.4.5. It is not evidence of byte-for-byte recovery of the original v5.4.1 files, and this project does not claim v5.4.1 provenance.
 
 The browser evidence workflow performs a real UCI analysis and a native pointer click on an SVG hit target without bypassing hit testing. The click is checked against the selected UCI move and its details. Each artifact includes the tested commit SHA in its evidence JSON and a SHA256SUMS manifest. A screenshot is not considered verified until the workflow for that exact commit succeeds.
 
