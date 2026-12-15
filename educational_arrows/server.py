@@ -1699,6 +1699,7 @@ def best_move_payload(payload: dict) -> dict:
     depth_reached = actual_depth == depth
     # A verified depth-0 Syzygy root result is a solved tablebase result, not
     # a partial iterative-deepening search. Preserve its existing clean status.
+    depth_warning = None
     if not depth_reached and actual_depth != 0:
         depth_warning = (
             f"لم يصل البحث إلى العمق المطلوب {depth}؛ "
@@ -1719,7 +1720,7 @@ def best_move_payload(payload: dict) -> dict:
             "تتوفر مطالبة قانونية بالتعادل، لكن بيانات البحث لم تجتز شروط التحقق؛ "
             "لذلك امتنعنا عن عرض نقلة احتياطية بوصفها أفضل نقلة."
         )
-        if not depth_reached:
+        if depth_warning:
             message += " " + depth_warning
         return {
             "stale": False,
