@@ -27,6 +27,10 @@ Repeat for `2-3`, `3-4`, and `4-5`. The harness:
   engine, with OwnBook disabled, Hash 32 MB, and one engine thread.
 - Records the exact repository commit, environment, opening-set hash, every
   game result, ply count, per-side move count, and search elapsed time.
+- Records the full UCI move history, final FEN, halfmove clock, and fullmove
+  number so capped games can be replayed and audited.
+- Rechecks terminal status immediately after the final permitted ply, so a
+  game ending exactly at the configured boundary is not mislabeled as censored.
 - Forms one statistical observation from the two color-swapped games for each
   opening. It bootstraps those paired-opening clusters (10,000 resamples) for
   a 95% percentile interval, then transforms the score and interval to an
