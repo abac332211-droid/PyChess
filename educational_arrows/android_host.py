@@ -147,7 +147,18 @@ class _InProcessUCIProcess:
                 self.stdin.close()
 
     def kill(self):
+        """Request cooperative shutdown without pretending to kill a Python thread.
+
+        Android embeds the UCI loop in this process. Python has no safe
+        per-thread force-kill operation, so an unresponsive worker must remain
+        attached to its session and EngineBridge must fail closed.
+        """
         self.terminate()
+        if self.poll() is None:
+            raise OSError(
+                "Cannot force-kill the in-process Android UCI worker; "
+                "the worker has only received a cooperative stop request"
+            )
 
 
 def _ensure_started_in_process(self):
