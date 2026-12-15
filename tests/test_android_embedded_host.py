@@ -20,6 +20,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         android_host.stop()
         close_entered = threading.Event()
         release_close = threading.Event()
+        start_attempted = threading.Event()
         start_returned = threading.Event()
         start_result = []
         stop_errors = []
@@ -54,6 +55,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     stop_errors.append(exc)
 
             def start_host():
+                start_attempted.set()
                 try:
                     start_result.append(android_host.start(tmp, 0))
                 except Exception as exc:
@@ -71,9 +73,9 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     self.assertTrue(close_entered.wait(2), "stop did not reach EngineBridge.close")
                     starter = threading.Thread(target=start_host, daemon=True)
                     starter.start()
-                    time.sleep(0.1)
+                    self.assertTrue(start_attempted.wait(1), "start thread was not scheduled")
                     self.assertFalse(
-                        start_returned.is_set(),
+                        start_returned.wait(0.1),
                         "start raced ahead before the previous engine teardown completed",
                     )
                 finally:
