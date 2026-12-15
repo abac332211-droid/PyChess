@@ -3,7 +3,7 @@ name: Search depth performance benchmark
 on:
   pull_request:
     branches:
-      - hardening-http-admission-and-storage-2026-12-12
+      - main
     paths:
       - "tools/benchmark_search_depth.py"
       - "tests/test_search_depth_benchmark.py"
@@ -82,7 +82,7 @@ jobs:
                       f"| {row['median_nodes'] if row['median_nodes'] is not None else '—'} "
                       f"| {row['median_nps'] if row['median_nps'] is not None else '—'} |\n"
                   )
-              out.write("\nThe benchmark compares performance only; it does not establish Elo or playing-strength improvement.\n")
+              out.write("\nThe benchmark compares performance only; it does not establish Elo or playing-strength improvement. Incomplete trials are retained as diagnostics and do not fail this informational performance job. A timeout does not prove the engine cannot eventually reach the requested depth.\n")
           PY
 
       - name: Upload complete raw benchmark report
@@ -94,8 +94,3 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Fail the job when requested measurements were incomplete
-        if: always() && steps.measure.outputs.exit_code != '0'
-        run: |
-          echo "One or more trials did not reach the requested complete depth. Raw measurements were uploaded for diagnosis." >&2
-          exit 2

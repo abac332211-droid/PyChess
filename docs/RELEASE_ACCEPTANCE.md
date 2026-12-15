@@ -2,14 +2,16 @@
 
 ## Scope and status
 
-This change set is a source-level remediation gate for any future stable Android
-release. It does not promote an APK to stable, alter Android signing status, or
-constitute human approval. The human review state remains **blocked / awaiting
-a human reviewer**. CI is technical evidence only.
+This document records the release-acceptance limits for the Android application
+currently in `main`. The source-level remediations described here are already
+present in the integrated code; their inclusion does not promote an APK to
+stable, change Android signing status, or constitute human approval.
 
-The validation branch is based on `main` and is intended to be reviewed in a
-separate pull request. It must not be merged until a human reviewer has examined
-the implementation, test results and the remaining limitations below.
+The stable Android release remains **blocked / awaiting independent human
+review**. CI is technical evidence only and covers only the jobs and tests
+that actually ran. A stable package still requires physical-device validation,
+review of the remaining limitations below, and a separately authorized
+signing and publication process.
 
 ## Syzygy contract
 
@@ -119,7 +121,11 @@ square colour.
 It is not a formally exhaustive solver for every possible FIDE dead position
 (e.g. all exotic blocked configurations in which no legal sequence can ever
 produce mate). Do not describe that detector as exhaustive dead-position
-proof. A later release gate should either implement a complete recognized
+proof. Also do not replace the FIDE “any series of legal moves” test with a
+“can force mate” test: two knights against a bare king are not automatically
+classified as dead solely because mate cannot be forced. The current detector
+conservatively leaves that material class outside its insufficient-material
+shortcut. A later release gate should either implement a complete recognized
 dead-position test or keep this limitation visible.
 
 ## EvalFile and UCI failure behavior
@@ -151,17 +157,34 @@ worker boundary. The client receives an informational failure line and
 events and active-search reference are still finalized. The actual text
 `ponderhit` command is covered by a test running the UCI input loop.
 
-Search cancellation inside the UCI process also has a bounded wait. The worker is
+Search cancellation inside the UCI loop has a bounded wait. The worker is
 asked to stop and joined for at most 1.5 seconds. If it remains alive, the engine
 marks it superseded, retains the active-worker reference, rejects replacement
 searches and resource mutations, and terminates the UCI command loop. This avoids
 both an unbounded wait and overlapping access to the transposition table or
 Syzygy reader. Python does not provide a safe way to force-kill an individual
-thread; therefore the parent `EngineBridge` owns process-level recovery and
-reaps the failed UCI subprocess under its separate 2-second cancellation
-deadline before a new process session can be used. The timeout test injects a
-non-cooperative search worker and verifies bounded return, stale-output
-suppression, and refusal to start an overlapping search.
+thread.
+
+On desktop, the UCI loop runs in a child process, so `EngineBridge` can reap the
+process after its cancellation deadline and then create a replacement session.
+Android is materially different: `_InProcessUCIProcess` runs the UCI loop on a
+Python thread inside the application process. Its `kill()` method sends a
+cooperative stop request and raises `OSError` if the thread is still alive; it
+does not claim to have force-killed it. `EngineBridge._shutdown_session()` then
+retains the old session, marks it not ready, and refuses to create a replacement
+until `poll()` confirms that the worker has exited. This is deliberately
+fail-closed, not automatic recovery. One regression test injects a UCI command
+loop that ignores `stop` and `quit`, verifying that the adapter remains alive
+and the session is retained. A second regression test exercises the more subtle
+nested-worker case: the real UCI command loop receives `stop`, reaches its
+bounded worker-join timeout, and exits while a deliberately non-cooperative
+`Searcher` thread remains blocked. The Android adapter retains the same
+`EngineState` and joins that active search thread before setting its finished
+event; therefore `poll()` cannot report process exit while the nested worker is
+still alive, and `EngineBridge` cannot treat the session as reaped or create a
+replacement. These tests verify fail-closed lifecycle behavior, not recovery of
+the user experience without restarting the Android application process; that
+remains a device-level release question.
 
 ## Graph History Interaction and TT context
 
@@ -250,6 +273,12 @@ It does not prove correctness for all chess positions, complete Syzygy
 coverage, or hardware behavior on a physical Android device.
 
 ## Android release policy
+
+The latest emulator smoke workflow for the reviewed application source tree
+(run #337 on 14 December 2026) passed one Android instrumentation test,
+including embedded-engine analysis. This is evidence for that emulator and
+that test only; it is not physical-device coverage and does not exercise a
+deliberately non-cooperative embedded UCI thread.
 
 An APK produced while this gate is under review is experimental. It must not
 be relabelled stable solely because Android Gradle tasks or the Python CI

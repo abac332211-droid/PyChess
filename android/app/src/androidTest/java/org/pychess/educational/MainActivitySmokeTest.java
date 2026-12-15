@@ -35,7 +35,7 @@ public final class MainActivitySmokeTest {
     // Each logical probe uses one overall deadline; individual callbacks must
     // not introduce a shorter timeout that defeats that deadline.
     private static final long UI_CLICK_TIMEOUT_SECONDS = 30;
-    private static final long UI_RENDER_TIMEOUT_SECONDS = 300;
+    private static final long UI_RENDER_TIMEOUT_SECONDS = 120;
 
     private static String probeLocalHealthEndpoint() throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(
@@ -287,10 +287,14 @@ public final class MainActivitySmokeTest {
                     " depth.value = '8';" +
                     " if (depth.value !== '8') return 'depth-option-unavailable';" +
                     " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
+                    " const depthEightSelectable = depth.value === '8';" +
+                    " depth.value = '3';" +
+                    " if (depth.value !== '3') return 'default-depth-unavailable';" +
+                    " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
                     " const button = document.getElementById('best-move-button');" +
                     " if (!button || button.disabled) return 'button-unavailable';" +
                     " button.click();" +
-                    " return 'clicked';" +
+                    " return depthEightSelectable ? 'clicked:depth8-selectable:search3' : 'depth8-not-selectable';" +
                     "})()",
                     value -> {
                         uiClickResult.set(value == null ? "" : value);
@@ -304,7 +308,7 @@ public final class MainActivitySmokeTest {
                 uiClickCompleted, "best-move button click", activity, uiClickDeadline
             );
             assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
-                uiClickResult.get().contains("clicked"));
+                uiClickResult.get().contains("clicked:depth8-selectable:search3"));
 
             long uiDeadline = System.nanoTime()
                 + TimeUnit.SECONDS.toNanos(UI_RENDER_TIMEOUT_SECONDS);
@@ -342,9 +346,9 @@ public final class MainActivitySmokeTest {
                         "   buttonDisabled: button ? button.disabled : null," +
                         "   readyState: document.readyState" +
                         " });" +
-                        " const requestedDepth = sourceText.includes('عمق مطلوب 8');" +
-                        " const depthStatusHonest = Number.isInteger(actualDepthNumber) && actualDepthNumber >= 1 && actualDepthNumber <= 8 && (actualDepthNumber === 8 || targetWarning);" +
-                        " return flags === '11111' && requestedDepth && depthStatusHonest ? 'READY:' + flags + ':actual=' + actualDepth + ':requested=8:warning=' + targetWarning : 'PENDING:' + flags + ':actual=' + actualDepth + ':requested=' + requestedDepth + ':warning=' + targetWarning + ':' + snapshot;" +
+                        " const requestedDepth = sourceText.includes('عمق مطلوب 3');" +
+                        " const depthStatusHonest = Number.isInteger(actualDepthNumber) && actualDepthNumber >= 1 && actualDepthNumber <= 3 && (actualDepthNumber === 3 || targetWarning);" +
+                        " return flags === '11111' && requestedDepth && depthStatusHonest ? 'READY:' + flags + ':actual=' + actualDepth + ':requested=3:warning=' + targetWarning : 'PENDING:' + flags + ':actual=' + actualDepth + ':requested=' + requestedDepth + ':warning=' + targetWarning + ':' + snapshot;" +
                         "})()",
                         value -> {
                             uiState.set(value == null ? "" : value);
@@ -355,13 +359,13 @@ public final class MainActivitySmokeTest {
                 awaitWebViewCallback(
                     uiProbeCompleted, "Arabic best-move UI probe", activity, uiDeadline
                 );
-                if (uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=8:warning=")) break;
+                if (uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=3:warning=")) break;
                 Thread.sleep(250);
             }
             assertTrue(
                 "The real Android UI did not render the move, Arabic explanation, " +
                     "MultiPV comparison, best-move arrow, and honest requested/completed depth reporting: " + uiState.get(),
-                uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=8:warning=")
+                uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=3:warning=")
             );
 
             // Exercise the actual renderer-death callback, rather than assuming

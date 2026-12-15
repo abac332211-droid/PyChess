@@ -104,7 +104,7 @@ The workflow runs compileall, unittest, selftest, full verify and perft on Pytho
 
 ## Source provenance
 
-The repository's committed file "شطرنج PyChess v5.4.2.txt" contains the engine source split into file-labelled sections. The file's own introduction says that its complete 20-file implementation is v5.4.5. This branch reconstructs those sections; it does not establish that they are the exact original v5.4.1 files. No v5.4.1 identity claim is made.
+A historical repository text dump named "شطرنج PyChess v5.4.2.txt" contained the engine source split into file-labelled sections. It was later removed from the current main branch as obsolete; the relevant earlier commit remains available in repository history. The dump's introduction labels its complete 20-file implementation v5.4.5. Reconstructing those sections does not establish that they are the exact original v5.4.1 files, and no v5.4.1 identity claim is made.
 
 ## Current MVP limitations
 

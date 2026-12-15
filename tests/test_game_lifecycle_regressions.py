@@ -29,6 +29,41 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             pos.draw_claim_options(),
         )
 
+    def test_announced_fifty_move_claim_restores_with_current_threefold_claim(self):
+        start_fen = START_FEN.rsplit(" ", 2)[0] + " 91 1"
+        history = KNIGHT_LOOP * 2
+        position = Position(start_fen, strict_fen=True)
+        for token in history:
+            move = uci_to_move(position, token)
+            self.assertIsNotNone(move, token)
+            position.make_move(move)
+
+        self.assertEqual(position.turn, "w")
+        self.assertEqual(position.halfmove, 99)
+        self.assertTrue(position.is_threefold())
+        accepted = server.claim_draw_payload({
+            "fen": position.to_fen(),
+            "startFen": start_fen,
+            "history": history,
+            "claim": "fifty_moves",
+            "move": "b1a3",
+        })
+        self.assertEqual(accepted["status"], "fifty_moves")
+        saved_claim = {
+            "claim": accepted["claim"],
+            "move": accepted["announcedMove"],
+        }
+
+        restored = server.game_state_payload({
+            "fen": accepted["fen"],
+            "startFen": start_fen,
+            "history": history,
+            "claim": saved_claim,
+        })
+        self.assertEqual(restored["status"], "fifty_moves_claim")
+        with self.assertRaisesRegex(ValueError, "Cannot continue after"):
+            server._reject_continuation_after_claim(position, saved_claim)
+
     def test_seventyfive_move_draw_after_human_move_skips_engine(self):
         fen = START_FEN.rsplit(" ", 2)[0] + " 149 76"
         with patch.object(server.ENGINE, "best_move_for_level", side_effect=AssertionError("engine must not be called")) as best:

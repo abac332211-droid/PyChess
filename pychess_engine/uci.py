@@ -291,9 +291,8 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
                 output_stream.flush()
         finally:
             searcher.search_completed_event.set()
-            with engine.lock:
-                if engine.active_searcher is searcher:
-                    engine.active_searcher = None
+            # Keep the worker registered until stop_active_search joins it.
+            # A completion event can be observed just before this thread exits.
             searcher.done_event.set()
 
     t = threading.Thread(target=run, daemon=True)

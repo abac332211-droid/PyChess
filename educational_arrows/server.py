@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import queue
 import re
 import socket
@@ -14,6 +15,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit
+
+LOGGER = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = ROOT / "web"
@@ -270,7 +273,12 @@ def move_square_name(square: int) -> str:
 
 def parse_info_line(line: str) -> dict | None:
     tokens = line.strip().split()
-    if len(tokens) < 6 or tokens[0] != "info" or "score" not in tokens:
+    if (
+        len(tokens) < 6
+        or tokens[0] != "info"
+        or tokens[1] == "string"
+        or "score" not in tokens
+    ):
         return None
     try:
         depth = int(tokens[tokens.index("depth") + 1]) if "depth" in tokens else 0
@@ -516,7 +524,7 @@ class EngineBridge:
                 try:
                     proc.stdin.write("stop\n")
                     proc.stdin.flush()
-                except (BrokenPipeError, OSError):
+                except (BrokenPipeError, OSError, ValueError):
                     return False
                 session["active_search_id"] = search_id
                 self._cancel_deadlines[search_id] = time.monotonic() + self.STOP_TIMEOUT
@@ -636,7 +644,7 @@ class EngineBridge:
                 # updated line from depth d with another line from depth d-1.
                 by_depth = {}
                 last_completed_best = {}
-                best_completed_depth = 0
+                best_completed_depth = -1
                 bestmove = None
                 search_deadline = time.monotonic() + self.SEARCH_TIMEOUT
                 while bestmove is None:
@@ -667,7 +675,15 @@ class EngineBridge:
                         continue
                     if line.startswith("info "):
                         parsed = parse_info_line(line)
-                        if parsed is not None and parsed["depth"] > 0 and 1 <= parsed["multipv"] <= effective_mpv:
+                        if parsed is not None and (
+                            parsed["depth"] > 0
+                            or (
+                                parsed["depth"] == 0
+                                and effective_mpv == 1
+                                and parsed["multipv"] == 1
+                                and bool(parsed["pv"])
+                            )
+                        ) and 1 <= parsed["multipv"] <= effective_mpv:
                             depth_lines = by_depth.setdefault(parsed["depth"], {})
                             previous = depth_lines.get(parsed["multipv"])
                             if previous is None or parsed["depth"] >= previous["depth"]:
@@ -1190,7 +1206,7 @@ def analyze_payload(payload: dict) -> dict:
     moves = [move for move in pos.legal_moves() if move[0] == origin]
     if not moves:
         return {
-            "stale": False, "fen": fen, "from": square,
+            "stale": False, "fen": fen, "startFen": start_fen, "from": square,
             "requestedDepth": depth, "depthReached": False, "depth": 0,
             "complete": True, "legalMoveCount": 0, "moves": [], "warning": None,
         }
@@ -1659,7 +1675,7 @@ def best_move_payload(payload: dict) -> dict:
         and len(validated_pv) == len(raw_pv)
         and score_valid
         and type(info.get("depth")) is int
-        and 0 < info["depth"] <= depth
+        and 0 <= info["depth"] <= depth
         and type(info.get("multipv", 1)) is int
         and info.get("multipv", 1) == 1
     )
@@ -2198,10 +2214,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
         except StaleRequestError as exc:
             self._json(409, {"stale": True, "error": str(exc)})
-        except TimeoutError as exc:
-            self._json(504, {"error": str(exc)})
-        except Exception as exc:
-            self._json(502, {"error": "Engine/API failure", "detail": str(exc)})
+        except TimeoutError:
+            LOGGER.warning("PyChess HTTP engine/API request timed out")
+            self._json(504, {"error": "Engine request timed out"})
+        except Exception:
+            LOGGER.exception("Unhandled PyChess HTTP request failure")
+            self._json(502, {"error": "Engine/API failure"})
 
 
 
