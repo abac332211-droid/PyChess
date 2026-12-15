@@ -37,6 +37,27 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(result["moves"], [])
         self.assertEqual(result["startFen"], START)
 
+    def test_selected_piece_analysis_exposes_search_telemetry(self):
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.analyze_moves.return_value = {
+                "stale": False,
+                "depth": 2,
+                "complete": True,
+                "legalMoveCount": 2,
+                "moves": [],
+                "nodes": 720,
+                "nps": 12000,
+                "elapsedMs": 60,
+                "stopReason": "depth_reached",
+                "warning": None,
+            }
+            result = analyze_payload({"fen": START, "from": "e2", "depth": 2})
+
+        self.assertEqual(result["nodes"], 720)
+        self.assertEqual(result["nps"], 12000)
+        self.assertEqual(result["elapsedMs"], 60)
+        self.assertEqual(result["stopReason"], "depth_reached")
+
     def test_selected_piece_only_returns_legal_moves_for_side_to_move(self):
         _pos, moves = legal_moves_for_square(START, "e2")
         self.assertEqual({move_to_uci(move) for move in moves}, {"e2e3", "e2e4"})
