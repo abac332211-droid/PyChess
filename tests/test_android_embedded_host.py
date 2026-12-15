@@ -70,7 +70,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         session = None
         process = None
 
-        def uncooperative_uci_loop(input_stream, output_stream, error_stream):
+        def uncooperative_uci_loop(input_stream, output_stream, error_stream, engine=None):
             for raw in input_stream:
                 command = raw.strip()
                 if command == "uci":
@@ -169,13 +169,12 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     process.poll(),
                     "The in-process adapter reported exit while its Searcher thread was alive",
                 )
-                self.assertFalse(session["ready"])
-
                 with self.assertRaises(app.ProcessTerminationError):
                     bridge._shutdown_session(session)
 
                 self.assertIs(bridge.session, session)
                 self.assertIs(bridge.process, process)
+                self.assertFalse(session["ready"])
                 self.assertEqual(bridge._session_counter, 1)
 
                 # A later start must still refuse a replacement while the
