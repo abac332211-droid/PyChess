@@ -105,6 +105,7 @@ class _InProcessUCIProcess:
         self._finished = threading.Event()
         self._returncode = None
         self._failure = None
+        self._engine = None
         self._thread = threading.Thread(
             target=self._run,
             name="pychess-embedded-uci",
@@ -113,10 +114,14 @@ class _InProcessUCIProcess:
         self._thread.start()
 
     def _run(self):
+        engine = None
         try:
-            from pychess_engine.uci import uci_loop
+            from pychess_engine.uci import EngineState, uci_loop
+            engine = EngineState()
+            self._engine = engine
             input_stream = _QueueReader(self._input_items, _INPUT_END)
             uci_loop(
+                engine=engine,
                 input_stream=input_stream,
                 output_stream=self._stdout_writer,
                 error_stream=sys.stderr,
@@ -127,6 +132,17 @@ class _InProcessUCIProcess:
             self._returncode = 1
             print(f"Embedded UCI stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
         finally:
+            # The UCI command loop can exit after its bounded stop timeout
+            # while its Searcher thread is still running. Do not publish this
+            # in-process adapter as exited until that nested worker has ended:
+            # EngineBridge uses poll() as proof that session resources are safe
+            # to release and that a replacement session may be started.
+            if engine is not None:
+                with engine.lock:
+                    active_searcher = engine.active_searcher
+                worker = getattr(active_searcher, "thread", None)
+                if worker is not None and worker is not threading.current_thread():
+                    worker.join()
             self._stdout_writer.close()
             self._finished.set()
 
