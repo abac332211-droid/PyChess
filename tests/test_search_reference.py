@@ -27,8 +27,8 @@ class TestSearchReferenceSuite(unittest.TestCase):
         by_id = {item["id"]: item for item in records}
         self.assertTrue(move_matches_reference(by_id["back_rank_mate"], "d1d8"))
         self.assertFalse(move_matches_reference(by_id["back_rank_mate"], "g1h1"))
-        self.assertTrue(move_matches_reference(by_id["avoid_losing_check_evasion_capture"], "e4d3"))
-        self.assertFalse(move_matches_reference(by_id["avoid_losing_check_evasion_capture"], "c3f6"))
+        self.assertTrue(move_matches_reference(by_id["avoid_queen_losing_capture"], "e4d3"))
+        self.assertFalse(move_matches_reference(by_id["avoid_queen_losing_capture"], "e4d5"))
 
 
 if __name__ == "__main__":
