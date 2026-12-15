@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
     private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
+    private static final Object WEB_ASSET_COPY_LOCK = new Object();
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean hostStopRequested = new AtomicBoolean(false);
@@ -384,7 +385,11 @@ public final class MainActivity extends Activity {
             try {
                 File webRoot = new File(getFilesDir(), "pychess-web");
                 Log.i(TAG, "startup:asset-copy begin");
-                copyAssetDirectory("www", webRoot);
+                if (activityDestroyed) return;
+                synchronized (WEB_ASSET_COPY_LOCK) {
+                    if (activityDestroyed) return;
+                    copyAssetDirectory("www", webRoot);
+                }
                 Log.i(TAG, "startup:asset-copy complete elapsedMs="
                         + (SystemClock.elapsedRealtime() - workerStartedAt));
 

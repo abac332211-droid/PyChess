@@ -354,7 +354,8 @@ class Searcher:
                 return tt_score
 
         if (self.config.use_null_move and can_null and not in_check and depth >= 3 and ply > 0
-                and abs(beta) < MATE_THRESHOLD and self.pos.has_null_move_material(self.pos.turn == "w")
+                and abs(beta) < MATE_THRESHOLD and self.pos.halfmove < 99
+                and self.pos.has_null_move_material(self.pos.turn == "w")
                 and self.pos.evaluate() >= beta):
             saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
             saved_hm, saved_floor = self.pos.halfmove, self.pos.rep_floor

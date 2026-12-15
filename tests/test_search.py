@@ -132,6 +132,27 @@ class TestSearch(unittest.TestCase):
         self.assertGreater(val, -MATE_THRESHOLD)
         self.assertLess(val, 0)
 
+    def test_null_move_is_disabled_near_rule_50_and_75_boundaries(self):
+        for halfmove in (99, 149):
+            with self.subTest(halfmove=halfmove):
+                pos = Position(
+                    f"4k3/8/8/8/8/8/3r4/4K3 b - - {halfmove} 50"
+                )
+                pos.evaluate = lambda: 0
+                pos.has_draw_claim_option = lambda *args, **kwargs: False
+                null_material_checks = []
+                pos.has_null_move_material = (
+                    lambda side: null_material_checks.append(side) or True
+                )
+                config = SearchConfig(
+                    use_tt=False, use_quiesce=False, use_null_move=True,
+                    use_lmr=False, use_pvs=False, use_aspiration=False,
+                    use_killers_history=False,
+                )
+                searcher = Searcher(pos, TranspositionTable(1), config=config)
+                searcher.negamax(3, -10, -1, 1)
+                self.assertEqual(null_material_checks, [])
+
     def test_quiesce_checkmate_beats_50_and_75_move_rules(self):
         for hm in (100, 150):
             pos = Position(f"6rk/5Npp/8/8/8/8/8/6K1 b - - {hm} 60")

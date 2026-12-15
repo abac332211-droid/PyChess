@@ -105,6 +105,7 @@ class _InProcessUCIProcess:
         self._finished = threading.Event()
         self._returncode = None
         self._failure = None
+        self._engine = None
         self._thread = threading.Thread(
             target=self._run,
             name="pychess-embedded-uci",
@@ -113,10 +114,14 @@ class _InProcessUCIProcess:
         self._thread.start()
 
     def _run(self):
+        engine = None
         try:
-            from pychess_engine.uci import uci_loop
+            from pychess_engine.uci import EngineState, uci_loop
+            engine = EngineState()
+            self._engine = engine
             input_stream = _QueueReader(self._input_items, _INPUT_END)
             uci_loop(
+                engine=engine,
                 input_stream=input_stream,
                 output_stream=self._stdout_writer,
                 error_stream=sys.stderr,
@@ -127,6 +132,17 @@ class _InProcessUCIProcess:
             self._returncode = 1
             print(f"Embedded UCI stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
         finally:
+            # The UCI command loop can exit after its bounded stop timeout
+            # while its Searcher thread is still running. Do not publish this
+            # in-process adapter as exited until that nested worker has ended:
+            # EngineBridge uses poll() as proof that session resources are safe
+            # to release and that a replacement session may be started.
+            if engine is not None:
+                with engine.lock:
+                    active_searcher = engine.active_searcher
+                worker = getattr(active_searcher, "thread", None)
+                if worker is not None and worker is not threading.current_thread():
+                    worker.join()
             self._stdout_writer.close()
             self._finished.set()
 
@@ -147,7 +163,18 @@ class _InProcessUCIProcess:
                 self.stdin.close()
 
     def kill(self):
+        """Request cooperative shutdown without pretending to kill a Python thread.
+
+        Android embeds the UCI loop in this process. Python has no safe
+        per-thread force-kill operation, so an unresponsive worker must remain
+        attached to its session and EngineBridge must fail closed.
+        """
         self.terminate()
+        if self.poll() is None:
+            raise OSError(
+                "Cannot force-kill the in-process Android UCI worker; "
+                "the worker has only received a cooperative stop request"
+            )
 
 
 def _ensure_started_in_process(self):
@@ -244,21 +271,28 @@ def start(web_root: str, port: int = 18765) -> str:
 
 
 def stop():
-    """Stop the embedded HTTP server and UCI worker cleanly."""
+    """Stop the embedded HTTP server and UCI worker before allowing a restart."""
     global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
+    # Keep the same lock across startup and the *entire* teardown. Clearing
+    # _HTTPD and releasing the lock before EngineBridge.close() allowed a new
+    # Activity to start another server while the old host was still closing.
     with _SERVER_LOCK:
         httpd, thread = _HTTPD, _HTTP_THREAD
-        _HTTPD = None
-        _HTTP_THREAD = None
-    if httpd is not None:
-        httpd.shutdown()
-        httpd.server_close()
-    try:
-        app.ENGINE.close()
-    finally:
-        app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-        if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
-            app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
-            _PREVIOUS_HANDSHAKE_TIMEOUT = None
-    if thread is not None and thread is not threading.current_thread():
-        thread.join(timeout=2.0)
+        try:
+            if httpd is not None:
+                try:
+                    httpd.shutdown()
+                finally:
+                    httpd.server_close()
+        finally:
+            try:
+                app.ENGINE.close()
+            finally:
+                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+                if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
+                    app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
+                    _PREVIOUS_HANDSHAKE_TIMEOUT = None
+                _HTTPD = None
+                _HTTP_THREAD = None
+                if thread is not None and thread is not threading.current_thread():
+                    thread.join(timeout=2.0)

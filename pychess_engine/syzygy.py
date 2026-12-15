@@ -155,9 +155,10 @@ class SyzygyManager:
                         if stop_check is not None and stop_check():
                             return None, None
                         distance = abs(int(dtz))
-                        # DTZ values beyond 100 are cursed wins/blessed losses.
-                        # A current clock plus the distance > 100 also means a
-                        # zeroing move cannot be forced before the claim window.
+                        # The root candidate has already been pushed onto board:
+                        # its halfmove_clock is the child clock from which DTZ is
+                        # measured. Equality is safe because the final zeroing
+                        # move resets the clock before a claim can be made.
                         if dtz == 0 or distance > 100 or board.halfmove_clock + distance > 100:
                             score = 0
                         elif dtz < 0:

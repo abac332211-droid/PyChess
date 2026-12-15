@@ -89,8 +89,11 @@ for raw in sys.stdin:
 
             if stop_event.is_set() and ignore_stop:
                 return
-            for line in range(1, multipv + 1):
-                emit(f"info depth 1 multipv {line} score cp {30 - line} pv e2e4")
+            if mode == "depth_zero":
+                emit("info depth 0 score cp 25 pv e2e4")
+            else:
+                for line in range(1, multipv + 1):
+                    emit(f"info depth 1 multipv {line} score cp {30 - line} pv e2e4")
             emit("bestmove e2e4")
 
         threading.Thread(target=search_worker, args=(this_go,), daemon=True).start()
@@ -214,6 +217,18 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         )
         self.assertEqual(result, "e2e4")
         self.assertIn("CMD:" + expected_command, self.lines())
+
+    def test_root_tablebase_depth_zero_info_is_retained_by_bridge(self):
+        self.set_mode("depth_zero")
+        token = self.bridge._begin_request()
+        search_token, infos, bestmove = self.bridge._run_search(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            4, None, 1, token,
+        )
+        self.assertEqual(search_token, token)
+        self.assertEqual(bestmove, "e2e4")
+        self.assertEqual(infos[1]["depth"], 0)
+        self.assertEqual(infos[1]["pv"], ["e2e4"])
 
     def test_stop_waits_for_bestmove_before_isready(self):
         self.set_mode("slow")

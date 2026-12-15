@@ -120,6 +120,12 @@ class Position:
                     if ep_raw[1] != "3" or board[ep] != "." or board[ep + 8] != "." or board[ep - 8] != "P":
                         raise ValueError("Inconsistent en passant square for black")
 
+        if strict and any(
+            not value.isascii() or not value.isdecimal()
+            for value in parts[4:6]
+        ):
+            raise ValueError("Strict FEN counters must use ASCII decimal digits")
+
         try:
             halfmove = int(parts[4]) if len(parts) > 4 else 0
             fullmove = int(parts[5]) if len(parts) > 5 else 1
@@ -318,9 +324,6 @@ class Position:
             options.append({"claim": "threefold_repetition", "move": None})
         if self.halfmove >= 100:
             options.append({"claim": "fifty_moves", "move": None})
-        if options:
-            return options
-
         for move in self.legal_moves():
             undo = self.make_move(move)
             try:

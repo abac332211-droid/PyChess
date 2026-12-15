@@ -21,6 +21,22 @@ class TestRulesAndDraws(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Position(fen, strict_fen=True)
 
+    def test_strict_fen_counters_require_ascii_decimal_digits(self):
+        valid = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+        invalid = (
+            "4k3/8/8/8/8/8/8/4K3 w - - ١ 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 １",
+            "4k3/8/8/8/8/8/8/4K3 w - - +0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 +1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 1_0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1_0",
+        )
+        self.assertEqual(Position(valid, strict_fen=True).to_fen(), valid)
+        for fen in invalid:
+            with self.subTest(fen=fen):
+                with self.assertRaisesRegex(ValueError, "ASCII decimal digits"):
+                    Position(fen, strict_fen=True)
+
     def test_strict_fen_requires_six_fields_and_permissive_mode_pads(self):
         complete_fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
         fields = complete_fen.split()
@@ -105,6 +121,12 @@ class TestRulesAndDraws(unittest.TestCase):
         self.assertTrue(same_colour.is_insufficient_material())
         self.assertFalse(opposite_colour.is_insufficient_material())
 
+    def test_two_knights_vs_bare_king_are_not_assumed_to_be_a_dead_position(self):
+        # FIDE dead-position semantics ask whether mate is possible by any
+        # legal sequence, not whether the stronger side can force mate.
+        position = Position("k7/8/8/8/8/8/8/4KNN1 w - - 0 1")
+        self.assertFalse(position.is_insufficient_material())
+
     def test_uci_parser_rejects_non_string_inputs(self):
         pos = Position()
         for value in (None, 1, True, [], {}, object()):
@@ -155,6 +177,21 @@ class TestRulesAndDraws(unittest.TestCase):
             option["claim"] == "fifty_moves" and option["move"] is None
             for option in at_100.draw_claim_options()
         ))
+
+    def test_current_claim_does_not_hide_announced_fifty_move_claim(self):
+        start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 91 1"
+        pos = Position(start_fen, strict_fen=True)
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        for token in cycle * 2:
+            move = uci_to_move(pos, token)
+            self.assertIsNotNone(move, token)
+            pos.make_move(move)
+
+        self.assertEqual(pos.halfmove, 99)
+        self.assertTrue(pos.is_threefold())
+        options = pos.draw_claim_options()
+        self.assertIn({"claim": "threefold_repetition", "move": None}, options)
+        self.assertIn({"claim": "fifty_moves", "move": "b1a3"}, options)
 
     def test_automatic_fivefold_and_seventyfive_move_draws(self):
         pos = Position()
