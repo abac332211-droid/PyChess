@@ -105,6 +105,12 @@ class TestRulesAndDraws(unittest.TestCase):
         self.assertTrue(same_colour.is_insufficient_material())
         self.assertFalse(opposite_colour.is_insufficient_material())
 
+    def test_two_knights_vs_bare_king_are_not_assumed_to_be_a_dead_position(self):
+        # FIDE dead-position semantics ask whether mate is possible by any
+        # legal sequence, not whether the stronger side can force mate.
+        position = Position("k7/8/8/8/8/8/8/4KNN1 w - - 0 1")
+        self.assertFalse(position.is_insufficient_material())
+
     def test_uci_parser_rejects_non_string_inputs(self):
         pos = Position()
         for value in (None, 1, True, [], {}, object()):
