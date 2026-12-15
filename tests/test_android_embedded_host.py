@@ -5,7 +5,9 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from pychess_engine import uci as uci_module
 from educational_arrows import android_host
 from educational_arrows import server as app
 from educational_arrows.android_host import _InProcessUCIProcess, _OUTPUT_END, _QueueReader
@@ -51,8 +53,65 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                 break
 
         self.assertTrue(saw_search_info, "The embedded UCI engine did not start searching")
-        process.kill()
+        # Android embeds UCI in a Python thread, not a killable OS process.
+        # kill() must not claim success if the cooperative stop has not exited.
+        try:
+            process.kill()
+        except OSError:
+            pass
         self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_unresponsive_embedded_worker_is_not_misreported_as_killed_or_replaced(self):
+        search_entered = threading.Event()
+        release_worker = threading.Event()
+        bridge = app.EngineBridge()
+        bridge.HANDSHAKE_TIMEOUT = 2.0
+        session = None
+        process = None
+
+        def uncooperative_uci_loop(input_stream, output_stream, error_stream):
+            for raw in input_stream:
+                command = raw.strip()
+                if command == "uci":
+                    output_stream.write("id name UncooperativeTestEngine\\nuciok\\n")
+                elif command == "isready":
+                    output_stream.write("readyok\\n")
+                elif command.startswith("go "):
+                    search_entered.set()
+                    release_worker.wait()
+                    output_stream.write("bestmove 0000\\n")
+                elif command == "quit":
+                    return
+
+        try:
+            with patch.object(
+                app.EngineBridge, "_ensure_started", android_host._ensure_started_in_process
+            ), patch.object(uci_module, "uci_loop", side_effect=uncooperative_uci_loop):
+                session = bridge._ensure_started()
+                process = session["process"]
+                bridge._write("go infinite", session)
+                self.assertTrue(search_entered.wait(2), "The fake UCI loop did not enter search")
+
+                with self.assertRaises(app.ProcessTerminationError):
+                    bridge._shutdown_session(session)
+
+                self.assertIs(bridge.session, session)
+                self.assertFalse(session["ready"])
+                self.assertEqual(bridge._session_counter, 1)
+
+                # A second start must not overlap the still-running UCI thread.
+                with patch.object(
+                    bridge, "_shutdown_session",
+                    side_effect=app.ProcessTerminationError("worker is still alive"),
+                ):
+                    with self.assertRaises(app.ProcessTerminationError):
+                        bridge._ensure_started()
+                self.assertEqual(bridge._session_counter, 1)
+        finally:
+            release_worker.set()
+            if process is not None:
+                self.assertEqual(process.wait(timeout=3), 0)
+                bridge._shutdown_session(session)
 
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
