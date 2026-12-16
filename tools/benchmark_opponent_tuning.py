@@ -85,6 +85,29 @@ def _parse_overrides(raw: str) -> dict[int, dict]:
     return result
 
 
+def _validate_stage_overrides(stage: str, overrides: dict[int, dict]) -> None:
+    """Fail closed unless each stage has the exact intended frozen references."""
+    if stage == "explore-l2":
+        if set(overrides) != {2}:
+            raise ValueError("Level-2 exploration may override level 2 only")
+    elif stage == "explore-l1":
+        if set(overrides) != {1, 2}:
+            raise ValueError("Level-1 exploration must override level 1 and freeze level 2")
+        if set(overrides[2]) != ALLOWED_PROFILE_FIELDS:
+            raise ValueError("Level-2 reference must include its complete frozen profile")
+    elif stage == "explore-l5":
+        if set(overrides) != {5}:
+            raise ValueError("Level-5 exploration may override level 5 only; level 4 stays frozen")
+    elif stage == "confirm":
+        if set(overrides) != {1, 2, 3, 4, 5}:
+            raise ValueError("Confirmation overrides must snapshot all five final profiles")
+        for level in range(1, 6):
+            if set(overrides[level]) != ALLOWED_PROFILE_FIELDS:
+                raise ValueError(f"Confirmation must specify all four fields for level {level}")
+    else:
+        raise ValueError(f"Unknown stage: {stage}")
+
+
 def run_experiment(
     stage: str,
     candidate_id: str,
@@ -96,6 +119,7 @@ def run_experiment(
 ) -> list[dict]:
     if stage not in (*EXPECTED_PAIR_BY_STAGE, "confirm"):
         raise ValueError(f"Unknown stage: {stage}")
+    _validate_stage_overrides(stage, overrides)
     if stage == "confirm":
         if pairs != len(CONFIRMATION_OPENINGS):
             raise ValueError(
@@ -125,6 +149,10 @@ def run_experiment(
     holdout_names = {name for name, _ in CONFIRMATION_OPENINGS}
     if exploratory_names & holdout_names:
         raise ValueError("Exploration and confirmation opening names overlap")
+    exploratory_lines = {line for _, line in OPENINGS}
+    holdout_lines = {line for _, line in CONFIRMATION_OPENINGS}
+    if exploratory_lines & holdout_lines:
+        raise ValueError("Exploration and confirmation reuse an identical UCI opening line")
 
     original = deepcopy(OPPONENT_PROFILES)
     try:

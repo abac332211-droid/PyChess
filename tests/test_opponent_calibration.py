@@ -2,7 +2,11 @@ import unittest
 
 from pychess_engine.constants import START_FEN
 from pychess_engine.position import Position, uci_to_move
-from tools.benchmark_opponent_tuning import CONFIRMATION_OPENINGS
+from tools.benchmark_opponent_tuning import (
+    ALLOWED_PROFILE_FIELDS,
+    CONFIRMATION_OPENINGS,
+    _validate_stage_overrides,
+)
 from tools.benchmark_opponent_strength import (
     OPENINGS,
     _game_record,
@@ -10,6 +14,8 @@ from tools.benchmark_opponent_strength import (
     bootstrap_mean_interval,
     elo_from_score,
     summarize_pairs,
+    wilson_interval,
+    exact_paired_sign_test,
     validate_openings,
 )
 
@@ -32,6 +38,31 @@ class OpponentCalibrationTests(unittest.TestCase):
         self.assertEqual(len(CONFIRMATION_OPENINGS), 20)
         self.assertEqual(len(confirmation_names), 20)
         self.assertFalse(exploration_names & confirmation_names)
+        exploration_lines = {line for _, line in OPENINGS}
+        confirmation_lines = {line for _, line in CONFIRMATION_OPENINGS}
+        self.assertFalse(exploration_lines & confirmation_lines)
+
+    def test_level_tuning_stage_guards_freeze_the_correct_reference_profiles(self):
+        complete = {key: 1 for key in ALLOWED_PROFILE_FIELDS}
+        _validate_stage_overrides("explore-l2", {2: {"max_loss_cp": 120}})
+        _validate_stage_overrides("explore-l1", {
+            1: {"max_loss_cp": 300},
+            2: complete,
+        })
+        _validate_stage_overrides("explore-l5", {5: {"depth": 4}})
+        _validate_stage_overrides("confirm", {
+            level: complete for level in range(1, 6)
+        })
+        with self.assertRaises(ValueError):
+            _validate_stage_overrides("explore-l1", {1: {"max_loss_cp": 300}})
+        with self.assertRaises(ValueError):
+            _validate_stage_overrides("explore-l5", {
+                4: {"depth": 4}, 5: {"depth": 5}
+            })
+        with self.assertRaises(ValueError):
+            _validate_stage_overrides("explore-l2", {
+                2: {"max_loss_cp": 120}, 3: {"depth": 3}
+            })
 
     def test_bootstrap_interval_is_reproducible_and_ordered(self):
         values = [0.5, 0.75, 1.0, 0.25, 0.75, 0.5]
@@ -39,6 +70,37 @@ class OpponentCalibrationTests(unittest.TestCase):
         second = bootstrap_mean_interval(values, seed=1234, resamples=2000)
         self.assertEqual(first, second)
         self.assertLessEqual(first[0], first[1])
+
+    def test_pair_level_wilson_and_exact_sign_test_remain_informative_at_ceiling(self):
+        interval = wilson_interval(20, 20)
+        self.assertLess(interval[0], 1.0)
+        self.assertGreater(interval[0], 0.5)
+        self.assertEqual(exact_paired_sign_test(20, 0), 2 / (2 ** 20))
+
+        pairs = [
+            {"games": [{"score_lower": 0.0}, {"score_lower": 0.0}]}
+            for _ in range(20)
+        ]
+        result = summarize_pairs(pairs, seed=20261216)
+        self.assertEqual(result["higher_level_pair_wins"], 20)
+        self.assertEqual(result["lower_level_pair_wins"], 0)
+        self.assertEqual(result["tied_pairs"], 0)
+        self.assertTrue(result["bootstrap_degenerate"])
+        self.assertLess(result["higher_level_pair_win_rate_95_wilson"][0], 1.0)
+        self.assertEqual(result["paired_sign_test_p_two_sided"], 2 / (2 ** 20))
+
+    def test_pair_level_sign_test_excludes_and_reports_ties(self):
+        pairs = (
+            [{"games": [{"score_lower": 0.0}, {"score_lower": 0.0}]} for _ in range(10)]
+            + [{"games": [{"score_lower": 1.0}, {"score_lower": 1.0}]} for _ in range(3)]
+            + [{"games": [{"score_lower": 0.0}, {"score_lower": 1.0}]} for _ in range(7)]
+        )
+        result = summarize_pairs(pairs, seed=11)
+        self.assertEqual(result["higher_level_pair_wins"], 10)
+        self.assertEqual(result["lower_level_pair_wins"], 3)
+        self.assertEqual(result["tied_pairs"], 7)
+        self.assertGreater(result["paired_sign_test_p_two_sided"], 0.05)
+        self.assertEqual(result["verdict"], "INCONCLUSIVE")
 
     def test_score_to_elo_handles_extreme_scores_without_infinity(self):
         self.assertIsNone(elo_from_score(0.0))
