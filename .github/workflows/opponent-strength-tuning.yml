@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ops/opponent-level-tuning-protocol-2026-12-16
+      - integration/search-depth-opponent-calibration-2026-12-16
   workflow_dispatch:
     inputs:
       stage:
