@@ -250,7 +250,13 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
     is_ponder = go_info["is_ponder"]
     is_infinite = go_info.get("is_infinite", False)
 
-    if not is_ponder and not is_infinite and engine.own_book and go_info["searchmoves"] is None:
+    if (
+        pos_copy.automatic_draw_status() is None
+        and not is_ponder
+        and not is_infinite
+        and engine.own_book
+        and go_info["searchmoves"] is None
+    ):
         bm = engine.book.probe(pos_copy, deterministic=engine.deterministic)
         if bm is not None:
             print("info string book move", file=output_stream)
@@ -437,11 +443,7 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
                 with engine.lock:
                     s = engine.active_searcher
                 if s is not None and s.is_ponder:
-                    if s.real_budget is not None:
-                        s.start = time.monotonic()
-                        s.limit = s.real_budget
-                        s.real_budget = None
-                    s.ponder_hit_event.set()
+                    s.on_ponderhit()
             elif line == "stop":
                 stop_active_search(engine, superseded=False)
             elif line == "quit":
