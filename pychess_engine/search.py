@@ -117,6 +117,11 @@ class Searcher:
                 self.real_budget = None
         self.ponder_hit_event.set()
 
+    def _time_control_snapshot(self):
+        """Return a coherent clock origin/budget pair across ponderhit."""
+        with self.time_control_lock:
+            return self.start, self.limit
+
     def _tick(self):
         self.nodes += 1
         if self._abort:
@@ -126,10 +131,7 @@ class Searcher:
             self.stop = True
             return
         if (self.nodes & 1023) == 0:
-            # Read the clock origin and budget as a coherent pair. ponderhit
-            # updates both under the same lock.
-            with self.time_control_lock:
-                start, limit = self.start, self.limit
+            start, limit = self._time_control_snapshot()
             if time.monotonic() - start > limit:
                 self.stop = True
 
@@ -504,7 +506,8 @@ class Searcher:
 
     def _print_info(self, d, pvs):
         output_stream = self.output_stream if self.output_stream is not None else sys.stdout
-        el = max(int((time.monotonic() - self.start) * 1000), 1)
+        start, _limit = self._time_control_snapshot()
+        el = max(int((time.monotonic() - start) * 1000), 1)
         nps = self.nodes * 1000 // el
         for i, (score, pv) in enumerate(pvs):
             pv_str = " ".join(move_to_uci(m) for m in pv) if pv else ""
@@ -624,7 +627,8 @@ class Searcher:
                 if top_score > MATE_THRESHOLD and (MATE - top_score + 1) // 2 <= self.mate_limit:
                     break
             iter_time = time.monotonic() - iter_start
-            if time.monotonic() - self.start + iter_time * 2 > self.limit:
+            start, limit = self._time_control_snapshot()
+            if time.monotonic() - start + iter_time * 2 > limit:
                 break
 
         self.root_excluded = set()
