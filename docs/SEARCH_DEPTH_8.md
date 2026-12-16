@@ -10,6 +10,12 @@ The server already accepts depths 1-8 and already defaults to 3. This feature mu
 
 The result UI must continue to show the engine-reported completed depth. It must never label a partial MultiPV iteration as a completed requested depth. If depth 8 is requested but the engine returns only a complete depth 7, the result must say depth 7 and retain its incomplete-result warning.
 
+## Timeout and cancellation semantics
+
+- If the UCI engine returns `bestmove` after a stop request, the API reports the last complete depth actually received; it does not claim that the requested depth was reached.
+- If the hard server search deadline expires before a usable `bestmove` is returned, the endpoint responds with HTTP 504. It does not promise a partial-depth payload in this case; clients must treat this as a timeout, not as a completed depth-zero search.
+- A cancelled or superseded selected-piece analysis responds as stale (HTTP 409). Stale responses are not annotated with a requested/completed-depth warning because no completed result is being presented.
+
 ## Desktop UCI performance benchmark
 
 The separate benchmark script measures two workloads independently:
