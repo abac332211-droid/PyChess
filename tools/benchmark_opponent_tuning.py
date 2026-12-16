@@ -229,7 +229,7 @@ def run_experiment(
             lower, higher = (int(part) for part in pair_text.split("-"))
             pair_output = (
                 output.parent / f"{output.stem}-{pair_text}{output.suffix}"
-                if stage == "confirm" and pair is None else output
+                if stage in ("confirm", "confirm-final") and pair is None else output
             )
             experiment = {
                 "stage": stage,
