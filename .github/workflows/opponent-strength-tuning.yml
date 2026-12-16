@@ -67,14 +67,7 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 2 exploratory candidate against frozen level 3
         run: |
-          python tools/benchmark_opponent_tuning.py \\
-            --stage explore-l2 \\
-            --candidate-id 'l2-loss-${{ matrix.max_loss_cp }}' \\
-            --pair 2-3 \\
-            --overrides-json '{"2":{"max_loss_cp":${{ matrix.max_loss_cp }}}}' \\
-            --pairs 8 \\
-            --seed 20261216 \\
-            --output 'artifacts/l2-loss-${{ matrix.max_loss_cp }}.json'
+          python tools/benchmark_opponent_tuning.py --stage explore-l2 --candidate-id 'l2-loss-${{ matrix.max_loss_cp }}' --pair 2-3 --overrides-json '{"2":{"max_loss_cp":${{ matrix.max_loss_cp }}}}' --pairs 8 --seed 20261216 --output 'artifacts/l2-loss-${{ matrix.max_loss_cp }}.json'
       - name: Upload raw candidate matches
         if: always()
         uses: actions/upload-artifact@v4
@@ -106,10 +99,7 @@ jobs:
           OVERRIDES: ${{ inputs.overrides_json }}
           PAIRS: ${{ inputs.pairs }}
         run: |
-          python tools/benchmark_opponent_tuning.py \\
-            --stage "$STAGE" --pair "$PAIR" --candidate-id "$CANDIDATE_ID" \\
-            --overrides-json "$OVERRIDES" --pairs "$PAIRS" \\
-            --seed 20261216 --output artifacts/opponent-tuning.json
+          python tools/benchmark_opponent_tuning.py --stage "$STAGE" --pair "$PAIR" --candidate-id "$CANDIDATE_ID" --overrides-json "$OVERRIDES" --pairs "$PAIRS" --seed 20261216 --output artifacts/opponent-tuning.json
       - name: Upload raw candidate matches
         if: always()
         uses: actions/upload-artifact@v4
