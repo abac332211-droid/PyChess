@@ -1,0 +1,105 @@
+name: independent-opponent-strength-confirmation
+
+on:
+  push:
+    branches:
+      - ops/independent-confirmation-2026-12-16
+
+permissions:
+  contents: read
+
+concurrency:
+  group: independent-opponent-confirmation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  confirmation:
+    if: github.ref == 'refs/heads/ops/independent-confirmation-2026-12-16'
+    name: Frozen profile holdout confirmation ${{ matrix.pair }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ["1-2", "2-3", "3-4", "4-5"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned engine test dependencies
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Verify frozen main profiles and run independent holdout
+        env:
+          PAIR: ${{ matrix.pair }}
+          CANDIDATE_ID: frozen-main-profiles-4b5f402
+          OVERRIDES_JSON: '{"1":{"depth":2,"multipv":5,"max_loss_cp":300,"mate_slack":4},"2":{"depth":3,"multipv":4,"max_loss_cp":160,"mate_slack":3},"3":{"depth":3,"multipv":1,"max_loss_cp":0,"mate_slack":0},"4":{"depth":4,"multipv":2,"max_loss_cp":30,"mate_slack":1},"5":{"depth":5,"multipv":1,"max_loss_cp":0,"mate_slack":0}}'
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from educational_arrows.server import OPPONENT_PROFILES
+          from tools.benchmark_opponent_tuning import run_experiment, _parse_overrides
+
+          raw = os.environ["OVERRIDES_JSON"]
+          expected = json.loads(raw)
+          actual = {
+              str(level): {
+                  key: OPPONENT_PROFILES[level][key]
+                  for key in ("depth", "multipv", "max_loss_cp", "mate_slack")
+              }
+              for level in range(1, 6)
+          }
+          if actual != expected:
+              raise SystemExit(
+                  "Frozen snapshot mismatch: current source profiles differ from "
+                  "the predeclared main snapshot; confirmation aborted."
+              )
+
+          pair = os.environ["PAIR"]
+          candidate = os.environ["CANDIDATE_ID"]
+          output = Path(f"artifacts/confirmation-{pair}.json")
+          output.parent.mkdir(parents=True, exist_ok=True)
+          reports = run_experiment(
+              "confirm",
+              candidate,
+              pair,
+              _parse_overrides(raw),
+              20,
+              20261217,
+              output,
+          )
+          if len(reports) != 1:
+              raise SystemExit(f"Expected one pair report, received {len(reports)}")
+          report = reports[0]
+          summary = report["summary"]
+          print(json.dumps(summary, ensure_ascii=False, indent=2))
+          if (
+              summary.get("complete_opening_pairs") != 20
+              or summary.get("incomplete_opening_pairs") != 0
+              or summary.get("verdict") == "INCOMPLETE"
+              or len(report.get("pair_results", [])) != 20
+          ):
+              raise SystemExit("Confirmation is incomplete; no ordering conclusion accepted.")
+          for opening in report["pair_results"]:
+              games = opening.get("games", [])
+              if len(games) != 2 or any(
+                  game.get("score_lower") is None
+                  or game.get("termination") == "in_progress"
+                  for game in games
+              ):
+                  raise SystemExit(
+                      f"Incomplete color-swapped game pair for opening {opening.get('opening')}"
+                  )
+          PY
+      - name: Upload raw independent confirmation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opponent-confirmation-${{ matrix.pair }}-${{ github.sha }}
+          path: artifacts/confirmation-${{ matrix.pair }}.json
+          if-no-files-found: warn
+          retention-days: 30
