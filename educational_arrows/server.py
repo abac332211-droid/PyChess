@@ -290,9 +290,35 @@ def parse_info_line(line: str) -> dict | None:
         value = int(tokens[score_at + 2])
         pv_at = tokens.index("pv") if "pv" in tokens else len(tokens)
         pv = tokens[pv_at + 1:] if pv_at < len(tokens) else []
-        return {"depth": depth, "multipv": multipv, "score": {"kind": kind, "value": value}, "pv": pv}
+
+        def optional_nonnegative_int(name: str) -> int | None:
+            if name not in tokens:
+                return None
+            try:
+                parsed = int(tokens[tokens.index(name) + 1])
+            except (ValueError, IndexError):
+                return None
+            return parsed if parsed >= 0 else None
+
+        return {
+            "depth": depth,
+            "multipv": multipv,
+            "score": {"kind": kind, "value": value},
+            "nodes": optional_nonnegative_int("nodes"),
+            "nps": optional_nonnegative_int("nps"),
+            "engineTimeMs": optional_nonnegative_int("time"),
+            "pv": pv,
+        }
     except (ValueError, IndexError):
         return None
+
+
+class SearchInfoMap(dict):
+    """Mapping of MultiPV lines with per-search bridge telemetry attached."""
+
+    def __init__(self, *args, telemetry=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.telemetry = telemetry or {}
 
 
 class ProcessTerminationError(RuntimeError):
@@ -327,6 +353,9 @@ class EngineBridge:
         self._cancel_deadlines = {}
         self.request_search_ids = {}
         self.cancelled_request_ids = set()
+        # Per-request-thread telemetry preserves the legacy best_move_for_level
+        # string return type without allowing concurrent HTTP requests to mix metrics.
+        self._search_local = threading.local()
 
     @staticmethod
     def _pump_stdout(proc, process_id: int, output_queue: queue.Queue):
@@ -623,6 +652,9 @@ class EngineBridge:
             if searchmoves is not None:
                 go += " searchmoves " + " ".join(searchmoves)
             started = False
+            search_started_at = None
+            bestmove_received_at = None
+            bridge_timeout_requested = False
             try:
                 with self.write_lock:
                     with self.state_lock:
@@ -637,6 +669,7 @@ class EngineBridge:
                     proc = session["process"]
                     proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
                     proc.stdin.write(position_command + "\n")
+                    search_started_at = time.monotonic()
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
 
@@ -646,7 +679,7 @@ class EngineBridge:
                 last_completed_best = {}
                 best_completed_depth = -1
                 bestmove = None
-                search_deadline = time.monotonic() + self.SEARCH_TIMEOUT
+                search_deadline = search_started_at + self.SEARCH_TIMEOUT
                 while bestmove is None:
                     now = time.monotonic()
                     with self.state_lock:
@@ -655,6 +688,8 @@ class EngineBridge:
                     deadline = stop_deadline if stop_deadline is not None else search_deadline
                     remaining = deadline - now
                     if remaining <= 0:
+                        if stop_deadline is None and now >= search_deadline:
+                            bridge_timeout_requested = True
                         if stop_deadline is not None and now >= stop_deadline:
                             self._shutdown_session(session)
                             if cancelled:
@@ -695,6 +730,7 @@ class EngineBridge:
                     elif line.startswith("bestmove "):
                         parts = line.split()
                         bestmove = parts[1] if len(parts) > 1 else "0000"
+                        bestmove_received_at = time.monotonic()
 
                 # UCI readyok is not proof that an earlier search has stopped.
                 # bestmove is consumed first, then isready/readyok synchronizes.
@@ -715,10 +751,35 @@ class EngineBridge:
                         return expected_token, {}, "0000"
                     raise
                 session["ready"] = True
-                selected = last_completed_best
-                if selected:
-                    return expected_token, selected, bestmove
-                return expected_token, {}, bestmove
+                elapsed_ms = max(
+                    0,
+                    round(((bestmove_received_at or time.monotonic()) - search_started_at) * 1000),
+                )
+                if bridge_timeout_requested:
+                    stop_reason = "bridge_timeout_stop"
+                elif best_completed_depth >= depth:
+                    stop_reason = "depth_reached"
+                elif best_completed_depth == 0:
+                    stop_reason = "depth_zero_result"
+                elif best_completed_depth > 0:
+                    stop_reason = "stopped_before_requested_depth"
+                else:
+                    stop_reason = "no_completed_iteration"
+
+                selected = dict(last_completed_best)
+                root_info = selected.get(1)
+                if root_info is not None:
+                    root_info = dict(root_info)
+                    root_info["elapsedMs"] = elapsed_ms
+                    root_info["stopReason"] = stop_reason
+                    selected[1] = root_info
+                telemetry = {
+                    "nodes": root_info.get("nodes") if root_info is not None else None,
+                    "nps": root_info.get("nps") if root_info is not None else None,
+                    "elapsedMs": elapsed_ms,
+                    "stopReason": stop_reason,
+                }
+                return expected_token, SearchInfoMap(selected, telemetry=telemetry), bestmove
             except TimeoutError:
                 raise
             except Exception:
@@ -817,6 +878,7 @@ class EngineBridge:
         complete = complete and not ambiguous_mate_zero
         candidates = classify_candidates(candidates) if complete else []
         selected_best = bestmove if bestmove in allowed else (candidates[0]["uci"] if candidates else None)
+        telemetry = getattr(infos, "telemetry", {})
         return {
             "stale": False,
             "generation": token,
@@ -826,6 +888,10 @@ class EngineBridge:
             "bestmove": selected_best,
             "legalMoveCount": len(moves),
             "moves": candidates,
+            "nodes": telemetry.get("nodes"),
+            "nps": telemetry.get("nps"),
+            "elapsedMs": telemetry.get("elapsedMs"),
+            "stopReason": telemetry.get("stopReason"),
             "warning": (
                 "أعاد المحرك نتيجة mate=0 ملتبسة لأحد البدائل؛ أُخفيت مقارنة النقلات منعًا لتفسير غير موثوق."
                 if ambiguous_mate_zero else
@@ -887,12 +953,17 @@ class EngineBridge:
                         self.request_search_ids.pop(request_key, None)
         if search_token != token or not self.token_is_current(token):
             raise StaleRequestError("Search was superseded")
+        telemetry = getattr(infos, "telemetry", {})
         return {
             "bestmove": None if bestmove in ("0000", "(none)") else bestmove,
             "info": infos.get(1),
             "infos": infos,
             "multipv": multipv,
             "generation": token,
+            "nodes": telemetry.get("nodes"),
+            "nps": telemetry.get("nps"),
+            "elapsedMs": telemetry.get("elapsedMs"),
+            "stopReason": telemetry.get("stopReason"),
         }
 
 
@@ -907,8 +978,18 @@ class EngineBridge:
         position = Position(fen, strict_fen=True)
         legal_uci = [move_to_uci(move) for move in position.legal_moves()]
         if not legal_uci:
-            return {"move": None, "bestmove": None, "info": None, "level": level,
-                    "depth": profile["depth"], "multipv_complete": False}
+            return {
+                "move": None,
+                "bestmove": None,
+                "info": None,
+                "level": level,
+                "depth": profile["depth"],
+                "multipv_complete": False,
+                "nodes": None,
+                "nps": None,
+                "elapsedMs": 0,
+                "stopReason": "not_searched",
+            }
         requested = min(profile["multipv"], len(legal_uci))
         token, request_key, cancelled = self._begin_client_request(client_id, request_id)
         if cancelled:
@@ -935,18 +1016,45 @@ class EngineBridge:
             position, infos.get(1) if isinstance(infos, dict) else None,
             bestmove, profile["depth"],
         )
-        return {"move": chosen, "bestmove": bestmove if bestmove in legal_uci else None,
-                "info": root_info, "level": level, "depth": profile["depth"],
-                "multipv_complete": complete}
+        telemetry = getattr(infos, "telemetry", {})
+        return {
+            "move": chosen,
+            "bestmove": bestmove if bestmove in legal_uci else None,
+            "info": root_info,
+            "level": level,
+            "depth": profile["depth"],
+            "multipv_complete": complete,
+            "nodes": telemetry.get("nodes"),
+            "nps": telemetry.get("nps"),
+            "elapsedMs": telemetry.get("elapsedMs"),
+            "stopReason": telemetry.get("stopReason"),
+        }
+
+    def clear_last_search_telemetry(self):
+        """Clear telemetry for the current request thread before a legacy search call."""
+        self._search_local.telemetry = {
+            "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
+        }
+
+    def last_search_telemetry(self) -> dict:
+        """Return telemetry from the last best_move_for_level call in this thread."""
+        return dict(getattr(self._search_local, "telemetry", {
+            "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
+        }))
 
     def best_move_for_level(
         self, fen: str, level: int = DEFAULT_OPPONENT_LEVEL,
         client_id=None, request_id=None, history=None, start_fen=None,
     ) -> str | None:
-        return self.best_move_analysis_for_level(
+        analysis = self.best_move_analysis_for_level(
             fen, level=level, client_id=client_id, request_id=request_id,
             history=history, start_fen=start_fen,
-        ).get("move")
+        )
+        self._search_local.telemetry = {
+            key: analysis.get(key)
+            for key in ("nodes", "nps", "elapsedMs", "stopReason")
+        }
+        return analysis.get("move")
 
     def close(self):
         # Invalidate first; if a search owns the protocol, it alone consumes
@@ -1175,6 +1283,10 @@ def analyze_payload(payload: dict) -> dict:
             "complete": True,
             "legalMoveCount": 0,
             "moves": [],
+            "nodes": None,
+            "nps": None,
+            "elapsedMs": 0,
+            "stopReason": "not_searched",
             "warning": terminal_text,
         }
     origin = square_index(square)
@@ -1188,7 +1300,9 @@ def analyze_payload(payload: dict) -> dict:
         return {
             "stale": False, "fen": fen, "startFen": start_fen, "from": square,
             "requestedDepth": depth, "depth": 0,
-            "complete": True, "legalMoveCount": 0, "moves": [], "warning": None,
+            "complete": True, "legalMoveCount": 0, "moves": [],
+            "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
+            "warning": None,
         }
     result = ENGINE.analyze_moves(
         fen, moves, depth, client_id=client_id, request_id=request_id,
@@ -1617,6 +1731,7 @@ def best_move_payload(payload: dict) -> dict:
             "bestMove": None, "uci": None, "from": None, "to": None,
             "promotion": None, "score": None, "scoreText": None, "pv": [],
             "reason": None, "comparison": None, "source": "PyChess UCI", "warning": None,
+            "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
         }
 
     claim_options = pos.draw_claim_options()
@@ -1626,6 +1741,12 @@ def best_move_payload(payload: dict) -> dict:
         request_id=request_id, history=history, start_fen=start_fen,
         multipv=requested_lines,
     )
+    telemetry = {
+        "nodes": search.get("nodes"),
+        "nps": search.get("nps"),
+        "elapsedMs": search.get("elapsedMs"),
+        "stopReason": search.get("stopReason"),
+    }
     bestmove = search.get("bestmove")
     if not bestmove:
         raise RuntimeError("Engine did not return a best move for a non-terminal position")
@@ -1717,6 +1838,7 @@ def best_move_payload(payload: dict) -> dict:
             "message": message,
             "source": "PyChess UCI",
             "warning": message,
+            **telemetry,
         }
 
     explanation = build_move_explanation(pos, move, validated_pv, score, actual_depth)
@@ -1746,6 +1868,7 @@ def best_move_payload(payload: dict) -> dict:
         "comparison": comparison,
         "source": "PyChess UCI",
         "warning": warning,
+        **telemetry,
     }
 
 
@@ -1943,30 +2066,34 @@ def play_payload(payload: dict) -> dict:
     status = pos.automatic_draw_status()
     engine_move = None
     draw_claimed_by_engine = None
+    engine_analysis = None
+    engine_telemetry = {
+        "nodes": None, "nps": None, "elapsedMs": 0, "stopReason": "not_searched",
+    }
 
     if status is None:
         black_claims = pos.draw_claim_options()
         engine_history = None if next_history is None else list(next_history)
         if black_claims:
-            # Draw claims remain controller decisions. Only a complete, legal
-            # rank-1 line at the selected profile's exact depth can justify one.
-            analysis = ENGINE.best_move_analysis_for_level(
+            engine_analysis = ENGINE.best_move_analysis_for_level(
                 pos.to_fen(), level=opponent_level,
                 client_id=client_id, request_id=request_id,
                 history=engine_history, start_fen=start_fen,
             )
-            engine_move = analysis.get("move") or analysis.get("bestmove")
-            info = analysis.get("info")
+            engine_move = engine_analysis.get("move") or engine_analysis.get("bestmove")
+            # Draw claims remain controller decisions. Only a complete, legal
+            # rank-1 line at the selected profile's exact depth can justify one.
+            info = engine_analysis.get("info")
             score = info.get("score") if isinstance(info, dict) else None
             score_valid = (
-                analysis.get("multipv_complete") is True
+                engine_analysis.get("multipv_complete") is True
                 and _valid_opponent_score(score)
                 and type(info.get("depth")) is int
                 and info["depth"] == OPPONENT_PROFILES[opponent_level]["depth"]
                 and type(info.get("multipv", 1)) is int
                 and info.get("multipv", 1) == 1
                 and isinstance(info.get("pv"), list) and bool(info["pv"])
-                and info["pv"][0] == analysis.get("bestmove")
+                and info["pv"][0] == engine_analysis.get("bestmove")
             )
             if score_valid and (
                 (score["kind"] == "cp" and score["value"] <= 0)
@@ -1976,11 +2103,17 @@ def play_payload(payload: dict) -> dict:
                 engine_move = None
                 status = "draw_claimed_by_engine"
         else:
+            clear_telemetry = getattr(ENGINE, "clear_last_search_telemetry", None)
+            if callable(clear_telemetry):
+                clear_telemetry()
             engine_move = ENGINE.best_move_for_level(
                 pos.to_fen(), level=opponent_level,
                 client_id=client_id, request_id=request_id,
                 history=engine_history, start_fen=start_fen,
             )
+            read_telemetry = getattr(ENGINE, "last_search_telemetry", None)
+            if callable(read_telemetry):
+                engine_telemetry = read_telemetry()
 
         if status is None:
             if not engine_move:
@@ -2014,6 +2147,10 @@ def play_payload(payload: dict) -> dict:
         "humanMove": canonical_human_move,
         "engineMove": engine_move,
         "opponentLevel": opponent_level,
+        "nodes": engine_analysis.get("nodes") if engine_analysis else engine_telemetry.get("nodes"),
+        "nps": engine_analysis.get("nps") if engine_analysis else engine_telemetry.get("nps"),
+        "elapsedMs": engine_analysis.get("elapsedMs", 0) if engine_analysis else engine_telemetry.get("elapsedMs", 0),
+        "stopReason": engine_analysis.get("stopReason", "not_searched") if engine_analysis else engine_telemetry.get("stopReason", "not_searched"),
         "status": status,
         "message": messages.get(status),
         "drawClaimedByEngine": draw_claimed_by_engine,

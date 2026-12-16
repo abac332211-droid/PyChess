@@ -144,6 +144,10 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             "level": 3,
             "depth": 3,
             "multipv_complete": True,
+            "nodes": 1480,
+            "nps": 29600,
+            "elapsedMs": 50,
+            "stopReason": "depth_reached",
             "info": {
                 "depth": 3,
                 "multipv": 1,
@@ -161,6 +165,10 @@ class TestGameLifecycleRegressions(unittest.TestCase):
         analyse.assert_called_once()
         self.assertIsNone(result["status"])
         self.assertEqual(result["engineMove"], "e8f8")
+        self.assertEqual(result["nodes"], 1480)
+        self.assertEqual(result["nps"], 29600)
+        self.assertEqual(result["elapsedMs"], 50)
+        self.assertEqual(result["stopReason"], "depth_reached")
         self.assertIn(
             {"claim": "fifty_moves", "move": None},
             result["claimOptions"],
