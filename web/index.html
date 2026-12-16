@@ -44,6 +44,16 @@
           <g id="arrows"></g>
           <g id="best-move-layer" aria-label="سهم أفضل نقلة للموقف كله"></g>
         </svg>
+        <div id="game-notification" class="game-notification" role="alert" aria-atomic="true" hidden>
+          <div class="game-notification-card">
+            <span id="game-notification-icon" class="game-notification-icon" aria-hidden="true"></span>
+            <div class="game-notification-copy">
+              <strong id="game-notification-title"></strong>
+              <span id="game-notification-message"></span>
+            </div>
+            <button id="dismiss-game-notification" class="game-notification-dismiss" type="button" aria-label="إغلاق إشعار نهاية المباراة">×</button>
+          </div>
+        </div>
       </div>
       <div class="board-footer">
         <span>الأبيض في الأسفل</span>
