@@ -330,9 +330,19 @@ public final class MainActivitySmokeTest {
                         " const selected = !!(panel && panel.querySelector('.best-move-uci'));" +
                         " const comparison = !!(panel && panel.querySelector('.best-move-comparison'));" +
                         " const explanation = !!(panel && panel.querySelector('.best-move-explanation'));" +
-                        " const arrow = !!document.querySelector('#best-move-layer .best-move-path');" +
+                        " const bestMoveUciNode = panel && panel.querySelector('.best-move-uci');" +
+                        " const bestMoveUci = bestMoveUciNode ? String(bestMoveUciNode.textContent || '').trim().toLowerCase() : '';" +
+                        " const validUci = /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(bestMoveUci);" +
+                        " const expectedDestination = validUci ? bestMoveUci.slice(2, 4) : '';" +
+                        " const layer = document.getElementById('best-move-layer');" +
+                        " const target = layer && layer.querySelector('.best-move-square.best-move-target');" +
+                        " const actualDestination = target ? String(target.dataset.square || '').toLowerCase() : '';" +
+                        " const markerMatches = !!(target && validUci && actualDestination === expectedDestination);" +
+                        " const markerOnly = !!(layer && target && target.tagName.toLowerCase() === 'circle'" +
+                        "   && layer.children.length === 1 && layer.querySelectorAll('path').length === 0" +
+                        "   && !layer.querySelector('.best-move-path'));" +
                         " const arabic = !!(panel && panel.innerText.includes('النقلة المختارة'));" +
-                        " const flags = [selected, comparison, explanation, arrow, arabic]" +
+                        " const flags = [selected, comparison, explanation, markerMatches, markerOnly, arabic]" +
                         "   .map(value => value ? '1' : '0').join('');" +
                         " const metrics = panel ? panel.querySelectorAll('.best-move-metrics strong') : [];" +
                         " const actualDepth = metrics.length > 1 ? String(metrics[1].innerText || '').trim() : '';" +
@@ -350,7 +360,7 @@ public final class MainActivitySmokeTest {
                         " });" +
                         " const requestedDepth = sourceText.includes('عمق مطلوب 3');" +
                         " const depthStatusHonest = Number.isInteger(actualDepthNumber) && actualDepthNumber >= 1 && actualDepthNumber <= 3 && (actualDepthNumber === 3 || targetWarning);" +
-                        " return flags === '11111' && requestedDepth && depthStatusHonest ? 'READY:' + flags + ':actual=' + actualDepth + ':requested=3:warning=' + targetWarning : 'PENDING:' + flags + ':actual=' + actualDepth + ':requested=' + requestedDepth + ':warning=' + targetWarning + ':' + snapshot;" +
+                        " return flags === '111111' && requestedDepth && depthStatusHonest ? 'READY:' + flags + ':actual=' + actualDepth + ':requested=3:warning=' + targetWarning : 'PENDING:' + flags + ':actual=' + actualDepth + ':requested=' + requestedDepth + ':warning=' + targetWarning + ':' + snapshot;" +
                         "})()",
                         value -> {
                             uiState.set(value == null ? "" : value);
@@ -361,13 +371,13 @@ public final class MainActivitySmokeTest {
                 awaitWebViewCallback(
                     uiProbeCompleted, "Arabic best-move UI probe", activity, uiDeadline
                 );
-                if (uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=3:warning=")) break;
+                if (uiState.get().contains("READY:111111:actual=") && uiState.get().contains(":requested=3:warning=")) break;
                 Thread.sleep(250);
             }
             assertTrue(
                 "The real Android UI did not render the move, Arabic explanation, " +
-                    "MultiPV comparison, best-move arrow, and honest requested/completed depth reporting: " + uiState.get(),
-                uiState.get().contains("READY:11111:actual=") && uiState.get().contains(":requested=3:warning=")
+                    "MultiPV comparison, exact destination-only best-move circle, and honest requested/completed depth reporting: " + uiState.get(),
+                uiState.get().contains("READY:111111:actual=") && uiState.get().contains(":requested=3:warning=")
             );
 
             // Exercise the actual renderer-death callback, rather than assuming

@@ -36,6 +36,7 @@ The browser runner's dependencies are pinned and hash-locked in requirements-bro
 ## What is included
 
 - Select a piece belonging to the side to move and get its legal moves from Position.legal_moves().
+- Keep the full-position Best Move analysis as a separate, non-playing action in both study and live-play modes; the recommendation is shown on the board but is never executed automatically.
 - Ask the local PyChess engine over UCI for a same-depth MultiPV search restricted by `searchmoves`, or request a separate full-position Best Move analysis with a validated principal variation.
 - Draw arrows only for legal root moves that have an engine score and principal variation.
 - Select an arrow to inspect score, PV, observable move facts, and the best other candidate.
