@@ -133,6 +133,50 @@ def main():
             assert colors == {"a1": True, "h1": False, "a8": False, "h8": True}, colors
             assert page.locator("#board > [role=row]").count() == 8
             assert page.locator("#board [role=gridcell]").count() == 64
+
+            # The analysis panel sits beside the board when there is room,
+            # then stacks without shrinking the board on narrow phones.
+            page.set_viewport_size({"width": 800, "height": 1050})
+            tablet_layout = page.evaluate("""() => {
+              const section = document.querySelector('.board-section').getBoundingClientRect();
+              const board = document.querySelector('.board-wrap').getBoundingClientRect();
+              const panel = document.querySelector('.side-panel').getBoundingClientRect();
+              return {
+                section: {left: section.left, right: section.right, top: section.top, bottom: section.bottom},
+                board: {left: board.left, right: board.right, top: board.top, bottom: board.bottom, width: board.width},
+                panel: {left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom},
+                horizontallyAdjacent: panel.right <= section.left + 1 || section.right <= panel.left + 1,
+                sameGridRow: Math.abs(section.top - panel.top) < 8
+              };
+            }""")
+            assert tablet_layout["horizontallyAdjacent"], tablet_layout
+            assert tablet_layout["sameGridRow"], tablet_layout
+
+            page.set_viewport_size({"width": 760, "height": 1050})
+            breakpoint_layout = page.evaluate("""() => {
+              const section = document.querySelector('.board-section').getBoundingClientRect();
+              const panel = document.querySelector('.side-panel').getBoundingClientRect();
+              return {sectionBottom: section.bottom, panelTop: panel.top};
+            }""")
+            assert breakpoint_layout["sectionBottom"] <= breakpoint_layout["panelTop"], breakpoint_layout
+
+            page.set_viewport_size({"width": 286, "height": 1536})
+            phone_layout = page.evaluate("""() => ({
+              boardWidth: document.querySelector('.board-wrap').getBoundingClientRect().width,
+              viewportWidth: document.documentElement.clientWidth,
+              documentWidth: document.documentElement.scrollWidth,
+              panelTop: document.querySelector('.side-panel').getBoundingClientRect().top,
+              sectionBottom: document.querySelector('.board-section').getBoundingClientRect().bottom
+            })""")
+            assert phone_layout["boardWidth"] >= 240, phone_layout
+            assert phone_layout["documentWidth"] <= phone_layout["viewportWidth"] + 1, phone_layout
+            assert phone_layout["sectionBottom"] <= phone_layout["panelTop"], phone_layout
+            evidence["responsive_board_analysis_layout"] = {
+                "tablet_800px_adjacent": tablet_layout,
+                "stack_breakpoint_760px": breakpoint_layout,
+                "phone_286px_no_horizontal_overflow": phone_layout
+            }
+            page.set_viewport_size({"width": 1440, "height": 1050})
             evidence["board_square_colors"] = colors
 
             # Migrate the v1 game schema without deleting its recovery copy.
@@ -364,7 +408,10 @@ def main():
             assert best_position["requestedDepth"] == 2, best_position
             assert best_position["depth"] >= 1, best_position
             assert best_position["pv"] and best_position["pv"][0] == best_position["uci"], best_position
-            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 0
+            assert page.locator("#best-move-layer .best-move-path").count() == 0
+            assert page.locator("#best-move-layer .best-move-target").get_attribute("data-square") == best_position["to"]
             assert page.locator("#arrows .arrow-path").count() == 0
 
             # The real UCI result must reach the Arabic explanation renderer,
@@ -424,6 +471,36 @@ def main():
                 assert metrics["uciScroll"] <= metrics["uciClient"] + 1, metrics
                 assert all(cell["scroll"] <= cell["client"] + 1 for cell in metrics["metricCells"]), metrics
                 assert page.evaluate("() => document.documentElement.scrollWidth") <= width + 1
+                if width == 320:
+                    # Capture the actual destination circle on a narrow phone
+                    # while the full-position result is still rendered.
+                    marker_metrics = page.evaluate("""() => {
+                      const move = window.__PYCHESS_TEST__.snapshot().bestMoveResult;
+                      const marker = document.querySelector("#best-move-layer .best-move-target");
+                      const square = document.querySelector("#sq-" + move.to);
+                      const markerRect = marker.getBoundingClientRect();
+                      const squareRect = square.getBoundingClientRect();
+                      return {
+                        destination: move.to,
+                        markerSquare: marker.dataset.square,
+                        markerWidth: markerRect.width,
+                        markerHeight: markerRect.height,
+                        squareWidth: squareRect.width,
+                        squareHeight: squareRect.height,
+                        documentWidth: document.documentElement.scrollWidth,
+                        viewportWidth: document.documentElement.clientWidth
+                      };
+                    }""")
+                    assert marker_metrics["destination"] == marker_metrics["markerSquare"], marker_metrics
+                    assert marker_metrics["markerWidth"] < marker_metrics["squareWidth"], marker_metrics
+                    assert marker_metrics["markerHeight"] < marker_metrics["squareHeight"], marker_metrics
+                    assert marker_metrics["documentWidth"] <= marker_metrics["viewportWidth"] + 1, marker_metrics
+                    narrow_best_move_screenshot = ARTIFACTS / "educational-arrows-best-move-mobile.png"
+                    page.screenshot(path=str(narrow_best_move_screenshot), full_page=True)
+                    evidence["best_move_destination_circle_mobile"] = {
+                        **marker_metrics,
+                        "screenshot": str(narrow_best_move_screenshot.relative_to(ROOT))
+                    }
                 responsive_evidence.append({"viewport": width, **metrics})
             page.set_viewport_size(saved_viewport)
             evidence["best_move_card_responsive_widths"] = responsive_evidence
@@ -513,7 +590,7 @@ def main():
             page.wait_for_timeout(200)
             cancelled_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert cancelled_snapshot["bestMoveResult"] is None, cancelled_snapshot
-            assert page.locator("#best-move-layer .best-move-path").count() == 0
+            assert page.locator("#best-move-layer .best-move-target").count() == 0
             assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
             evidence["best_move_cancelled_without_stale_render"] = True
 
@@ -525,11 +602,11 @@ def main():
             wait_analysis(page)
             page.locator("#toggle-arrows").click()
             assert page.locator("#arrow-layer").is_visible()
-            assert page.locator("#best-move-layer .best-move-path").count() == 1
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
             assert page.locator("#arrows").is_hidden()
             page.locator("#toggle-arrows").click()
             evidence["best_move_full_position"] = best_position
-            evidence["best_move_arrow_independent"] = True
+            evidence["best_move_circle_independent"] = True
 
             # Real PyChess UCI search for e2 pawn moves.
             page.locator("#sq-e2").click()
@@ -1377,14 +1454,33 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
-            # Verify opponent-level choice is independent from educational depth.
+            # Full-position analysis stays available as a separate, non-playing
+            # action while the user is in live play mode.
             start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
             page.evaluate(
                 "({fen}) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
                 {"fen": start_fen},
             )
             assert page.locator("#opponent-level").is_visible()
-            assert page.locator("#depth-settings").is_hidden()
+            assert page.locator("#depth-settings").is_visible()
+            assert page.locator("#best-move-panel").is_visible()
+            page.locator("#depth").select_option("2")
+            page.locator("#best-move-button").click()
+            page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
+            wait_analysis(page)
+            in_play_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert in_play_analysis["bestMoveResult"]["uci"], in_play_analysis
+            assert in_play_analysis["fen"] == start_fen, in_play_analysis
+            assert in_play_analysis["history"] == [], in_play_analysis
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
+            assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
+            evidence["best_move_analysis_during_play"] = {
+                "separate_button_visible": True,
+                "board_fen_unchanged": True,
+                "history_unchanged": True,
+                "recommendation_destination_circle_visible": True,
+                "depth_selector_visible": True
+            }
             page.locator("#opponent-level").select_option("1")
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
@@ -1399,7 +1495,8 @@ def main():
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
             evidence["opponent_level_separate_from_analysis_depth"] = {
                 "level": level_snapshot["opponentLevel"],
-                "depth_selector_hidden_during_play": True,
+                "depth_selector_visible_during_play": True,
+                "analysis_did_not_change_opponent_level": True,
                 "history_plies": len(level_snapshot["history"]),
             }
             assert page.locator("#undo-move").is_enabled()
@@ -1421,6 +1518,26 @@ def main():
                 arg=start_fen,
                 timeout=30000,
             )
+            assert page.locator("#best-move-panel").is_visible()
+            assert page.locator("#depth-settings").is_visible()
+            assert page.locator("#board-title").inner_text() == "اللعب والتحليل"
+            # A restored live game must retain the independent full-position
+            # analysis action and render its recommendation without playing it.
+            page.locator("#best-move-button").click()
+            page.locator("#best-move-result .best-move-uci").wait_for(state="visible", timeout=120000)
+            wait_analysis(page)
+            restored_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert restored_analysis["fen"] == start_fen, restored_analysis
+            assert restored_analysis["history"] == [], restored_analysis
+            assert page.locator("#best-move-layer .best-move-target").count() == 1
+            evidence["best_move_analysis_after_play_restore"] = {
+                "panel_visible": True,
+                "depth_control_visible": True,
+                "board_title_correct": True,
+                "board_fen_unchanged": True,
+                "history_unchanged": True,
+                "recommendation_destination_circle_visible": True
+            }
             evidence["undo_full_turn_restores_position_history_and_level"] = True
             evidence["undo_full_turn_survives_reload"] = True
 

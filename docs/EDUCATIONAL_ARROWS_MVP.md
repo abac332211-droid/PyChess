@@ -12,7 +12,7 @@ The binding decision is [EDUCATIONAL_SCOPE_DECISION_AR.md](EDUCATIONAL_SCOPE_DEC
 
 ## Scope
 
-This first feature is deliberately local and small. It provides a playable chessboard, selects a piece belonging to the side to move, lists that piece's legal moves, analyzes those root moves with the in-repository engine through UCI, and visualizes scored moves as colored arrows.
+This first feature is deliberately local and small. It provides a playable chessboard, selects a piece belonging to the side to move, lists that piece's legal moves, analyzes those root moves with the in-repository engine through UCI, and visualizes scored moves as colored arrows. The full-position best-move action remains a separate button in both study and live-play modes; it analyzes the current position and validated game history without executing the recommendation or changing the move record. A new move or undo invalidates the previous recommendation.
 
 It does not add accounts, cloud services, profiles, mobile packaging, coaching curricula, or an external engine.
 
@@ -33,6 +33,7 @@ It does not add accounts, cloud services, profiles, mobile packaging, coaching c
 - Play-mode history is stored as a complete UCI sequence in browser local storage. Each server request replays that sequence from the declared game-start FEN and rejects illegal, truncated, or FEN-mismatched histories before playing or claiming a draw.
 - The server exposes a game-state endpoint so the browser can restore and revalidate the move list after reload. A claimed draw is stored with its reason and intended move, then independently revalidated on restoration.
 - The UI uses plain HTML, CSS, and JavaScript; no frontend package manager is required.
+- At tablet and desktop widths, the board and its current analysis panel remain in adjacent columns. At narrow phone widths they stack so the 8×8 board and controls remain usable.
 
 
 ## Game history and draw rules

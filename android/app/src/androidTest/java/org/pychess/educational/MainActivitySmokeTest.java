@@ -314,19 +314,32 @@ public final class MainActivitySmokeTest {
                         " const selected = !!(panel && panel.querySelector('.best-move-uci'));" +
                         " const comparison = !!(panel && panel.querySelector('.best-move-comparison'));" +
                         " const explanation = !!(panel && panel.querySelector('.best-move-explanation'));" +
-                        " const arrow = !!document.querySelector('#best-move-layer .best-move-path');" +
+                        " const bestMoveUciNode = panel && panel.querySelector('.best-move-uci');" +
+                        " const bestMoveUci = bestMoveUciNode ? String(bestMoveUciNode.textContent || '').trim().toLowerCase() : '';" +
+                        " const validUci = /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(bestMoveUci);" +
+                        " const expectedDestination = validUci ? bestMoveUci.slice(2, 4) : '';" +
+                        " const layer = document.getElementById('best-move-layer');" +
+                        " const target = layer && layer.querySelector('.best-move-square.best-move-target');" +
+                        " const actualDestination = target ? String(target.dataset.square || '').toLowerCase() : '';" +
+                        " const markerMatches = !!(target && validUci && actualDestination === expectedDestination);" +
+                        " const markerOnly = !!(layer && target && target.tagName.toLowerCase() === 'circle'" +
+                        "   && layer.children.length === 1 && layer.querySelectorAll('path').length === 0" +
+                        "   && !layer.querySelector('.best-move-path'));" +
                         " const arabic = !!(panel && panel.innerText.includes('النقلة المختارة'));" +
-                        " const flags = [selected, comparison, explanation, arrow, arabic]" +
+                        " const flags = [selected, comparison, explanation, markerMatches, markerOnly, arabic]" +
                         "   .map(value => value ? '1' : '0').join('');" +
                         " const status = document.getElementById('status');" +
                         " const button = document.getElementById('best-move-button');" +
                         " const snapshot = JSON.stringify({" +
                         "   panelText: panel ? String(panel.innerText || '').slice(0, 500) : 'missing-panel'," +
+                        "   bestMoveUci, expectedDestination, actualDestination," +
+                        "   markerMarkup: target ? target.outerHTML : null," +
+                        "   layerChildCount: layer ? layer.children.length : null," +
                         "   statusText: status ? String(status.innerText || '').slice(0, 300) : 'missing-status'," +
                         "   buttonDisabled: button ? button.disabled : null," +
                         "   readyState: document.readyState" +
                         " });" +
-                        " return flags === '11111' ? 'READY:' + flags : 'PENDING:' + flags + ':' + snapshot;" +
+                        " return flags === '111111' ? 'READY:' + flags : 'PENDING:' + flags + ':' + snapshot;" +
                         "})()",
                         value -> {
                             uiState.set(value == null ? "" : value);
@@ -342,8 +355,8 @@ public final class MainActivitySmokeTest {
             }
             assertTrue(
                 "The real Android UI did not render the move, Arabic explanation, " +
-                    "MultiPV comparison, and best-move arrow: " + uiState.get(),
-                uiState.get().contains("READY:11111")
+                    "MultiPV comparison, and the exact destination-only best-move circle: " + uiState.get(),
+                uiState.get().contains("READY:111111")
             );
 
             // Exercise the actual renderer-death callback, rather than assuming
