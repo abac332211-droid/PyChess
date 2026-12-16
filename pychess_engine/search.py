@@ -75,6 +75,9 @@ class Searcher:
         self.config = config if config is not None else SearchConfig()
         self.nodes = 0
         self.start = time.monotonic()
+        # Ponderhit changes the clock origin and budget as one logical value.
+        # The search thread snapshots both under this lock in _tick().
+        self.time_control_lock = threading.Lock()
         self.limit = movetime
         self.node_limit = node_limit
         self.real_budget = real_budget
@@ -105,6 +108,15 @@ class Searcher:
         self._abort = True
         self.ponder_hit_event.set()
 
+    def on_ponderhit(self):
+        """Atomically activate the real clock after a UCI ponderhit command."""
+        with self.time_control_lock:
+            if self.real_budget is not None:
+                self.start = time.monotonic()
+                self.limit = self.real_budget
+                self.real_budget = None
+        self.ponder_hit_event.set()
+
     def _tick(self):
         self.nodes += 1
         if self._abort:
@@ -113,8 +125,13 @@ class Searcher:
         if self.node_limit is not None and self.nodes >= self.node_limit:
             self.stop = True
             return
-        if (self.nodes & 1023) == 0 and time.monotonic() - self.start > self.limit:
-            self.stop = True
+        if (self.nodes & 1023) == 0:
+            # Read the clock origin and budget as a coherent pair. ponderhit
+            # updates both under the same lock.
+            with self.time_control_lock:
+                start, limit = self.start, self.limit
+            if time.monotonic() - start > limit:
+                self.stop = True
 
     def _draw_claim_state(self, ply, legal_moves=None):
         """Return claim availability (including an announced move) and path repetition.
