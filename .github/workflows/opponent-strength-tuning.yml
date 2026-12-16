@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       stage:
-        description: Sequential calibration stage
+        description: Run the independent holdout confirmation (or choose an exploratory stage)
         required: true
         type: choice
         options:
@@ -16,9 +16,9 @@ on:
           - explore-l1
           - explore-l5
           - confirm
-        default: explore-l2
+        default: confirm
       pair:
-        description: Pair for exploratory stages (confirm runs the selected pair unless the entire matrix is dispatched)
+        description: Pair for exploratory stages; confirmation runs all four pairs
         required: false
         type: choice
         options:
@@ -28,17 +28,17 @@ on:
           - 4-5
         default: 2-3
       candidate_id:
-        description: Immutable candidate label
+        description: Immutable label for this frozen profile snapshot
         required: false
         type: string
-        default: manual-candidate
+        default: frozen-main-profiles-4b5f402
       overrides_json:
-        description: JSON map of profile overrides; confirmation requires all five full profiles
-        required: false
+        description: Complete frozen snapshot of all five profiles; do not edit for this confirmation
+        required: true
         type: string
-        default: '{}'
+        default: '{"1":{"depth":2,"multipv":5,"max_loss_cp":300,"mate_slack":4},"2":{"depth":3,"multipv":4,"max_loss_cp":160,"mate_slack":3},"3":{"depth":3,"multipv":1,"max_loss_cp":0,"mate_slack":0},"4":{"depth":4,"multipv":2,"max_loss_cp":30,"mate_slack":1},"5":{"depth":5,"multipv":1,"max_loss_cp":0,"mate_slack":0}}'
       pairs:
-        description: Paired opening count for exploration; confirmation is fixed at 20
+        description: Pair count for exploration; confirmation is fixed at 20
         required: false
         type: number
         default: 8
@@ -67,14 +67,7 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 2 exploratory candidate against frozen level 3
         run: |
-          python tools/benchmark_opponent_tuning.py \
-            --stage explore-l2 \
-            --candidate-id 'l2-loss-${{ matrix.max_loss_cp }}' \
-            --pair 2-3 \
-            --overrides-json '{"2":{"max_loss_cp":${{ matrix.max_loss_cp }}}}' \
-            --pairs 8 \
-            --seed 20261216 \
-            --output 'artifacts/l2-loss-${{ matrix.max_loss_cp }}.json'
+          python tools/benchmark_opponent_tuning.py --stage explore-l2 --candidate-id 'l2-loss-${{ matrix.max_loss_cp }}' --pair 2-3 --overrides-json '{"2":{"max_loss_cp":${{ matrix.max_loss_cp }}}}' --pairs 8 --seed 20261216 --output 'artifacts/l2-loss-${{ matrix.max_loss_cp }}.json'
       - name: Upload raw candidate matches
         if: always()
         uses: actions/upload-artifact@v4
@@ -106,10 +99,7 @@ jobs:
           OVERRIDES: ${{ inputs.overrides_json }}
           PAIRS: ${{ inputs.pairs }}
         run: |
-          python tools/benchmark_opponent_tuning.py \
-            --stage "$STAGE" --pair "$PAIR" --candidate-id "$CANDIDATE_ID" \
-            --overrides-json "$OVERRIDES" --pairs "$PAIRS" \
-            --seed 20261216 --output artifacts/opponent-tuning.json
+          python tools/benchmark_opponent_tuning.py --stage "$STAGE" --pair "$PAIR" --candidate-id "$CANDIDATE_ID" --overrides-json "$OVERRIDES" --pairs "$PAIRS" --seed 20261216 --output artifacts/opponent-tuning.json
       - name: Upload raw candidate matches
         if: always()
         uses: actions/upload-artifact@v4
