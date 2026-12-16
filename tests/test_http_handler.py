@@ -100,11 +100,11 @@ class TestHttpHandler(unittest.TestCase):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
         try:
             request = (
-                "POST /api/legal HTTP/1.1\\r\\n"
-                f"Host: 127.0.0.1:{self.port}\\r\\n"
-                "Content-Type: application/json\\r\\n"
-                f"Content-Length: {'9' * 5000}\\r\\n"
-                "Connection: close\\r\\n\\r\\n"
+                "POST /api/legal HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.port}\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {'9' * 5000}\r\n"
+                "Connection: close\r\n\r\n"
             )
             sock.sendall(request.encode("ascii"))
             response = bytearray()
@@ -113,7 +113,7 @@ class TestHttpHandler(unittest.TestCase):
                 if not chunk:
                     break
                 response.extend(chunk)
-            self.assertIn(b" 413 ", response.split(b"\\r\\n", 1)[0])
+            self.assertIn(b" 413 ", response.split(b"\r\n", 1)[0])
             self.assertIn(b"Request body is too large", response)
         finally:
             sock.close()
