@@ -158,6 +158,39 @@ class TestReviewFollowups(unittest.TestCase):
                 pos.evaluate.assert_called_once_with()
                 pos.unmake_move.assert_called_once()
 
+    def test_iteration_deadline_and_info_output_use_locked_clock_snapshots(self):
+        searcher = Searcher(
+            Position(),
+            TranspositionTable(1),
+            movetime=float("inf"),
+            output_stream=io.StringIO(),
+        )
+        observed_lock = _ObservedLock()
+        searcher.time_control_lock = observed_lock
+        legal_move = searcher.pos.legal_moves()[0]
+
+        # Keep this focused on the clock reads at the end of an iteration:
+        # normal negamax and PV work are replaced with deterministic fixtures.
+        def fake_negamax(depth, alpha, beta, ply):
+            searcher.best = legal_move
+            return 0
+
+        searcher.negamax = fake_negamax
+        searcher.extract_pv = lambda first_move=None: [first_move]
+        best, pv = searcher.search_with_pv(max_depth=1, silent=True)
+        self.assertEqual(best, legal_move)
+        self.assertEqual(pv, [legal_move])
+        self.assertEqual(
+            observed_lock.entries, 1,
+            "the per-iteration deadline must snapshot start/limit under the shared lock",
+        )
+
+        searcher._print_info(1, [(0, [legal_move])])
+        self.assertEqual(
+            observed_lock.entries, 2,
+            "UCI info elapsed time must snapshot the clock origin under the shared lock",
+        )
+
     def test_ponderhit_and_search_timeout_share_one_time_control_lock(self):
         searcher = Searcher(
             Position(),
