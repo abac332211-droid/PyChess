@@ -34,7 +34,9 @@ permissions:
 
 jobs:
   calibration:
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/feat/opponent-levels-undo-2026-12-11'
+    # Keep this legacy bounded comparison on its original branch only.
+    # The integration branch runs the separate unbounded full-matrix job below.
+    if: github.ref == 'refs/heads/feat/opponent-levels-undo-2026-12-11'
     name: Paired-opening engine match
     runs-on: ubuntu-latest
     timeout-minutes: 360
