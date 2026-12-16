@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - ops/l2-refined-grid-2026-12-16
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/opponent-level-2-refinement.yml
 
 permissions:
   contents: read
@@ -14,7 +19,9 @@ concurrency:
 
 jobs:
   level-2-refinement:
-    if: github.ref == 'refs/heads/ops/l2-refined-grid-2026-12-16'
+    if: >
+      (github.event_name == 'push' && github.ref == 'refs/heads/ops/l2-refined-grid-2026-12-16') ||
+      (github.event_name == 'pull_request' && github.head_ref == 'ops/l2-refined-grid-2026-12-16' && github.base_ref == 'main')
     name: Level 2 refined loss window ${{ matrix.max_loss_cp }} cp
     strategy:
       fail-fast: false
