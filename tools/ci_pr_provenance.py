@@ -27,11 +27,33 @@ def _git_parents(sha: str) -> list[str]:
     return parents
 
 
+def _git_is_ancestor(
+    ancestor: str, descendant: str, cwd: str | os.PathLike[str] | None = None
+) -> bool:
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=cwd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    raise RuntimeError(
+        "Could not verify pull-request base ancestry: "
+        f"git merge-base exited {result.returncode}: {result.stderr.strip()}"
+    )
+
+
 def derive_provenance(
     event: dict[str, Any],
     checked_out_sha: str,
     parents: list[str],
     api_pr: dict[str, Any] | None = None,
+    base_is_ancestor: bool = False,
 ) -> dict[str, str]:
     """Derive metadata without trusting a possibly stale event merge_commit_sha."""
     pr = event.get("pull_request") or {}
@@ -55,17 +77,26 @@ def derive_provenance(
         source = "github_api_current_open_pr_head_only"
 
     if pr:
-        expected = [base, head]
-        if not base or not head or parents != expected:
+        if not base or not head or len(parents) != 2 or parents[1] != head:
             raise RuntimeError(
                 "Pull-request checkout is not the expected synthetic merge commit: "
-                f"expected parents {expected!r}, got {parents!r}; "
+                f"expected exactly two parents with head {head!r} second, got {parents!r}; "
+                f"checked_out_sha={checked_out_sha}"
+            )
+        parent_base, parent_head = parents
+        if parent_base != base and not base_is_ancestor:
+            raise RuntimeError(
+                "Pull-request merge base is not the event base or a verified descendant: "
+                f"event_base={base!r}, merge_parent_base={parent_base!r}; "
                 f"checked_out_sha={checked_out_sha}"
             )
         merge_sha = checked_out_sha
         verified = "true"
-        source = "pull_request_event_parent_verified"
-        parent_base, parent_head = parents
+        source = (
+            "pull_request_event_parent_verified"
+            if parent_base == base
+            else "pull_request_event_base_ancestor_verified"
+        )
         ref_kind = "pull_request_merge"
     else:
         # A push/workflow_dispatch checkout is not a PR merge commit merely
@@ -129,6 +160,15 @@ def main() -> None:
         text=True,
     ).strip()
     parents = _git_parents(checked_out)
+    pr_event = event.get("pull_request") or {}
+    event_base = str((pr_event.get("base") or {}).get("sha") or "")
+    base_is_ancestor = bool(
+        pr_event
+        and event_base
+        and len(parents) == 2
+        and parents[0] != event_base
+        and _git_is_ancestor(event_base, parents[0])
+    )
 
     api_pr = None
     if not event.get("pull_request"):
@@ -148,7 +188,9 @@ def main() -> None:
     else:
         lookup_error = ""
 
-    metadata = derive_provenance(event, checked_out, parents, api_pr)
+    metadata = derive_provenance(
+        event, checked_out, parents, api_pr, base_is_ancestor=base_is_ancestor
+    )
     if lookup_error:
         metadata["pr_metadata_source"] = f"github_api_lookup_failed_{lookup_error}"
 
