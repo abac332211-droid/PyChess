@@ -1,11 +1,15 @@
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from pychess_engine.constants import START_FEN
 from pychess_engine.position import Position, uci_to_move
 from tools.benchmark_opponent_tuning import (
     ALLOWED_PROFILE_FIELDS,
     CONFIRMATION_OPENINGS,
+    FINAL_CONFIRMATION_OPENINGS,
     _validate_stage_overrides,
+    run_experiment,
 )
 from tools.benchmark_opponent_strength import (
     OPENINGS,
@@ -42,6 +46,80 @@ class OpponentCalibrationTests(unittest.TestCase):
         confirmation_lines = {line for _, line in CONFIRMATION_OPENINGS}
         self.assertFalse(exploration_lines & confirmation_lines)
 
+    def test_final_confirmation_openings_are_legal_and_disjoint_from_both_prior_sets(self):
+        validate_openings(FINAL_CONFIRMATION_OPENINGS)
+        self.assertEqual(len(FINAL_CONFIRMATION_OPENINGS), 20)
+        all_sets = (OPENINGS, CONFIRMATION_OPENINGS, FINAL_CONFIRMATION_OPENINGS)
+        for index, left in enumerate(all_sets):
+            left_names = {name for name, _ in left}
+            left_lines = {line for _, line in left}
+            for right in all_sets[index + 1:]:
+                right_names = {name for name, _ in right}
+                right_lines = {line for _, line in right}
+                self.assertFalse(left_names & right_names)
+                self.assertFalse(left_lines & right_lines)
+
+    def test_final_confirmation_stage_runs_all_four_pairs_on_new_holdout(self):
+        profile = {
+            "depth": 3,
+            "multipv": 1,
+            "max_loss_cp": 0,
+            "mate_slack": 0,
+        }
+        overrides = {
+            1: {"depth": 2, "multipv": 5, "max_loss_cp": 300, "mate_slack": 4},
+            2: {"depth": 3, "multipv": 4, "max_loss_cp": 15, "mate_slack": 3},
+            3: dict(profile),
+            4: {"depth": 4, "multipv": 2, "max_loss_cp": 30, "mate_slack": 1},
+            5: {"depth": 5, "multipv": 1, "max_loss_cp": 0, "mate_slack": 0},
+        }
+        fake_report = {"summary": {"verdict": "INCONCLUSIVE"}}
+        with patch(
+            "tools.benchmark_opponent_tuning.run_calibration",
+            return_value=fake_report,
+        ) as run:
+            reports = run_experiment(
+                "confirm-final",
+                "l2-max-loss-15",
+                None,
+                overrides,
+                20,
+                20261216,
+                Path("unused-final-confirmation.json"),
+            )
+        self.assertEqual(len(reports), 4)
+        self.assertEqual(run.call_count, 4)
+        self.assertEqual(
+            [call.args[:3] for call in run.call_args_list],
+            [(1, 2, 20), (2, 3, 20), (3, 4, 20), (4, 5, 20)],
+        )
+        for call in run.call_args_list:
+            self.assertIs(call.kwargs["opening_set"], FINAL_CONFIRMATION_OPENINGS)
+            self.assertEqual(
+                call.kwargs["experiment"]["opening_set_id"],
+                "final-independent-confirmation-holdout-v2",
+            )
+            self.assertEqual(
+                call.kwargs["experiment"]["profile_overrides"]["2"]["max_loss_cp"],
+                15,
+            )
+
+    def test_final_confirmation_rejects_reduced_pair_count(self):
+        overrides = {
+            level: {
+                "depth": 2,
+                "multipv": 1,
+                "max_loss_cp": 0,
+                "mate_slack": 0,
+            }
+            for level in range(1, 6)
+        }
+        with self.assertRaises(ValueError):
+            run_experiment(
+                "confirm-final", "underpowered", None, overrides, 19, 1,
+                Path("unused-underpowered.json"),
+            )
+
     def test_level_tuning_stage_guards_freeze_the_correct_reference_profiles(self):
         complete = {key: 1 for key in ALLOWED_PROFILE_FIELDS}
         _validate_stage_overrides("explore-l2", {2: {"max_loss_cp": 120}})
@@ -51,6 +129,9 @@ class OpponentCalibrationTests(unittest.TestCase):
         })
         _validate_stage_overrides("explore-l5", {5: {"depth": 4}})
         _validate_stage_overrides("confirm", {
+            level: complete for level in range(1, 6)
+        })
+        _validate_stage_overrides("confirm-final", {
             level: complete for level in range(1, 6)
         })
         with self.assertRaises(ValueError):
