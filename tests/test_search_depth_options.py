@@ -55,6 +55,25 @@ class SearchDepthOptionTests(unittest.TestCase):
         self.assertTrue(reached["depthReached"])
         self.assertIsNone(reached["warning"])
 
+    def test_cancelled_selected_piece_result_does_not_receive_depth_warning(self):
+        stale = {"stale": True, "generation": 17}
+        result = annotate_depth_completion(stale, requested_depth=8)
+        self.assertIs(result, stale)
+        self.assertNotIn("requestedDepth", result)
+        self.assertNotIn("depthReached", result)
+        self.assertNotIn("warning", result)
+
+    @patch("educational_arrows.server.ENGINE.analyze_moves")
+    def test_selected_piece_api_keeps_cancelled_result_stale_without_depth_warning(self, mocked_analyze):
+        mocked_analyze.return_value = {"stale": True, "generation": 23}
+        result = analyze_payload({
+            "fen": START_FEN, "from": "e2", "depth": 8,
+            "clientId": "depth-cancel-test", "requestId": 1,
+        })
+        self.assertTrue(result["stale"])
+        self.assertNotIn("warning", result)
+        self.assertNotIn("depthReached", result)
+
     def test_depth_warning_preserves_existing_multipv_warning(self):
         result = annotate_depth_completion(
             {"depth": 6, "complete": False, "warning": "لم تكتمل مجموعة MultiPV."},
