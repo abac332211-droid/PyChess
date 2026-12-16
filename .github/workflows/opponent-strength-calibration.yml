@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - feat/opponent-levels-undo-2026-12-11
+      - ops/calibration-unbounded-auto-draw-2026-12-15
+      - integration/search-depth-opponent-calibration-2026-12-16
   workflow_dispatch:
     inputs:
       pair:
@@ -32,6 +34,9 @@ permissions:
 
 jobs:
   calibration:
+    # Keep this legacy bounded comparison on its original branch only.
+    # The integration branch runs the separate unbounded full-matrix job below.
+    if: github.ref == 'refs/heads/feat/opponent-levels-undo-2026-12-11'
     name: Paired-opening engine match
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -85,6 +90,40 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: opponent-calibration-${{ github.sha }}-${{ steps.parameters.outputs.pair }}
+          path: artifacts/opponent-calibration.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  full-matrix:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/ops/calibration-unbounded-auto-draw-2026-12-15' || github.ref == 'refs/heads/integration/search-depth-opponent-calibration-2026-12-16')
+    name: Full calibration ${{ matrix.pair }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ["1-2", "2-3", "3-4", "4-5"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned engine test dependencies
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Run full paired-opening calibration to automatic chess termination
+        run: |
+          python tools/benchmark_opponent_strength.py \
+            --pair "${{ matrix.pair }}" \
+            --pairs 20 \
+            --seed 20261209 \
+            --output artifacts/opponent-calibration.json
+      - name: Upload complete or checkpointed raw match log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opponent-calibration-${{ github.sha }}-${{ matrix.pair }}
           path: artifacts/opponent-calibration.json
           if-no-files-found: warn
           retention-days: 30
