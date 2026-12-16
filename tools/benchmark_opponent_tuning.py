@@ -19,6 +19,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from educational_arrows.server import OPPONENT_PROFILES
+from pychess_engine.constants import START_FEN
+from pychess_engine.position import Position, uci_to_move
 from tools.benchmark_opponent_strength import OPENINGS, run_calibration, validate_openings
 
 
@@ -52,14 +54,14 @@ FINAL_CONFIRMATION_OPENINGS = (
     ("ruy-lopez-early-d3-final", ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "g8f6", "d2d3", "f8c5")),
     ("italian-pianissimo-final", ("e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "d2d3", "d7d6", "c2c3")),
     ("two-knights-defence-final", ("e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6", "d2d3", "f8e7")),
-    ("scotch-four-knights-final", ("e2e4", "e7e5", "g1f3", "b8c6", "d2d4", "e5d4", "f3d4", "g8f6", "b1c3", "f8b4")),
+    ("scotch-four-knights-final", ("e2e4", "e7e5", "g1f3", "b8c6", "d2d4", "e5d4", "f3d4", "f8c5", "c1e3")),
     ("kings-gambit-accepted-final", ("e2e4", "e7e5", "f2f4", "e5f4", "g1f3", "g7g5", "f1c4", "g5g4", "d2d4")),
     ("queens-gambit-accepted-final", ("d2d4", "d7d5", "c2c4", "d5c4", "e2e3", "g8f6", "f1c4", "e7e6")),
     ("queens-gambit-exchange-final", ("d2d4", "d7d5", "c2c4", "e7e6", "b1c3", "g8f6", "c4d5", "e6d5")),
     ("catalan-closed-final", ("d2d4", "g8f6", "c2c4", "e7e6", "g2g3", "d7d5", "f1g2", "c7c6")),
-    ("grunfeld-exchange-final", ("d2d4", "g8f6", "c2c4", "g7g6", "b1c3", "d7d5", "c4d5", "f6d5", "e2e4", "d5c3")),
+    ("grunfeld-exchange-final", ("d2d4", "g8f6", "c2c4", "g7g6", "b1c3", "d7d5", "c1f4", "f8g7", "e2e3", "e8g8", "g1f3", "c7c5")),
     ("benko-gambit-final", ("d2d4", "g8f6", "c2c4", "c7c5", "d4d5", "b7b5", "c4b5", "a7a6", "b5a6")),
-    ("nimzo-indian-classical-final", ("d2d4", "g8f6", "c2c4", "e7e6", "b1c3", "f8b4", "e2e3", "e8g8", "f1d3")),
+    ("nimzo-indian-classical-final", ("d2d4", "g8f6", "c2c4", "e7e6", "b1c3", "f8b4", "d1c2", "e8g8", "a2a3", "b4c3", "c2c3")),
     ("bogo-indian-final", ("d2d4", "g8f6", "c2c4", "e7e6", "g1f3", "f8b4", "c1d2", "d8e7")),
     ("dutch-leningrad-final", ("d2d4", "f7f5", "g2g3", "g8f6", "f1g2", "g7g6", "g1f3", "f8g7", "e1g1")),
     ("english-symmetrical-final", ("c2c4", "c7c5", "b1c3", "b8c6", "g2g3", "g7g6", "f1g2", "f8g7")),
@@ -132,6 +134,22 @@ def _validate_stage_overrides(stage: str, overrides: dict[int, dict]) -> None:
         raise ValueError(f"Unknown stage: {stage}")
 
 
+def _opening_final_positions(openings):
+    """Return exact final FENs so holdouts cannot reuse a position via another move order."""
+    fingerprints = set()
+    for name, line in openings:
+        position = Position(START_FEN, strict_fen=True)
+        for token in line:
+            move = uci_to_move(position, token)
+            if move is None:
+                raise ValueError(
+                    f"Invalid opening {name!r} while computing final-position fingerprints: {token}"
+                )
+            position.make_move(move)
+        fingerprints.add(position.to_fen())
+    return fingerprints
+
+
 def run_experiment(
     stage: str,
     candidate_id: str,
@@ -194,6 +212,10 @@ def run_experiment(
             if left_lines & right_lines:
                 raise ValueError(
                     f"{left_name} and {right_name} reuse an identical UCI opening line"
+                )
+            if _opening_final_positions(left_data) & _opening_final_positions(right_data):
+                raise ValueError(
+                    f"{left_name} and {right_name} reach an identical final FEN"
                 )
 
     original = deepcopy(OPPONENT_PROFILES)
