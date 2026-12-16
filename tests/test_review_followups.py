@@ -130,6 +130,34 @@ class TestReviewFollowups(unittest.TestCase):
             reason["code"] == "promotion" for reason in explanation["reasons"]
         ))
 
+    def test_leaf_claim_is_optional_and_compared_with_opponent_continuation(self):
+        from unittest.mock import Mock
+
+        # Evaluation is from the child side-to-move perspective. If that side
+        # is winning, it continues and declines the draw claim. If losing, it
+        # takes the claim instead.
+        for child_score, expected_parent_score in ((180, -180), (-180, 0)):
+            with self.subTest(child_score=child_score):
+                pos = Mock()
+                pos.make_move.return_value = object()
+                pos.in_check.return_value = False
+                pos.has_legal_move.return_value = True
+                pos.is_insufficient_material.return_value = False
+                pos.is_fivefold_repetition.return_value = False
+                pos.halfmove = 0
+                pos.is_search_repetition.return_value = False
+                pos.has_draw_claim_option.return_value = True
+                pos.evaluate.return_value = child_score
+
+                searcher = Searcher(pos, TranspositionTable(1))
+                value = searcher._eval_best_evasion_leaf(
+                    [(0, 1, None)], ply=20, claim_available=False
+                )
+
+                self.assertEqual(value, expected_parent_score)
+                pos.evaluate.assert_called_once_with()
+                pos.unmake_move.assert_called_once()
+
     def test_ponderhit_and_search_timeout_share_one_time_control_lock(self):
         searcher = Searcher(
             Position(),
