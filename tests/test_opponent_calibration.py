@@ -97,6 +97,15 @@ class OpponentCalibrationTests(unittest.TestCase):
             [call.args[:3] for call in run.call_args_list],
             [(1, 2, 20), (2, 3, 20), (3, 4, 20), (4, 5, 20)],
         )
+        self.assertEqual(
+            [call.kwargs["checkpoint_path"].name for call in run.call_args_list],
+            [
+                "unused-final-confirmation-1-2.json",
+                "unused-final-confirmation-2-3.json",
+                "unused-final-confirmation-3-4.json",
+                "unused-final-confirmation-4-5.json",
+            ],
+        )
         for call in run.call_args_list:
             self.assertIs(call.kwargs["opening_set"], FINAL_CONFIRMATION_OPENINGS)
             self.assertEqual(
