@@ -9,6 +9,7 @@ from tools.benchmark_opponent_tuning import (
     CONFIRMATION_OPENINGS,
     FINAL_CONFIRMATION_OPENINGS,
     _validate_stage_overrides,
+    _opening_final_positions,
     run_experiment,
 )
 from tools.benchmark_opponent_strength import (
@@ -58,6 +59,9 @@ class OpponentCalibrationTests(unittest.TestCase):
                 right_lines = {line for _, line in right}
                 self.assertFalse(left_names & right_names)
                 self.assertFalse(left_lines & right_lines)
+                self.assertFalse(
+                    _opening_final_positions(left) & _opening_final_positions(right)
+                )
 
     def test_final_confirmation_stage_runs_all_four_pairs_on_new_holdout(self):
         profile = {
