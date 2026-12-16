@@ -195,6 +195,7 @@ public final class MainActivitySmokeTest {
                     "         analysisDepth: analysis.depth," +
                     "         analysisRequestedDepth: analysis.requestedDepth," +
                     "         analysisDepthReached: analysis.depthReached === true," +
+                    "         analysisDepthReachedConsistent: analysis.depthReached === (analysis.depth === analysis.requestedDepth)," +
                     "         analysisDepthWithinRange: Number.isInteger(analysis.depth) && analysis.depth >= 1 && analysis.depth <= 8," +
                     "         analysisDepthStatusHonest: analysis.depthReached === true || String(analysis.warning || '').includes('لم يصل البحث إلى العمق المطلوب')," +
                     "         analysisComplete: analysis.complete," +
@@ -259,6 +260,7 @@ public final class MainActivitySmokeTest {
             assertTrue("Expected a complete MultiPV root set at the returned depth: " + output, output.contains("\"complete\":true"));
             assertTrue("Expected the endpoint to report requested depth 8: " + output, output.contains("\"analysisRequestedDepth\":8"));
             assertTrue("Expected the completed depth to be within the supported range: " + output, output.contains("\"analysisDepthWithinRange\":true"));
+            assertTrue("Expected depthReached to exactly match requested and completed depth: " + output, output.contains("\"analysisDepthReachedConsistent\":true"));
             assertTrue("Expected requested-versus-completed depth to be reported honestly: " + output, output.contains("\"analysisDepthStatusHonest\":true"));
             assertTrue("Expected selected-piece MultiPV analysis to be complete at its reported depth: " + output, output.contains("\"analysisComplete\":true"));
             assertTrue("Expected a full-position best move: " + output, output.contains("\"bestMove\":\""));
