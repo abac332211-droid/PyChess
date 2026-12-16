@@ -1097,5 +1097,68 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(result["decision"], "draw_claim_available")
         self.assertTrue(result["claimOptions"])
 
+
+    def test_castling_explanations_cover_both_sides_for_both_colours(self):
+        cases = (
+            (
+                "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                "e1g1",
+                "الأبيض",
+            ),
+            (
+                "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                "e1c1",
+                "الأبيض",
+            ),
+            (
+                "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
+                "e8g8",
+                "الأسود",
+            ),
+            (
+                "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
+                "e8c8",
+                "الأسود",
+            ),
+        )
+
+        for fen, uci, side in cases:
+            with self.subTest(move=uci):
+                position = Position(fen, strict_fen=True)
+                original_fen = position.to_fen()
+                move = uci_to_move(position, uci)
+                self.assertIsNotNone(move, uci)
+
+                explanation = build_move_explanation(
+                    position, move, pv=[uci], depth=1
+                )
+
+                castling_reasons = [
+                    item for item in explanation["reasons"]
+                    if item["code"] == "castling"
+                ]
+                self.assertEqual(len(castling_reasons), 1)
+                self.assertIn("التبييت", castling_reasons[0]["text"])
+                self.assertIn(side + ":", explanation["description"])
+                self.assertIn("الملك", explanation["description"])
+                self.assertEqual(explanation["move"], uci)
+                self.assertEqual(position.to_fen(), original_fen)
+
+    def test_ordinary_king_move_is_not_misclassified_as_castling(self):
+        position = Position(
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e1f1")
+        self.assertIsNotNone(move)
+
+        explanation = build_move_explanation(position, move, pv=["e1f1"], depth=1)
+
+        self.assertFalse(any(
+            item["code"] == "castling"
+            for item in explanation["reasons"]
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
