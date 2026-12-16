@@ -146,7 +146,7 @@ class SyzygyManager:
                     finally:
                         pos.unmake_move(move, undo)
 
-                    if automatic is not None or claimable_after_move:
+                    if automatic is not None:
                         score = 0
                     else:
                         # probe_dtz is the correct public entry point for quiet
@@ -167,6 +167,13 @@ class SyzygyManager:
                             score = TABLEBASE_WIN_SCORE - distance
                         else:
                             score = -(TABLEBASE_WIN_SCORE - distance)
+
+                        # A claim belongs to the child side and is optional:
+                        # the child will take it only when continuing is worse.
+                        # Therefore it caps the root's score at zero; it must
+                        # not turn a tablebase loss for the root into a draw.
+                        if claimable_after_move:
+                            score = min(score, 0)
             except Exception:
                 return None, None
             finally:
