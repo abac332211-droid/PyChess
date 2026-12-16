@@ -283,7 +283,8 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
                 searcher.ponder_hit_event.wait()
             if searcher.superseded:
                 return
-            el = max(int((time.monotonic() - searcher.start) * 1000), 1)
+            start, _limit = searcher._time_control_snapshot()
+            el = max(int((time.monotonic() - start) * 1000), 1)
             print(f"info nodes {searcher.nodes} time {el}", file=output_stream)
             pm = f" ponder {move_to_uci(best_pv[1])}" if (engine.ponder and best and len(best_pv) > 1) else ""
             print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}", file=output_stream)
