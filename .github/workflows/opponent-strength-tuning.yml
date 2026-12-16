@@ -120,7 +120,11 @@ jobs:
 
   independent-confirmation:
     if: github.event_name == 'workflow_dispatch' && inputs.stage == 'confirm'
-    name: Independent confirmation (one pair per dispatch) ${{ inputs.pair }}
+    name: Independent confirmation ${{ matrix.pair }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ["1-2", "2-3", "3-4", "4-5"]
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -134,7 +138,7 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run frozen profiles on independent holdout openings
         env:
-          PAIR: ${{ inputs.pair }}
+          PAIR: ${{ matrix.pair }}
           OVERRIDES: ${{ inputs.overrides_json }}
           CANDIDATE_ID: ${{ inputs.candidate_id }}
         run: |
@@ -153,7 +157,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: opponent-confirmation-${{ inputs.pair }}-${{ github.sha }}
-          path: artifacts/confirmation-${{ inputs.pair }}.json
+          name: opponent-confirmation-${{ matrix.pair }}-${{ github.sha }}
+          path: artifacts/confirmation-${{ matrix.pair }}.json
           if-no-files-found: warn
           retention-days: 30
