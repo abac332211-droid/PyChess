@@ -190,11 +190,14 @@ class Searcher:
                     or self.pos.is_search_repetition(ply + 1)
                 ):
                     val = 0
-                elif self.pos.has_draw_claim_option(assume_nonterminal=True):
-                    # The child may claim by announcing its own next legal move.
-                    val = 0
                 elif opp_in_check:
+                    # Do not statically evaluate a checked side at the ply cap.
                     val = 0
+                elif self.pos.has_draw_claim_option(assume_nonterminal=True):
+                    # The child may claim, but is not forced to. Compare its
+                    # continuation score with the zero claim option from the
+                    # child's perspective, then negate back to the parent.
+                    val = -max(0, self.pos.evaluate())
                 else:
                     val = -self.pos.evaluate()
             finally:
