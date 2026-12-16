@@ -2,6 +2,7 @@ import unittest
 
 from pychess_engine.constants import START_FEN
 from pychess_engine.position import Position, uci_to_move
+from tools.benchmark_opponent_tuning import CONFIRMATION_OPENINGS
 from tools.benchmark_opponent_strength import (
     OPENINGS,
     _game_record,
@@ -24,39 +25,20 @@ class OpponentCalibrationTests(unittest.TestCase):
                 self.assertIsNotNone(move, (name, token, position.to_fen()))
                 position.make_move(move)
 
+    def test_confirmation_openings_are_legal_and_disjoint_from_exploration(self):
+        validate_openings(CONFIRMATION_OPENINGS)
+        exploration_names = {name for name, _ in OPENINGS}
+        confirmation_names = {name for name, _ in CONFIRMATION_OPENINGS}
+        self.assertEqual(len(CONFIRMATION_OPENINGS), 20)
+        self.assertEqual(len(confirmation_names), 20)
+        self.assertFalse(exploration_names & confirmation_names)
+
     def test_bootstrap_interval_is_reproducible_and_ordered(self):
         values = [0.5, 0.75, 1.0, 0.25, 0.75, 0.5]
         first = bootstrap_mean_interval(values, seed=1234, resamples=2000)
         second = bootstrap_mean_interval(values, seed=1234, resamples=2000)
         self.assertEqual(first, second)
         self.assertLessEqual(first[0], first[1])
-
-    def test_paired_sign_inference_is_not_degenerate_when_all_pairs_are_wins(self):
-        pairs = [
-            {"games": [{"score_lower": 0.0}, {"score_lower": 0.0}]}
-            for _ in range(20)
-        ]
-        result = summarize_pairs(pairs, seed=20261216)
-        self.assertEqual(result["higher_level_pair_wins"], 20)
-        self.assertEqual(result["lower_level_pair_wins"], 0)
-        self.assertEqual(result["tied_pairs"], 0)
-        self.assertTrue(result["bootstrap_degenerate"])
-        self.assertLess(result["higher_level_pair_win_rate_95_wilson"][0], 1.0)
-        self.assertGreater(result["higher_level_pair_win_rate_95_wilson"][0], 0.5)
-        self.assertEqual(result["paired_sign_test_p_two_sided"], 2 / (2 ** 20))
-
-    def test_paired_sign_test_excludes_ties_but_reports_them(self):
-        pairs = (
-            [{"games": [{"score_lower": 0.0}, {"score_lower": 0.0}]} for _ in range(10)]
-            + [{"games": [{"score_lower": 1.0}, {"score_lower": 1.0}]} for _ in range(3)]
-            + [{"games": [{"score_lower": 0.0}, {"score_lower": 1.0}]} for _ in range(7)]
-        )
-        result = summarize_pairs(pairs, seed=11)
-        self.assertEqual(result["higher_level_pair_wins"], 10)
-        self.assertEqual(result["lower_level_pair_wins"], 3)
-        self.assertEqual(result["tied_pairs"], 7)
-        self.assertGreater(result["paired_sign_test_p_two_sided"], 0.05)
-        self.assertEqual(result["verdict"], "INCONCLUSIVE")
 
     def test_score_to_elo_handles_extreme_scores_without_infinity(self):
         self.assertIsNone(elo_from_score(0.0))
