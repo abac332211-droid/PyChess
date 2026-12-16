@@ -146,7 +146,9 @@ def _opening_final_positions(openings):
                     f"Invalid opening {name!r} while computing final-position fingerprints: {token}"
                 )
             position.make_move(move)
-        fingerprints.add(position.to_fen())
+        # FEN's first four fields define the board/side/rights/EP state;
+        # move counters must not make a reused position look independent.
+        fingerprints.add(" ".join(position.to_fen().split()[:4]))
     return fingerprints
 
 
