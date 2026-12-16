@@ -188,5 +188,37 @@ class TestGameLifecycleRegressions(unittest.TestCase):
         ))
 
 
+    def test_play_payload_exposes_telemetry_for_regular_engine_reply(self):
+        telemetry = {
+            "nodes": 2345,
+            "nps": 45678,
+            "elapsedMs": 51,
+            "stopReason": "depth_reached",
+        }
+        with patch.object(
+            server.ENGINE, "best_move_for_level", return_value="g8f6"
+        ) as best_move:
+            with patch.object(
+                server.ENGINE, "clear_last_search_telemetry"
+            ) as clear_telemetry:
+                with patch.object(
+                    server.ENGINE, "last_search_telemetry", return_value=telemetry
+                ) as read_telemetry:
+                    result = server.play_payload({
+                        "fen": START_FEN,
+                        "history": None,
+                        "move": "g1f3",
+                        "depth": 2,
+                    })
+
+        best_move.assert_called_once()
+        clear_telemetry.assert_called_once()
+        read_telemetry.assert_called_once()
+        self.assertEqual(result["humanMove"], "g1f3")
+        self.assertEqual(result["engineMove"], "g8f6")
+        for field, expected in telemetry.items():
+            self.assertEqual(result[field], expected)
+
+
 if __name__ == "__main__":
     unittest.main()
