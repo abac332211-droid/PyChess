@@ -1146,7 +1146,11 @@ def request_identity(payload: dict):
 
 
 def annotate_depth_completion(result: dict, requested_depth: int) -> dict:
-    """Keep MultiPV-set completeness distinct from reaching the requested UCI depth."""
+    """Keep stale/cancelled requests separate from completed search results."""
+    if result.get("stale") is True:
+        # A cancelled or superseded search did not produce a user-facing depth
+        # result. Do not misreport its absent depth as depth 0.
+        return result
     actual_depth = result.get("depth")
     depth_reached = type(actual_depth) is int and actual_depth == requested_depth
     result["requestedDepth"] = requested_depth
