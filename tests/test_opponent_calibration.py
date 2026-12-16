@@ -31,6 +31,33 @@ class OpponentCalibrationTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertLessEqual(first[0], first[1])
 
+    def test_paired_sign_inference_is_not_degenerate_when_all_pairs_are_wins(self):
+        pairs = [
+            {"games": [{"score_lower": 0.0}, {"score_lower": 0.0}]}
+            for _ in range(20)
+        ]
+        result = summarize_pairs(pairs, seed=20261216)
+        self.assertEqual(result["higher_level_pair_wins"], 20)
+        self.assertEqual(result["lower_level_pair_wins"], 0)
+        self.assertEqual(result["tied_pairs"], 0)
+        self.assertTrue(result["bootstrap_degenerate"])
+        self.assertLess(result["higher_level_pair_win_rate_95_wilson"][0], 1.0)
+        self.assertGreater(result["higher_level_pair_win_rate_95_wilson"][0], 0.5)
+        self.assertEqual(result["paired_sign_test_p_two_sided"], 2 / (2 ** 20))
+
+    def test_paired_sign_test_excludes_ties_but_reports_them(self):
+        pairs = (
+            [{"games": [{"score_lower": 0.0}, {"score_lower": 0.0}]} for _ in range(10)]
+            + [{"games": [{"score_lower": 1.0}, {"score_lower": 1.0}]} for _ in range(3)]
+            + [{"games": [{"score_lower": 0.0}, {"score_lower": 1.0}]} for _ in range(7)]
+        )
+        result = summarize_pairs(pairs, seed=11)
+        self.assertEqual(result["higher_level_pair_wins"], 10)
+        self.assertEqual(result["lower_level_pair_wins"], 3)
+        self.assertEqual(result["tied_pairs"], 7)
+        self.assertGreater(result["paired_sign_test_p_two_sided"], 0.05)
+        self.assertEqual(result["verdict"], "INCONCLUSIVE")
+
     def test_score_to_elo_handles_extreme_scores_without_infinity(self):
         self.assertIsNone(elo_from_score(0.0))
         self.assertIsNone(elo_from_score(1.0))

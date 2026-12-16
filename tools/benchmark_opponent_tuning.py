@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Exploratory and independent-confirmation calibration for opponent profiles.
+
+This tool changes profiles only in its own process. It never edits production
+profile constants or source files. Exploration uses the original 20 openings;
+confirmation uses a separate, predeclared 20-opening holdout set.
+"""
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from educational_arrows.server import OPPONENT_PROFILES
+from tools.benchmark_opponent_strength import OPENINGS, run_calibration, validate_openings
+
+
+CONFIRMATION_OPENINGS = (
+    ("catalan-holdout", ("d2d4", "g8f6", "c2c4", "e7e6", "g2g3", "d7d5", "f1g2", "f8e7", "g1f3", "e8g8")),
+    ("grunfeld-holdout", ("d2d4", "g8f6", "c2c4", "g7g6", "b1c3", "d7d5", "c4d5", "f6d5", "e2e4", "d5c3")),
+    ("benoni-holdout", ("d2d4", "g8f6", "c2c4", "c7c5", "d4d5", "e7e6", "b1c3", "e6d5", "c4d5", "d7d6")),
+    ("kings-gambit-holdout", ("e2e4", "e7e5", "f2f4", "e5f4", "g1f3", "g7g5", "h2h4", "g5g4", "f3e5")),
+    ("evans-gambit-holdout", ("e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "b2b4", "c5b4", "c2c3", "b4a5")),
+    ("spanish-exchange-holdout", ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5c6", "d7c6", "e1g1")),
+    ("sicilian-taimanov-holdout", ("e2e4", "c7c5", "g1f3", "e7e6", "d2d4", "c5d4", "f3d4", "b8c6", "b1c3", "d8c7")),
+    ("sicilian-dragon-holdout", ("e2e4", "c7c5", "g1f3", "d7d6", "d2d4", "c5d4", "f3d4", "g8f6", "b1c3", "g7g6")),
+    ("alekhine-holdout", ("e2e4", "g8f6", "e4e5", "f6d5", "d2d4", "d7d6", "c2c4", "d5b6", "f2f4")),
+    ("modern-defense-holdout", ("e2e4", "g7g6", "d2d4", "f8g7", "b1c3", "d7d6", "c1e3", "a7a6", "d1d2", "b7b5")),
+    ("owen-defense-holdout", ("e2e4", "b7b6", "d2d4", "c8b7", "b1c3", "e7e6", "f1d3", "c7c5", "g1f3")),
+    ("trompowsky-holdout", ("d2d4", "g8f6", "c1g5", "f6e4", "g5h4", "c7c5", "f2f3", "d8a5", "c2c3", "e4f6")),
+    ("colle-holdout", ("d2d4", "d7d5", "g1f3", "g8f6", "e2e3", "e7e6", "f1d3", "c7c5", "b2b3")),
+    ("stonewall-holdout", ("d2d4", "d7d5", "c2c4", "e7e6", "b1c3", "c7c6", "g1f3", "f7f5")),
+    ("tarrasch-holdout", ("d2d4", "d7d5", "c2c4", "e7e6", "b1c3", "c7c5", "c4d5", "e6d5")),
+    ("birds-holdout", ("f2f4", "d7d5", "g1f3", "g7g6", "e2e3", "f8g7", "f1e2", "g8f6", "e1g1")),
+    ("reti-holdout", ("g1f3", "d7d5", "c2c4", "e7e6", "g2g3", "g8f6", "f1g2", "f8e7", "e1g1")),
+    ("budapest-holdout", ("d2d4", "g8f6", "c2c4", "e7e5", "d4e5", "f6g4", "g1f3", "b8c6")),
+    ("ponziani-holdout", ("e2e4", "e7e5", "g1f3", "b8c6", "c2c3", "g8f6", "d2d4", "f6e4", "d4d5")),
+    ("center-game-holdout", ("e2e4", "e7e5", "d2d4", "e5d4", "d1d4", "b8c6", "d4e3", "g8f6", "b1c3")),
+)
+
+ALLOWED_PROFILE_FIELDS = {"depth", "multipv", "max_loss_cp", "mate_slack"}
+EXPECTED_PAIR_BY_STAGE = {
+    "explore-l2": "2-3",
+    "explore-l1": "1-2",
+    "explore-l5": "4-5",
+}
+
+
+def _parse_overrides(raw: str) -> dict[int, dict]:
+    try:
+        decoded = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid --overrides-json: {exc}") from exc
+    if not isinstance(decoded, dict):
+        raise ValueError("Profile overrides must be a JSON object keyed by level")
+    result = {}
+    for raw_level, values in decoded.items():
+        if not isinstance(raw_level, str) or not raw_level.isdigit():
+            raise ValueError("Profile override keys must be levels 1..5 as strings")
+        level = int(raw_level)
+        if level not in OPPONENT_PROFILES or not isinstance(values, dict) or not values:
+            raise ValueError(f"Invalid override for opponent level {raw_level}")
+        unknown = set(values) - ALLOWED_PROFILE_FIELDS
+        if unknown:
+            raise ValueError(f"Unsupported profile fields for level {level}: {sorted(unknown)}")
+        normalized = {}
+        for key, value in values.items():
+            if type(value) is not int:
+                raise ValueError(f"{key} for level {level} must be an integer")
+            if key in ("depth", "multipv") and not 1 <= value <= 8:
+                raise ValueError(f"{key} for level {level} must be between 1 and 8")
+            if key == "max_loss_cp" and not 0 <= value <= 1000:
+                raise ValueError("max_loss_cp must be between 0 and 1000")
+            if key == "mate_slack" and not 0 <= value <= 10:
+                raise ValueError("mate_slack must be between 0 and 10")
+            normalized[key] = value
+        result[level] = normalized
+    return result
+
+
+def run_experiment(
+    stage: str,
+    candidate_id: str,
+    pair: str | None,
+    overrides: dict[int, dict],
+    pairs: int,
+    seed: int,
+    output: Path,
+) -> list[dict]:
+    if stage not in (*EXPECTED_PAIR_BY_STAGE, "confirm"):
+        raise ValueError(f"Unknown stage: {stage}")
+    if stage == "confirm":
+        if pairs != len(CONFIRMATION_OPENINGS):
+            raise ValueError(
+                f"Confirmation requires all {len(CONFIRMATION_OPENINGS)} holdout pairs"
+            )
+        if set(overrides) != {1, 2, 3, 4, 5}:
+            raise ValueError("Confirmation overrides must snapshot all five final profiles")
+        for level in range(1, 6):
+            if set(overrides[level]) != ALLOWED_PROFILE_FIELDS:
+                raise ValueError(f"Confirmation must specify all four fields for level {level}")
+        pairs_to_run = ("1-2", "2-3", "3-4", "4-5") if pair is None else (pair,)
+        opening_set = CONFIRMATION_OPENINGS
+        opening_set_id = "independent-confirmation-holdout-v1"
+    else:
+        expected_pair = EXPECTED_PAIR_BY_STAGE[stage]
+        if pair != expected_pair:
+            raise ValueError(f"{stage} must compare pair {expected_pair}")
+        if not 2 <= pairs <= len(OPENINGS):
+            raise ValueError("Exploration pairs must be between 2 and 20")
+        opening_set = OPENINGS
+        opening_set_id = "exploration-legacy-openings-v1"
+        pairs_to_run = (expected_pair,)
+
+    validate_openings(OPENINGS)
+    validate_openings(CONFIRMATION_OPENINGS)
+    exploratory_names = {name for name, _ in OPENINGS}
+    holdout_names = {name for name, _ in CONFIRMATION_OPENINGS}
+    if exploratory_names & holdout_names:
+        raise ValueError("Exploration and confirmation opening names overlap")
+
+    original = deepcopy(OPPONENT_PROFILES)
+    try:
+        for level, values in overrides.items():
+            OPPONENT_PROFILES[level].update(values)
+        reports = []
+        for pair_text in pairs_to_run:
+            lower, higher = (int(part) for part in pair_text.split("-"))
+            pair_output = (
+                output.parent / f"{output.stem}-{pair_text}{output.suffix}"
+                if stage == "confirm" and pair is None else output
+            )
+            experiment = {
+                "stage": stage,
+                "candidate_id": candidate_id,
+                "profile_overrides": {
+                    str(level): dict(values) for level, values in sorted(overrides.items())
+                },
+                "opening_set_id": opening_set_id,
+                "opening_set_sha256": hashlib.sha256(
+                    json.dumps(opening_set, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                ).hexdigest(),
+            }
+            report = run_calibration(
+                lower, higher, pairs, seed, None,
+                checkpoint_path=pair_output,
+                opening_set=opening_set,
+                experiment=experiment,
+            )
+            reports.append(report)
+        return reports
+    finally:
+        for level in OPPONENT_PROFILES:
+            OPPONENT_PROFILES[level].clear()
+            OPPONENT_PROFILES[level].update(original[level])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", required=True, choices=(
+        "explore-l2", "explore-l1", "explore-l5", "confirm",
+    ))
+    parser.add_argument("--candidate-id", default="manual-candidate")
+    parser.add_argument("--pair", choices=("1-2", "2-3", "3-4", "4-5"))
+    parser.add_argument("--overrides-json", required=True)
+    parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=20261216)
+    parser.add_argument("--output", type=Path, default=Path("artifacts/opponent-tuning.json"))
+    args = parser.parse_args()
+    try:
+        overrides = _parse_overrides(args.overrides_json)
+        reports = run_experiment(
+            args.stage, args.candidate_id, args.pair, overrides,
+            args.pairs, args.seed, args.output,
+        )
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        print(f"Tuning experiment failed closed: {exc}", file=sys.stderr)
+        return 2
+
+    for report in reports:
+        print(json.dumps(report["summary"], ensure_ascii=False, indent=2), flush=True)
+    return 0 if all(report["summary"]["verdict"] != "INCOMPLETE" for report in reports) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
