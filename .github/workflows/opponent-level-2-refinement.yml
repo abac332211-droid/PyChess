@@ -32,6 +32,8 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -42,7 +44,13 @@ jobs:
       - name: Verify exact main parent and frozen reference profiles
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = "92eaacb1125b299839c52726c1f679a4c269eb4b"
+          BASE_SHA="92eaacb1125b299839c52726c1f679a4c269eb4b"
+          git cat-file -e "${BASE_SHA}^{commit}"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code "$BASE_SHA" HEAD -- \\
+            educational_arrows/server.py \\
+            tools/benchmark_opponent_strength.py \\
+            tools/benchmark_opponent_tuning.py
           python - <<'PY'
           from educational_arrows.server import OPPONENT_PROFILES
 
