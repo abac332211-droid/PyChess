@@ -219,6 +219,8 @@ def _move_description(position: Position, move: tuple) -> tuple[str, bool, bool]
             )
         else:
             action = f"يأخذ {PIECE_NAMES[captured]} على {to_square}"
+        if promotion:
+            action += f" ويرقّي البيدق إلى {PIECE_NAMES[promotion]}"
     elif promotion:
         action = f"يرقّي البيدق إلى {PIECE_NAMES[promotion]} على {to_square}"
     else:
