@@ -918,7 +918,12 @@ async function analyzeSelected() {
     }
     state.moves = result.moves || [];
     $("move-count").textContent = String(state.moves.length);
-    $("analysis-depth").textContent = "عمق " + result.depth;
+    const actualAnalysisDepth = Number.isInteger(result.depth) ? result.depth : 0;
+    const requestedAnalysisDepth = Number.isInteger(result.requestedDepth)
+      ? result.requestedDepth : actualAnalysisDepth;
+    $("analysis-depth").textContent = requestedAnalysisDepth !== actualAnalysisDepth
+      ? "عمق فعلي " + actualAnalysisDepth + " / مطلوب " + requestedAnalysisDepth
+      : "عمق " + actualAnalysisDepth;
     if (result.warning) {
       $("analysis-warning").textContent = result.warning;
       $("analysis-warning").hidden = false;
@@ -926,9 +931,12 @@ async function analyzeSelected() {
     if (state.moves.length) {
       renderMoveList();
       showMove(state.moves[0].uci);
-      $("status").textContent = result.complete
-        ? "عُثر على " + formatMoveCount(result.legalMoveCount)
-        : "أظهر المحرك نتائج جزئية غير مكتملة؛ لا تعتمدها تصنيفًا نهائيًا.";
+      $("status").textContent = !result.complete
+        ? "أظهر المحرك مجموعة MultiPV جزئية؛ لا تعتمدها تصنيفًا نهائيًا."
+        : result.depthReached === false
+          ? "اكتملت مقارنة النقلات عند العمق الفعلي " + actualAnalysisDepth
+            + "، لكن العمق المطلوب " + requestedAnalysisDepth + " لم يكتمل."
+          : "عُثر على " + formatMoveCount(result.legalMoveCount);
     } else {
       $("move-list").className = "move-list empty";
       $("move-list").textContent = result.complete

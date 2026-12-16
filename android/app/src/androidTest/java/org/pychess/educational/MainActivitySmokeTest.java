@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @RunWith(AndroidJUnit4.class)
 public final class MainActivitySmokeTest {
     private static final long WEB_STARTUP_TIMEOUT_SECONDS = 300;
-    private static final long ENGINE_API_TIMEOUT_SECONDS = 180;
+    private static final long ENGINE_API_TIMEOUT_SECONDS = 300;
     // Hosted TCG emulators can pause the WebView renderer under CPU pressure.
     // Each logical probe uses one overall deadline; individual callbacks must
     // not introduce a shorter timeout that defeats that deadline.
@@ -163,7 +163,7 @@ public final class MainActivitySmokeTest {
                     " const analysisResponse = await fetch('/api/analyze', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
-                    "   body: JSON.stringify({fen, history: [], from: 'e2', depth: 1," +
+                    "   body: JSON.stringify({fen, history: [], from: 'e2', depth: 8," +
                     "     clientId: 'android-emulator-smoke', requestId: 1})" +
                     " });" +
                     " const analysis = await analysisResponse.json();" +
@@ -192,6 +192,13 @@ public final class MainActivitySmokeTest {
                     "         legalMoveUci: Array.isArray(legal.moves) ? legal.moves.map(move => move.uci) : []," +
                     "         legalMoveCount: analysis.legalMoveCount," +
                     "         complete: analysis.complete," +
+                    "         analysisDepth: analysis.depth," +
+                    "         analysisRequestedDepth: analysis.requestedDepth," +
+                    "         analysisDepthReached: analysis.depthReached === true," +
+                    "         analysisDepthReachedConsistent: analysis.depthReached === (analysis.depth === analysis.requestedDepth)," +
+                    "         analysisDepthWithinRange: Number.isInteger(analysis.depth) && analysis.depth >= 1 && analysis.depth <= 8," +
+                    "         analysisDepthStatusHonest: analysis.depthReached === true || String(analysis.warning || '').includes('لم يصل البحث إلى العمق المطلوب')," +
+                    "         analysisComplete: analysis.complete," +
                     "         bestMoveHttpStatus: bestMoveResponse.status," +
                     "         bestMoveError: bestMove.error || null," +
                     "         bestMoveDetail: bestMove.detail || null," +
@@ -250,7 +257,12 @@ public final class MainActivitySmokeTest {
             assertTrue("Selected-piece analysis endpoint failed: " + output, output.contains("\"analysisOk\":true"));
             assertTrue("Legal endpoint did not return both e2 pawn moves: " + output, output.contains("\"legalMoveCountFromApi\":2"));
             assertTrue("Expected both legal pawn moves from analysis: " + output, output.contains("\"legalMoveCount\":2"));
-            assertTrue("Expected a completed engine analysis: " + output, output.contains("\"complete\":true"));
+            assertTrue("Expected a complete MultiPV root set at the returned depth: " + output, output.contains("\"complete\":true"));
+            assertTrue("Expected the endpoint to report requested depth 8: " + output, output.contains("\"analysisRequestedDepth\":8"));
+            assertTrue("Expected the completed depth to be within the supported range: " + output, output.contains("\"analysisDepthWithinRange\":true"));
+            assertTrue("Expected depthReached to exactly match requested and completed depth: " + output, output.contains("\"analysisDepthReachedConsistent\":true"));
+            assertTrue("Expected requested-versus-completed depth to be reported honestly: " + output, output.contains("\"analysisDepthStatusHonest\":true"));
+            assertTrue("Expected selected-piece MultiPV analysis to be complete at its reported depth: " + output, output.contains("\"analysisComplete\":true"));
             assertTrue("Expected a full-position best move: " + output, output.contains("\"bestMove\":\""));
             assertTrue("Expected a verified two-line comparison: " + output, output.contains("\"comparisonAvailable\":true"));
             assertTrue("Expected MultiPV comparison: " + output, output.contains("\"comparisonMethod\":\"MultiPV\""));
@@ -274,13 +286,17 @@ public final class MainActivitySmokeTest {
                     " reset.click();" +
                     " const depth = document.getElementById('depth');" +
                     " if (!depth) return 'depth-unavailable';" +
-                    " depth.value = '2';" +
-                    " if (depth.value !== '2') return 'depth-option-unavailable';" +
+                    " depth.value = '8';" +
+                    " if (depth.value !== '8') return 'depth-option-unavailable';" +
+                    " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
+                    " const depthEightSelectable = depth.value === '8';" +
+                    " depth.value = '3';" +
+                    " if (depth.value !== '3') return 'default-depth-unavailable';" +
                     " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
                     " const button = document.getElementById('best-move-button');" +
                     " if (!button || button.disabled) return 'button-unavailable';" +
                     " button.click();" +
-                    " return 'clicked';" +
+                    " return depthEightSelectable ? 'clicked:depth8-selectable:search3' : 'depth8-not-selectable';" +
                     "})()",
                     value -> {
                         uiClickResult.set(value == null ? "" : value);
@@ -294,7 +310,7 @@ public final class MainActivitySmokeTest {
                 uiClickCompleted, "best-move button click", activity, uiClickDeadline
             );
             assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
-                uiClickResult.get().contains("clicked"));
+                uiClickResult.get().contains("clicked:depth8-selectable:search3"));
 
             long uiDeadline = System.nanoTime()
                 + TimeUnit.SECONDS.toNanos(UI_RENDER_TIMEOUT_SECONDS);
@@ -328,18 +344,23 @@ public final class MainActivitySmokeTest {
                         " const arabic = !!(panel && panel.innerText.includes('النقلة المختارة'));" +
                         " const flags = [selected, comparison, explanation, markerMatches, markerOnly, arabic]" +
                         "   .map(value => value ? '1' : '0').join('');" +
+                        " const metrics = panel ? panel.querySelectorAll('.best-move-metrics strong') : [];" +
+                        " const actualDepth = metrics.length > 1 ? String(metrics[1].innerText || '').trim() : '';" +
+                        " const actualDepthNumber = Number(actualDepth);" +
+                        " const sourceText = panel && panel.querySelector('.best-move-source') ? String(panel.querySelector('.best-move-source').innerText || '') : '';" +
+                        " const warningNode = panel ? panel.querySelector('.best-move-warning') : null;" +
+                        " const targetWarning = !!(warningNode && String(warningNode.innerText || '').includes('لم يصل البحث إلى العمق المطلوب'));" +
                         " const status = document.getElementById('status');" +
                         " const button = document.getElementById('best-move-button');" +
                         " const snapshot = JSON.stringify({" +
                         "   panelText: panel ? String(panel.innerText || '').slice(0, 500) : 'missing-panel'," +
-                        "   bestMoveUci, expectedDestination, actualDestination," +
-                        "   markerMarkup: target ? target.outerHTML : null," +
-                        "   layerChildCount: layer ? layer.children.length : null," +
                         "   statusText: status ? String(status.innerText || '').slice(0, 300) : 'missing-status'," +
                         "   buttonDisabled: button ? button.disabled : null," +
                         "   readyState: document.readyState" +
                         " });" +
-                        " return flags === '111111' ? 'READY:' + flags : 'PENDING:' + flags + ':' + snapshot;" +
+                        " const requestedDepth = sourceText.includes('عمق مطلوب 3');" +
+                        " const depthStatusHonest = Number.isInteger(actualDepthNumber) && actualDepthNumber >= 1 && actualDepthNumber <= 3 && (actualDepthNumber === 3 || targetWarning);" +
+                        " return flags === '111111' && requestedDepth && depthStatusHonest ? 'READY:' + flags + ':actual=' + actualDepth + ':requested=3:warning=' + targetWarning : 'PENDING:' + flags + ':actual=' + actualDepth + ':requested=' + requestedDepth + ':warning=' + targetWarning + ':' + snapshot;" +
                         "})()",
                         value -> {
                             uiState.set(value == null ? "" : value);
@@ -350,13 +371,13 @@ public final class MainActivitySmokeTest {
                 awaitWebViewCallback(
                     uiProbeCompleted, "Arabic best-move UI probe", activity, uiDeadline
                 );
-                if (uiState.get().contains("READY:11111")) break;
+                if (uiState.get().contains("READY:111111:actual=") && uiState.get().contains(":requested=3:warning=")) break;
                 Thread.sleep(250);
             }
             assertTrue(
                 "The real Android UI did not render the move, Arabic explanation, " +
-                    "MultiPV comparison, and the exact destination-only best-move circle: " + uiState.get(),
-                uiState.get().contains("READY:111111")
+                    "MultiPV comparison, exact destination-only best-move circle, and honest requested/completed depth reporting: " + uiState.get(),
+                uiState.get().contains("READY:111111:actual=") && uiState.get().contains(":requested=3:warning=")
             );
 
             // Exercise the actual renderer-death callback, rather than assuming

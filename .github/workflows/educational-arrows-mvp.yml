@@ -9,6 +9,7 @@ on:
       - hardening/release-acceptance-gates-2026-12-08
       - feat/opponent-levels-undo-2026-12-11
       - research/engine-ab-baseline-2026-12-14
+      - feature/search-depth-8-2026-12-14
   pull_request:
     branches:
       - main

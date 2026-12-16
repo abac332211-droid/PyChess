@@ -1,12 +1,16 @@
 name: Android APK and emulator validation
 
 on:
+  push:
+    branches:
+      - feature/search-depth-8-2026-12-14
   pull_request:
     branches:
       - main
       - fix/strict-fen-bounded-uci-stop-2026-12-11
       - feat/opponent-levels-undo-2026-12-11
       - fix/stale-claim-process-reaping-2026-12-11
+      - hardening-http-admission-and-storage-2026-12-12
   workflow_dispatch:
 
 permissions:
