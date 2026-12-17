@@ -16,6 +16,64 @@ CURRENT_VALUES_EG = dict(PIECE_VALUES_EG)
 CURRENT_PST_MG = {k: v[:] for k, v in PST_MG.items()}
 CURRENT_PST_EG = {k: v[:] for k, v in PST_EG.items()}
 
+# Passed pawns gain value as they approach promotion. The tables are deliberately
+# modest and separate for middlegame/endgame; their playing-strength effect must
+# still be established by the repository's paired A/B match protocol.
+PASSED_PAWN_BONUS_MG_CP = (0, 4, 8, 16, 28, 48, 80)
+PASSED_PAWN_BONUS_EG_CP = (0, 8, 16, 32, 55, 90, 150)
+
+
+def _passed_pawn_bonus(board):
+    """Return white-relative MG/EG passed-pawn bonuses in centipawns.
+
+    A pawn is passed only when no opposing pawn is ahead of it on the same or
+    an adjacent file. Rows use this engine's a8=0 ... h1=63 board layout.
+    File occupancy is represented by one 8-bit row mask per file to keep this
+    feature inexpensive in the evaluation hot path.
+    """
+    white_pawns_by_file = [0] * 8
+    black_pawns_by_file = [0] * 8
+    for square, piece in enumerate(board):
+        if piece == ".":
+            continue
+        row, file_index = divmod(square, 8)
+        if piece == "P":
+            white_pawns_by_file[file_index] |= 1 << row
+        elif piece == "p":
+            black_pawns_by_file[file_index] |= 1 << row
+
+    mg_bonus = 0
+    eg_bonus = 0
+    for square, piece in enumerate(board):
+        if piece not in ("P", "p"):
+            continue
+        row, file_index = divmod(square, 8)
+        if piece == "P":
+            enemy_files = black_pawns_by_file
+            ahead_rows = (1 << row) - 1
+            advancement = 6 - row
+            sign = 1
+        else:
+            enemy_files = white_pawns_by_file
+            ahead_rows = 0xFF ^ ((1 << (row + 1)) - 1)
+            advancement = row - 1
+            sign = -1
+
+        blocked = False
+        for enemy_file in range(max(0, file_index - 1), min(7, file_index + 1) + 1):
+            if enemy_files[enemy_file] & ahead_rows:
+                blocked = True
+                break
+        if blocked:
+            continue
+
+        advancement = max(0, min(6, advancement))
+        mg_bonus += sign * PASSED_PAWN_BONUS_MG_CP[advancement]
+        eg_bonus += sign * PASSED_PAWN_BONUS_EG_CP[advancement]
+
+    return mg_bonus, eg_bonus
+
+
 VERIFY_FENS = [
     START_FEN,
     "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
@@ -84,6 +142,9 @@ def evaluate_position(pos):
         else:
             smg -= vmg
             seg -= veg
+    passed_mg, passed_eg = _passed_pawn_bonus(b)
+    smg += passed_mg
+    seg += passed_eg
     raw_score = mg * smg + eg * seg
     if not math.isfinite(raw_score) or abs(raw_score) > MAX_STATIC_EVAL_CP:
         raise ValueError("Static evaluation is non-finite or outside safe bounds")
@@ -309,5 +370,37 @@ def verify_tapered_eval(pos_cls, fen, tolerance=1.0):
             vmg = CURRENT_VALUES_MG[ch] + CURRENT_PST_MG[ch][idx]
             veg = CURRENT_VALUES_EG[ch] + CURRENT_PST_EG[ch][idx]
         sw += sign * (mg * vmg + eg * veg)
+
+    # Independent python-chess reference for the passed-pawn feature.
+    white_passed_mg = white_passed_eg = 0
+    black_passed_mg = black_passed_eg = 0
+    black_pawns = tuple(b.pieces(chess.PAWN, chess.BLACK))
+    white_pawns = tuple(b.pieces(chess.PAWN, chess.WHITE))
+    for square in white_pawns:
+        file_index = chess.square_file(square)
+        rank_index = chess.square_rank(square)
+        challenged = any(
+            abs(chess.square_file(enemy) - file_index) <= 1
+            and chess.square_rank(enemy) > rank_index
+            for enemy in black_pawns
+        )
+        if not challenged:
+            advancement = max(0, min(6, rank_index - 1))
+            white_passed_mg += PASSED_PAWN_BONUS_MG_CP[advancement]
+            white_passed_eg += PASSED_PAWN_BONUS_EG_CP[advancement]
+    for square in black_pawns:
+        file_index = chess.square_file(square)
+        rank_index = chess.square_rank(square)
+        challenged = any(
+            abs(chess.square_file(enemy) - file_index) <= 1
+            and chess.square_rank(enemy) < rank_index
+            for enemy in white_pawns
+        )
+        if not challenged:
+            advancement = max(0, min(6, 6 - rank_index))
+            black_passed_mg += PASSED_PAWN_BONUS_MG_CP[advancement]
+            black_passed_eg += PASSED_PAWN_BONUS_EG_CP[advancement]
+    sw += mg * (white_passed_mg - black_passed_mg)
+    sw += eg * (white_passed_eg - black_passed_eg)
     diff = abs(e_white - sw)
     return diff <= tolerance, (e_white, sw, diff)
