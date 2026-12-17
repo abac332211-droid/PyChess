@@ -1487,13 +1487,23 @@ def main():
             assert in_play_analysis["bestMoveResult"]["uci"], in_play_analysis
             assert in_play_analysis["fen"] == start_fen, in_play_analysis
             assert in_play_analysis["history"] == [], in_play_analysis
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
+            arrow_endpoints = page.locator("#best-move-layer .best-move-arrow").evaluate(
+                "(element) => ({from: element.dataset.from, to: element.dataset.to})"
+            )
+            assert arrow_endpoints == {
+                "from": in_play_analysis["bestMoveResult"]["from"],
+                "to": in_play_analysis["bestMoveResult"]["to"],
+            }, (arrow_endpoints, in_play_analysis)
             assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
             evidence["best_move_analysis_during_play"] = {
                 "separate_button_visible": True,
                 "board_fen_unchanged": True,
                 "history_unchanged": True,
-                "recommendation_destination_circle_visible": True,
+                "recommendation_directional_arrow_visible": True,
+                "origin_and_destination_marked": True,
                 "depth_selector_visible": True
             }
             page.locator("#opponent-level").select_option("1")
@@ -1544,14 +1554,24 @@ def main():
             restored_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert restored_analysis["fen"] == start_fen, restored_analysis
             assert restored_analysis["history"] == [], restored_analysis
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
+            restored_arrow_endpoints = page.locator(
+                "#best-move-layer .best-move-arrow"
+            ).evaluate("(element) => ({from: element.dataset.from, to: element.dataset.to})")
+            assert restored_arrow_endpoints == {
+                "from": restored_analysis["bestMoveResult"]["from"],
+                "to": restored_analysis["bestMoveResult"]["to"],
+            }, (restored_arrow_endpoints, restored_analysis)
             evidence["best_move_analysis_after_play_restore"] = {
                 "panel_visible": True,
                 "depth_control_visible": True,
                 "board_title_correct": True,
                 "board_fen_unchanged": True,
                 "history_unchanged": True,
-                "recommendation_destination_circle_visible": True
+                "recommendation_directional_arrow_visible": True,
+                "origin_and_destination_marked": True
             }
             evidence["undo_full_turn_restores_position_history_and_level"] = True
             evidence["undo_full_turn_survives_reload"] = True
