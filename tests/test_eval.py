@@ -134,6 +134,14 @@ class TestEval(unittest.TestCase):
             score = pos.evaluate()
             self.assertLessEqual(abs(score), eval_mod.MAX_STATIC_EVAL_CP)
             self.assertLess(abs(score), 99000)
+
+            # A deliberately adversarial board with 62 same-colour pawns makes
+            # every pawn a passed pawn under the file/rank definition. The new
+            # feature must still remain below the mate-score band.
+            pos.board = ["P"] * 62 + ["K", "k"]
+            passed_score = pos.evaluate()
+            self.assertLessEqual(abs(passed_score), eval_mod.MAX_STATIC_EVAL_CP)
+            self.assertLess(abs(passed_score), 99000)
         finally:
             (
                 eval_mod.CURRENT_VALUES_MG,
