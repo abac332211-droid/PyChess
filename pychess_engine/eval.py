@@ -380,8 +380,7 @@ def verify_tapered_eval(pos_cls, fen, tolerance=1.0):
         file_index = chess.square_file(square)
         rank_index = chess.square_rank(square)
         challenged = any(
-            abs(chess.square_file(enemy)) <= 1 + file_index
-            and abs(chess.square_file(enemy) - file_index) <= 1
+            abs(chess.square_file(enemy) - file_index) <= 1
             and chess.square_rank(enemy) > rank_index
             for enemy in black_pawns
         )
