@@ -583,8 +583,10 @@ class TestSearch(unittest.TestCase):
         pos.in_check.return_value = True
         pos.has_legal_move.return_value = True
         pos.is_insufficient_material.return_value = False
+        pos.is_fivefold_repetition.return_value = False
         pos.halfmove = 0
         pos.is_search_repetition.return_value = False
+        pos.has_draw_claim_option.return_value = False
         pos.evaluate.side_effect = AssertionError("A checked side must not be statically evaluated at the ply cap")
         searcher = Searcher(pos, TranspositionTable(1))
         value = searcher._eval_best_evasion_leaf([(0, 1, None)], MAX_PLY - 1)

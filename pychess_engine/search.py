@@ -75,6 +75,9 @@ class Searcher:
         self.config = config if config is not None else SearchConfig()
         self.nodes = 0
         self.start = time.monotonic()
+        # Ponderhit changes the clock origin and budget as one logical value.
+        # The search thread snapshots both under this lock in _tick().
+        self.time_control_lock = threading.Lock()
         self.limit = movetime
         self.node_limit = node_limit
         self.real_budget = real_budget
@@ -105,6 +108,20 @@ class Searcher:
         self._abort = True
         self.ponder_hit_event.set()
 
+    def on_ponderhit(self):
+        """Atomically activate the real clock after a UCI ponderhit command."""
+        with self.time_control_lock:
+            if self.real_budget is not None:
+                self.start = time.monotonic()
+                self.limit = self.real_budget
+                self.real_budget = None
+        self.ponder_hit_event.set()
+
+    def _time_control_snapshot(self):
+        """Return a coherent clock origin/budget pair across ponderhit."""
+        with self.time_control_lock:
+            return self.start, self.limit
+
     def _tick(self):
         self.nodes += 1
         if self._abort:
@@ -113,8 +130,10 @@ class Searcher:
         if self.node_limit is not None and self.nodes >= self.node_limit:
             self.stop = True
             return
-        if (self.nodes & 1023) == 0 and time.monotonic() - self.start > self.limit:
-            self.stop = True
+        if (self.nodes & 1023) == 0:
+            start, limit = self._time_control_snapshot()
+            if time.monotonic() - start > limit:
+                self.stop = True
 
     def _draw_claim_state(self, ply, legal_moves=None):
         """Return claim availability (including an announced move) and path repetition.
@@ -173,11 +192,14 @@ class Searcher:
                     or self.pos.is_search_repetition(ply + 1)
                 ):
                     val = 0
-                elif self.pos.has_draw_claim_option(assume_nonterminal=True):
-                    # The child may claim by announcing its own next legal move.
-                    val = 0
                 elif opp_in_check:
+                    # Do not statically evaluate a checked side at the ply cap.
                     val = 0
+                elif self.pos.has_draw_claim_option(assume_nonterminal=True):
+                    # The child may claim, but is not forced to. Compare its
+                    # continuation score with the zero claim option from the
+                    # child's perspective, then negate back to the parent.
+                    val = -max(0, self.pos.evaluate())
                 else:
                     val = -self.pos.evaluate()
             finally:
@@ -484,7 +506,8 @@ class Searcher:
 
     def _print_info(self, d, pvs):
         output_stream = self.output_stream if self.output_stream is not None else sys.stdout
-        el = max(int((time.monotonic() - self.start) * 1000), 1)
+        start, _limit = self._time_control_snapshot()
+        el = max(int((time.monotonic() - start) * 1000), 1)
         nps = self.nodes * 1000 // el
         for i, (score, pv) in enumerate(pvs):
             pv_str = " ".join(move_to_uci(m) for m in pv) if pv else ""
@@ -604,7 +627,8 @@ class Searcher:
                 if top_score > MATE_THRESHOLD and (MATE - top_score + 1) // 2 <= self.mate_limit:
                     break
             iter_time = time.monotonic() - iter_start
-            if time.monotonic() - self.start + iter_time * 2 > self.limit:
+            start, limit = self._time_control_snapshot()
+            if time.monotonic() - start + iter_time * 2 > limit:
                 break
 
         self.root_excluded = set()
