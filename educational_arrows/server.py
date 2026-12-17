@@ -2302,7 +2302,21 @@ class Handler(BaseHTTPRequestHandler):
         if raw_length is None or re.fullmatch(r"[0-9]+", raw_length) is None:
             self._json(400, {"error": "Invalid request size"})
             return
-        length = int(raw_length)
+        # Normalize leading zeroes before conversion. Comparing the bounded
+        # decimal text first avoids int()'s digit-limit ValueError on hostile
+        # multi-thousand-digit Content-Length headers.
+        normalized_length = raw_length.lstrip("0") or "0"
+        maximum_length = str(MAX_REQUEST_BYTES)
+        if (
+            len(normalized_length) > len(maximum_length)
+            or (
+                len(normalized_length) == len(maximum_length)
+                and normalized_length > maximum_length
+            )
+        ):
+            self._json(413, {"error": "Request body is too large"})
+            return
+        length = int(normalized_length)
         if length > MAX_REQUEST_BYTES:
             self._json(413, {"error": "Request body is too large"})
             return

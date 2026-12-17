@@ -96,6 +96,39 @@ class TestHttpHandler(unittest.TestCase):
         sock.close()
         self.assertIn(" 413 ", response)
 
+    def test_extremely_long_content_length_is_rejected_and_server_remains_usable(self):
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        try:
+            request = (
+                "POST /api/legal HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.port}\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {'9' * 5000}\r\n"
+                "Connection: close\r\n\r\n"
+            )
+            sock.sendall(request.encode("ascii"))
+            response = bytearray()
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                response.extend(chunk)
+            self.assertIn(b" 413 ", response.split(b"\r\n", 1)[0])
+            self.assertIn(b"Request body is too large", response)
+        finally:
+            sock.close()
+
+        # A rejected oversized header must not poison the local HTTP server.
+        status, _, body = self.request(
+            "POST", "/api/legal",
+            {"fen": app.START_FEN, "from": "e2"},
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        self.assertEqual(
+            [move["uci"] for move in json.loads(body)["moves"]],
+            ["e2e3", "e2e4"],
+        )
+
     def test_partial_request_body_times_out_with_408(self):
         sock = None
         try:
