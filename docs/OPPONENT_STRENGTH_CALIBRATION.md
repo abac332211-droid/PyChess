@@ -110,3 +110,29 @@ level, and runs 20 holdout pairs for each adjacent comparison.
 No tuning candidate is written into production profile constants by the
 benchmark harness. Final profile edits require a separate, reviewed change
 after the independent confirmation succeeds.
+
+
+## Reconfirmation after an earlier holdout has been inspected
+
+The original 20-opening confirmation set is no longer an untouched holdout after it has
+been used to inspect the original production ladder. A later candidate selected from
+exploration must therefore not be declared independently confirmed by reusing that
+same set. The tuning harness provides a third, disjoint 20-opening set,
+`FINAL_CONFIRMATION_OPENINGS`, for a preselected candidate's final confirmation.
+
+For the current level-2 candidate, the full frozen snapshot is:
+- Level 1: depth 2, MultiPV 5, max-loss 300 cp, mate slack 4.
+- Level 2 candidate: depth 3, MultiPV 4, max-loss 15 cp, mate slack 3.
+- Level 3: depth 3, MultiPV 1, max-loss 0 cp, mate slack 0.
+- Level 4: depth 4, MultiPV 2, max-loss 30 cp, mate slack 1.
+- Level 5: depth 5, MultiPV 1, max-loss 0 cp, mate slack 0.
+
+The final confirmation runs all four adjacent comparisons on the same new 20 opening
+pairs, with colors swapped inside each pair. The result for 2-3 is the direct test of
+the selected level-2 candidate against frozen level 3; the other three comparisons
+check that the proposed frozen ladder has not introduced a different adjacent-level
+ordering problem. A successful workflow means the experiment completed and produced
+auditable reports. It does not itself mean that the target band was achieved or that
+the profile is approved for production. The score interval and opening-pair sign
+interval must be reviewed separately against the target; inconclusive results require
+more untouched openings, not repeated tuning on this final set.
