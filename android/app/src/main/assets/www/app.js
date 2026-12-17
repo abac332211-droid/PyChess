@@ -626,12 +626,50 @@ function drawBestMoveMarker() {
   if (!bestMoveLayer) return;
   bestMoveLayer.innerHTML = "";
   const result = state.bestMoveResult;
-  if (!result || !result.to) return;
+  if (!result || !result.from || !result.to) return;
+  const origin = coord(result.from);
   const destination = coord(result.to);
+  const dx = destination.x - origin.x;
+  const dy = destination.y - origin.y;
+  const distance = Math.hypot(dx, dy);
+  if (!Number.isFinite(distance) || distance === 0) return;
+
+  const ux = dx / distance;
+  const uy = dy / distance;
+  const startOffset = 28;
+  const endOffset = 39;
+  const start = {
+    x: origin.x + ux * startOffset,
+    y: origin.y + uy * startOffset
+  };
+  const end = {
+    x: destination.x - ux * endOffset,
+    y: destination.y - uy * endOffset
+  };
   const ns = "http://www.w3.org/2000/svg";
 
-  // Mark only the engine recommendation's destination square.
-  // This avoids drawing a second arrow over the educational move arrows.
+  // Draw the full from-to direction independently of the selectable study arrows.
+  const arrow = document.createElementNS(ns, "path");
+  arrow.setAttribute("d", "M " + start.x + " " + start.y + " L " + end.x + " " + end.y);
+  arrow.setAttribute("class", "best-move-arrow");
+  arrow.setAttribute("marker-end", "url(#head-best-move)");
+  arrow.dataset.from = result.from;
+  arrow.dataset.to = result.to;
+  arrow.setAttribute(
+    "aria-label",
+    "سهم أفضل نقلة للموقف من " + result.from + " إلى " + result.to
+  );
+  bestMoveLayer.appendChild(arrow);
+
+  const source = document.createElementNS(ns, "circle");
+  source.setAttribute("cx", origin.x);
+  source.setAttribute("cy", origin.y);
+  source.setAttribute("r", "31");
+  source.setAttribute("class", "best-move-square best-move-origin");
+  source.dataset.square = result.from;
+  source.setAttribute("aria-label", "مربع انطلاق أفضل نقلة للموقف " + result.from);
+  bestMoveLayer.appendChild(source);
+
   const target = document.createElementNS(ns, "circle");
   target.setAttribute("cx", destination.x);
   target.setAttribute("cy", destination.y);

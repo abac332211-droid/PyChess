@@ -75,9 +75,25 @@ button, select { font: inherit; }
 .arrow-path.yellow { stroke: var(--yellow); }
 .arrow-path.red { stroke: var(--red); }
 .arrow-path.active { stroke-width: 5; opacity: 1; }
+.best-move-arrow {
+  fill: none;
+  stroke: var(--best-move);
+  stroke-width: 7;
+  stroke-linecap: round;
+  opacity: .98;
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,.42));
+}
 .best-move-square { pointer-events: none; vector-effect: non-scaling-stroke; }
+.best-move-origin {
+  fill: rgba(133, 84, 214, .08);
+  stroke: var(--best-move-deep);
+  stroke-width: 3;
+  stroke-dasharray: 6 4;
+}
 .best-move-target {
-  fill: rgba(133, 84, 214, .06);
+  fill: rgba(133, 84, 214, .08);
   stroke: var(--best-move-deep);
   stroke-width: 3.5;
 }

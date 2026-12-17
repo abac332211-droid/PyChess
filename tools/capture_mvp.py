@@ -423,9 +423,13 @@ def main():
             assert best_position["requestedDepth"] == 2, best_position
             assert best_position["depth"] >= 1, best_position
             assert best_position["pv"] and best_position["pv"][0] == best_position["uci"], best_position
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
-            assert page.locator("#best-move-layer .best-move-origin").count() == 0
-            assert page.locator("#best-move-layer .best-move-path").count() == 0
+            best_move_arrow = page.locator("#best-move-layer .best-move-arrow")
+            assert best_move_arrow.get_attribute("data-from") == best_position["from"]
+            assert best_move_arrow.get_attribute("data-to") == best_position["to"]
+            assert page.locator("#best-move-layer .best-move-origin").get_attribute("data-square") == best_position["from"]
             assert page.locator("#best-move-layer .best-move-target").get_attribute("data-square") == best_position["to"]
             assert page.locator("#arrows .arrow-path").count() == 0
 
@@ -617,11 +621,13 @@ def main():
             wait_analysis(page)
             page.locator("#toggle-arrows").click()
             assert page.locator("#arrow-layer").is_visible()
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
             assert page.locator("#arrows").is_hidden()
             page.locator("#toggle-arrows").click()
             evidence["best_move_full_position"] = best_position
-            evidence["best_move_circle_independent"] = True
+            evidence["best_move_directional_arrow_independent"] = True
 
             # Real PyChess UCI search for e2 pawn moves.
             page.locator("#sq-e2").click()
@@ -1487,13 +1493,23 @@ def main():
             assert in_play_analysis["bestMoveResult"]["uci"], in_play_analysis
             assert in_play_analysis["fen"] == start_fen, in_play_analysis
             assert in_play_analysis["history"] == [], in_play_analysis
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
+            arrow_endpoints = page.locator("#best-move-layer .best-move-arrow").evaluate(
+                "(element) => ({from: element.dataset.from, to: element.dataset.to})"
+            )
+            assert arrow_endpoints == {
+                "from": in_play_analysis["bestMoveResult"]["from"],
+                "to": in_play_analysis["bestMoveResult"]["to"],
+            }, (arrow_endpoints, in_play_analysis)
             assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
             evidence["best_move_analysis_during_play"] = {
                 "separate_button_visible": True,
                 "board_fen_unchanged": True,
                 "history_unchanged": True,
-                "recommendation_destination_circle_visible": True,
+                "recommendation_directional_arrow_visible": True,
+                "origin_and_destination_marked": True,
                 "depth_selector_visible": True
             }
             page.locator("#opponent-level").select_option("1")
@@ -1544,14 +1560,24 @@ def main():
             restored_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert restored_analysis["fen"] == start_fen, restored_analysis
             assert restored_analysis["history"] == [], restored_analysis
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
+            restored_arrow_endpoints = page.locator(
+                "#best-move-layer .best-move-arrow"
+            ).evaluate("(element) => ({from: element.dataset.from, to: element.dataset.to})")
+            assert restored_arrow_endpoints == {
+                "from": restored_analysis["bestMoveResult"]["from"],
+                "to": restored_analysis["bestMoveResult"]["to"],
+            }, (restored_arrow_endpoints, restored_analysis)
             evidence["best_move_analysis_after_play_restore"] = {
                 "panel_visible": True,
                 "depth_control_visible": True,
                 "board_title_correct": True,
                 "board_fen_unchanged": True,
                 "history_unchanged": True,
-                "recommendation_destination_circle_visible": True
+                "recommendation_directional_arrow_visible": True,
+                "origin_and_destination_marked": True
             }
             evidence["undo_full_turn_restores_position_history_and_level"] = True
             evidence["undo_full_turn_survives_reload"] = True

@@ -335,14 +335,18 @@ public final class MainActivitySmokeTest {
                         " const validUci = /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(bestMoveUci);" +
                         " const expectedDestination = validUci ? bestMoveUci.slice(2, 4) : '';" +
                         " const layer = document.getElementById('best-move-layer');" +
-                        " const target = layer && layer.querySelector('.best-move-square.best-move-target');" +
+                        " const arrow = layer && layer.querySelector('path.best-move-arrow');" +
+                        " const origin = layer && layer.querySelector('circle.best-move-origin');" +
+                        " const target = layer && layer.querySelector('circle.best-move-target');" +
+                        " const actualOrigin = origin ? String(origin.dataset.square || '').toLowerCase() : '';" +
                         " const actualDestination = target ? String(target.dataset.square || '').toLowerCase() : '';" +
-                        " const markerMatches = !!(target && validUci && actualDestination === expectedDestination);" +
-                        " const markerOnly = !!(layer && target && target.tagName.toLowerCase() === 'circle'" +
-                        "   && layer.children.length === 1 && layer.querySelectorAll('path').length === 0" +
-                        "   && !layer.querySelector('.best-move-path'));" +
+                        " const arrowMatches = !!(arrow && validUci &&" +
+                        "   String(arrow.dataset.from || '').toLowerCase() === bestMoveUci.slice(0, 2) &&" +
+                        "   String(arrow.dataset.to || '').toLowerCase() === expectedDestination);" +
+                        " const markersPresent = !!(origin && target &&" +
+                        "   actualOrigin === bestMoveUci.slice(0, 2) && actualDestination === expectedDestination);" +
                         " const arabic = !!(panel && panel.innerText.includes('النقلة المختارة'));" +
-                        " const flags = [selected, comparison, explanation, markerMatches, markerOnly, arabic]" +
+                        " const flags = [selected, comparison, explanation, arrowMatches, markersPresent, arabic]" +
                         "   .map(value => value ? '1' : '0').join('');" +
                         " const metrics = panel ? panel.querySelectorAll('.best-move-metrics strong') : [];" +
                         " const actualDepth = metrics.length > 1 ? String(metrics[1].innerText || '').trim() : '';" +
@@ -376,7 +380,7 @@ public final class MainActivitySmokeTest {
             }
             assertTrue(
                 "The real Android UI did not render the move, Arabic explanation, " +
-                    "MultiPV comparison, exact destination-only best-move circle, and honest requested/completed depth reporting: " + uiState.get(),
+                    "MultiPV comparison, directional best-move arrow with matching origin and destination markers, and honest requested/completed depth reporting: " + uiState.get(),
                 uiState.get().contains("READY:111111:actual=") && uiState.get().contains(":requested=3:warning=")
             );
 
