@@ -4,13 +4,14 @@ on:
   push:
     branches:
       - research/engine-ab-baseline-2026-12-14
+      - strength/hce-passed-pawns-ab-2026-12-17
   workflow_dispatch:
     inputs:
       baseline_sha:
         description: Full baseline SHA (defaults to PR #23 head)
         required: true
         type: string
-        default: 42e99cab2a90f3207ee4165577f9624491db5a9a
+        default: 136333d3ebe394f48698ee6b51f8979cfe93c92a
       candidate_sha:
         description: Candidate SHA (defaults to the workflow checkout)
         required: false
@@ -67,12 +68,12 @@ jobs:
 
       - name: Validate candidate, baseline and benchmark inputs
         env:
-          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
+          BASELINE_SHA: ${{ inputs.baseline_sha || '136333d3ebe394f48698ee6b51f8979cfe93c92a' }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
-          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
-          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
+          ROUNDS: ${{ github.event_name == 'push' && '20' || inputs.rounds || '100' }}
+          NODES_PER_MOVE: ${{ github.event_name == 'push' && '100000' || inputs.nodes_per_move || '100000' }}
           TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
-          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
+          OPENING_SEED: ${{ inputs.opening_seed || '20261217' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -109,14 +110,14 @@ jobs:
 
       - name: Run fixed-nodes and fixed-time SPRT tournaments
         env:
-          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
+          BASELINE_SHA: ${{ inputs.baseline_sha || '136333d3ebe394f48698ee6b51f8979cfe93c92a' }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
-          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
-          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
+          ROUNDS: ${{ github.event_name == 'push' && '20' || inputs.rounds || '100' }}
+          NODES_PER_MOVE: ${{ github.event_name == 'push' && '100000' || inputs.nodes_per_move || '100000' }}
           TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
-          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
+          OPENING_SEED: ${{ inputs.opening_seed || '20261217' }}
           ELO1: ${{ inputs.elo1 || 2 }}
-          SMOKE_TEST: ${{ github.event_name == 'push' && 'true' || 'false' }}
+          SMOKE_TEST: ${{ false }}
         shell: bash
         run: |
           set -euo pipefail
