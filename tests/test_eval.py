@@ -19,6 +19,19 @@ class TestEval(unittest.TestCase):
     def tearDown(self):
         reset_eval_defaults()
 
+    def test_passed_pawn_bonus_grows_with_advance_and_is_side_relative(self):
+        white_a4 = Position("7k/8/8/8/P7/8/8/7K w - - 0 1")
+        white_a6 = Position("7k/8/P7/8/8/8/8/7K w - - 0 1")
+        black_a5 = Position("7k/8/8/p7/8/8/8/7K w - - 0 1")
+
+        self.assertEqual(eval_mod._passed_pawn_bonus(white_a4.board), (8, 16))
+        self.assertEqual(eval_mod._passed_pawn_bonus(white_a6.board), (28, 55))
+        self.assertEqual(eval_mod._passed_pawn_bonus(black_a5.board), (-8, -16))
+
+    def test_enemy_pawn_on_adjacent_file_prevents_passed_pawn_bonus(self):
+        position = Position("7k/8/8/1p6/P7/8/8/7K w - - 0 1")
+        self.assertEqual(eval_mod._passed_pawn_bonus(position.board), (0, 0))
+
     @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
     def test_tapered_eval_matches_reference_across_18_fens(self):
         for fen in VERIFY_FENS:
