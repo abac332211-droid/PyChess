@@ -423,9 +423,13 @@ def main():
             assert best_position["requestedDepth"] == 2, best_position
             assert best_position["depth"] >= 1, best_position
             assert best_position["pv"] and best_position["pv"][0] == best_position["uci"], best_position
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
-            assert page.locator("#best-move-layer .best-move-origin").count() == 0
-            assert page.locator("#best-move-layer .best-move-path").count() == 0
+            best_move_arrow = page.locator("#best-move-layer .best-move-arrow")
+            assert best_move_arrow.get_attribute("data-from") == best_position["from"]
+            assert best_move_arrow.get_attribute("data-to") == best_position["to"]
+            assert page.locator("#best-move-layer .best-move-origin").get_attribute("data-square") == best_position["from"]
             assert page.locator("#best-move-layer .best-move-target").get_attribute("data-square") == best_position["to"]
             assert page.locator("#arrows .arrow-path").count() == 0
 
@@ -617,11 +621,13 @@ def main():
             wait_analysis(page)
             page.locator("#toggle-arrows").click()
             assert page.locator("#arrow-layer").is_visible()
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 1
+            assert page.locator("#best-move-layer .best-move-origin").count() == 1
             assert page.locator("#best-move-layer .best-move-target").count() == 1
             assert page.locator("#arrows").is_hidden()
             page.locator("#toggle-arrows").click()
             evidence["best_move_full_position"] = best_position
-            evidence["best_move_circle_independent"] = True
+            evidence["best_move_directional_arrow_independent"] = True
 
             # Real PyChess UCI search for e2 pawn moves.
             page.locator("#sq-e2").click()
