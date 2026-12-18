@@ -49,6 +49,41 @@ jobs:
           mkdir -p artifacts
           python tools/benchmark_quiescence_ab.py --repetitions 7 --output artifacts/quiescence-ab-benchmark.json
 
+      - name: Summarize Quiescence A/B measurements
+        if: always() && hashFiles('artifacts/quiescence-ab-benchmark.json') != ''
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("artifacts/quiescence-ab-benchmark.json").read_text(encoding="utf-8"))
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          with summary.open("a", encoding="utf-8") as out:
+              out.write("\\n## Dedicated Quiescence A/B (7 paired trials)\\n")
+              out.write("| Position | Scores identical | Legacy median s | Reused median s | Legacy NPS | Reused NPS | Time change |\\n")
+              out.write("|---|---:|---:|---:|---:|---:|---:|\\n")
+              for row in report["positions"]:
+                  out.write(
+                      f"| {row['name']} | {row['scores_identical']} "
+                      f"| {row['legacy']['median_seconds']:.6f} "
+                      f"| {row['reused']['median_seconds']:.6f} "
+                      f"| {row['legacy']['median_nps']:.1f} "
+                      f"| {row['reused']['median_nps']:.1f} "
+                      f"| {row['elapsed_change_percent']:+.2f}% |\\n"
+                  )
+              out.write("\\nPositive time change means the reused-move path was faster. Seven raw paired trials are included in the artifact; this is a Quiescence-only microbenchmark, not a full-search or Elo claim.\\n")
+          PY
+
+      - name: Upload dedicated Quiescence A/B report
+        if: always() && hashFiles('artifacts/quiescence-ab-benchmark.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-quiescence-ab-${{ github.sha }}
+          path: artifacts/quiescence-ab-benchmark.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Compare cached king-square lookup against legacy scan
         run: |
           python tools/benchmark_king_square_cache.py \
