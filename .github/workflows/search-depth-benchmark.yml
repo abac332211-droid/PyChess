@@ -9,7 +9,7 @@ on:
       - main
     paths:
       - "tools/benchmark_search_depth.py"
-      - "tools/benchmark_king_square_cache.py"
+      - "tools/benchmark_king_square_cache.py"\n      - "tools/benchmark_quiescence_ab.py"
       - "tests/test_search_depth_benchmark.py"
       - "pychess_engine/**"
       - "engine.py"
@@ -42,6 +42,11 @@ jobs:
         run: |
           python -m compileall -q engine.py pychess_engine educational_arrows tests tools
           python -m unittest tests.test_search_depth_options tests.test_search_depth_benchmark -v
+
+      - name: Compare legacy and reused-move Quiescence Search
+        run: |
+          mkdir -p artifacts
+          python tools/benchmark_quiescence_ab.py --repetitions 7 --output artifacts/quiescence-ab-benchmark.json
 
       - name: Compare cached king-square lookup against legacy scan
         run: |
