@@ -86,7 +86,7 @@ def run_worker(mode,fen,depth,timeout_seconds,hash_mb):
             elapsed=time.perf_counter()-started
     elif mode=="reused":
         started=time.perf_counter()
-        best,pv=searcher.search_with_pv(max_depth=depth,silent=True)
+        best,pv=searcher.search_with_pv(max_depth=depth,silent=False)
         elapsed=time.perf_counter()-started
     else: raise ValueError(f"Unknown mode: {mode}")
     restored=position.__dict__==before
