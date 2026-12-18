@@ -24,7 +24,7 @@ POSITIONS = {
     "kiwipete": "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQBBPPP/R3K2R w KQkq - 0 1",
     "opening": "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2P2N2/PP1P1PPP/RNBQK2R w KQkq - 0 1",
     "middlegame": "r3k2r/ppp2ppp/2n1bn2/3pp3/3PP3/2N1BN2/PPP2PPP/R3K2R w KQkq - 0 1",
-    "checking_capture": "4k3/8/8/8/3q4/4R3/8/4K3 b - - 0 1",
+    "promotion": "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
 }
 
 
