@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/search-depth-8-2026-12-14
+      - benchmark/full-depth-10m-2026-12-18
   pull_request:
     branches:
       - main
@@ -24,7 +25,7 @@ jobs:
   benchmark:
     name: Depth 5-8, single-PV versus selected-piece MultiPV
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 360
     steps:
       - name: Check out exact PR revision
         uses: actions/checkout@v4
@@ -101,7 +102,7 @@ jobs:
             --depths 5,6,7,8 \
             --modes best,multipv \
             --repetitions 3 \
-            --timeout-seconds 120 \
+            --timeout-seconds 1200 \
             --hash-mb 32 \
             --output artifacts/search-depth-benchmark.json
           result=$?
