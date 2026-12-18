@@ -138,11 +138,20 @@ jobs:
   full-search:
     name: Full-search A/B depth ${{ matrix.depth }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Deep Kiwipete iterations need a larger engine budget; retain three paired trials.
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
-        depth: [5, 6, 7, 8]
+        include:
+          - depth: 5
+            timeout-seconds: 120
+          - depth: 6
+            timeout-seconds: 120
+          - depth: 7
+            timeout-seconds: 600
+          - depth: 8
+            timeout-seconds: 1200
     steps:
       - name: Check out exact source revision
         uses: actions/checkout@v4
@@ -164,7 +173,7 @@ jobs:
           python tools/benchmark_quiescence_full_search_ab.py \
             --depths "${{ matrix.depth }}" \
             --repetitions 3 \
-            --timeout-seconds 120 \
+            --timeout-seconds "${{ matrix.timeout-seconds }}" \
             --hash-mb 32 \
             --warmup-depth 2 \
             --fail-on-incomplete \
