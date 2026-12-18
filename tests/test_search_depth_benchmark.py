@@ -2,7 +2,43 @@ import unittest
 
 from tools.benchmark_search_depth import load_positions, make_summary, parse_info_line, run_trial
 from tools.benchmark_quiescence_ab import percentages
-from tools.benchmark_quiescence_full_search_ab import compare_pair
+from tools.benchmark_quiescence_full_search_ab import (
+    compare_pair,
+    is_completed_requested_trial,
+    make_effective_settings,
+    summary_rows,
+)
+
+
+
+def full_search_trial(mode="legacy", requested_depth=8, actual_depth=None, repetition=1):
+    actual_depth = requested_depth if actual_depth is None else actual_depth
+    fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    return {
+        "mode": mode,
+        "position": "opening-start",
+        "fen": fen,
+        "depth": requested_depth,
+        "requested_depth": requested_depth,
+        "actual_completed_depth": actual_depth,
+        "completed_requested_depth": actual_depth == requested_depth,
+        "best_move": "e2e4",
+        "score": 25,
+        "pv": ["e2e4", "e7e5"],
+        "nodes": 1234,
+        "elapsed_seconds": 2.0,
+        "nps": 617.0,
+        "timeout_seconds": 120.0,
+        "hash_mb": 32,
+        "threads": 1,
+        "multipv": 1,
+        "silent": False,
+        "effective_settings": make_effective_settings(fen, requested_depth, 120.0, 32),
+        "position_restored": True,
+        "worker_exit_code": 0,
+        "error": None,
+        "repetition": repetition,
+    }
 
 
 class SearchDepthBenchmarkTests(unittest.TestCase):
@@ -69,26 +105,75 @@ class SearchDepthBenchmarkTests(unittest.TestCase):
                 self.assertNotEqual(guarded["percentage_status"], "valid")
 
     def test_full_search_pair_does_not_promote_lower_depth_to_requested_depth(self):
-        legacy = {
-            "actual_completed_depth": 6,
-            "completed_requested_depth": False,
-            "best_move": "e2e4",
-            "score": 25,
-            "pv": ["e2e4", "e7e5"],
-            "error": None,
-        }
-        reused = dict(legacy)
+        legacy = full_search_trial("legacy", requested_depth=8, actual_depth=6)
+        reused = full_search_trial("reused", requested_depth=8, actual_depth=6)
         comparison = compare_pair(legacy, reused)
         self.assertTrue(comparison["comparison_at_same_completed_depth"])
         self.assertTrue(comparison["all_search_outputs_equal_at_same_completed_depth"])
+        self.assertTrue(comparison["nodes_equal_at_same_completed_depth"])
         self.assertFalse(comparison["full_requested_depth_pair_completed"])
 
         legacy["actual_completed_depth"] = 8
         reused["actual_completed_depth"] = 8
         legacy["completed_requested_depth"] = True
         reused["completed_requested_depth"] = True
+        legacy["effective_settings"] = make_effective_settings(legacy["fen"], 8, 120.0, 32)
+        reused["effective_settings"] = make_effective_settings(reused["fen"], 8, 120.0, 32)
         comparison = compare_pair(legacy, reused)
         self.assertTrue(comparison["full_requested_depth_pair_completed"])
+
+    def test_full_search_pair_explicitly_detects_nodes_mismatch(self):
+        legacy = full_search_trial("legacy")
+        reused = full_search_trial("reused")
+        reused["nodes"] += 1
+        comparison = compare_pair(legacy, reused)
+        self.assertTrue(comparison["comparison_at_same_completed_depth"])
+        self.assertFalse(comparison["nodes_equal_at_same_completed_depth"])
+        self.assertFalse(comparison["all_search_outputs_equal_at_same_completed_depth"])
+
+    def test_error_invalidates_requested_depth_even_when_flag_is_true(self):
+        legacy = full_search_trial("legacy")
+        reused = full_search_trial("reused")
+        legacy["error"] = "position state was not restored after search"
+        legacy["completed_requested_depth"] = True
+        self.assertFalse(is_completed_requested_trial(legacy))
+        comparison = compare_pair(legacy, reused)
+        self.assertFalse(comparison["legacy_completed_requested_depth"])
+        self.assertFalse(comparison["comparison_at_same_completed_depth"])
+        self.assertFalse(comparison["full_requested_depth_pair_completed"])
+
+    def test_summary_excludes_error_rows_even_when_completed_flag_is_true(self):
+        valid = full_search_trial("legacy", repetition=1)
+        invalid = full_search_trial("legacy", repetition=2)
+        invalid["error"] = "worker returned invalid state"
+        invalid["completed_requested_depth"] = True
+        summary = summary_rows([valid, invalid])
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0]["completed_requested_depth_trials"], 1)
+        self.assertEqual(len(summary[0]["incomplete_trials"]), 1)
+        self.assertEqual(
+            summary[0]["incomplete_trials"][0]["error"],
+            "worker returned invalid state",
+        )
+
+    def test_summary_excludes_invalid_measurements(self):
+        invalid = full_search_trial("legacy")
+        invalid["score"] = float("nan")
+        self.assertFalse(is_completed_requested_trial(invalid))
+        summary = summary_rows([invalid])
+        self.assertEqual(summary[0]["completed_requested_depth_trials"], 0)
+        self.assertEqual(len(summary[0]["incomplete_trials"]), 1)
+
+    def test_full_search_pair_rejects_different_effective_settings(self):
+        legacy = full_search_trial("legacy")
+        reused = full_search_trial("reused")
+        reused["hash_mb"] = 64
+        reused["effective_settings"]["hash_mb"] = 64
+        comparison = compare_pair(legacy, reused)
+        self.assertFalse(comparison["settings_equal"])
+        self.assertIn("hash_mb", comparison["settings_mismatches"])
+        self.assertFalse(comparison["comparison_at_same_completed_depth"])
+        self.assertFalse(comparison["full_requested_depth_pair_completed"])
 
     def test_summary_uses_medians_and_reports_incomplete_trials_separately(self):
         results = [
