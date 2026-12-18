@@ -80,6 +80,18 @@ def main():
             "elapsed_change_percent": ((legacy_time / reused_time) - 1.0) * 100.0
                                       if reused_time else None,
             "scores_identical": True,
+            "raw_trials": [
+                {
+                    "trial": index + 1,
+                    "legacy_score": scores["legacy"][index],
+                    "reused_score": scores["reused"][index],
+                    "legacy_seconds": samples["legacy"][index],
+                    "reused_seconds": samples["reused"][index],
+                    "legacy_nodes": nodes["legacy"][index],
+                    "reused_nodes": nodes["reused"][index],
+                }
+                for index in range(args.repetitions)
+            ],
         })
     rendered = json.dumps(report, indent=2, sort_keys=True)
     print(rendered)
