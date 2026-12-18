@@ -1,6 +1,8 @@
 import unittest
 
 from tools.benchmark_search_depth import load_positions, make_summary, parse_info_line, run_trial
+from tools.benchmark_quiescence_ab import percentages
+from tools.benchmark_quiescence_full_search_ab import compare_pair
 
 
 class SearchDepthBenchmarkTests(unittest.TestCase):
@@ -52,6 +54,41 @@ class SearchDepthBenchmarkTests(unittest.TestCase):
                 if mode == "multipv":
                     self.assertEqual(result["multipv"], 2)
                     self.assertEqual(result["completed_multipv_lines"], 2)
+
+    def test_quiescence_percentage_metrics_are_named_and_guard_invalid_times(self):
+        result = percentages(10.0, 8.0)
+        self.assertEqual(result["elapsed_time_reduction_percent"], 20.0)
+        self.assertEqual(result["speedup_increase_percent"], 25.0)
+        self.assertEqual(result["percentage_status"], "valid")
+
+        for invalid in (0.0, -1.0, float("inf"), float("nan")):
+            with self.subTest(invalid=invalid):
+                guarded = percentages(10.0, invalid)
+                self.assertIsNone(guarded["elapsed_time_reduction_percent"])
+                self.assertIsNone(guarded["speedup_increase_percent"])
+                self.assertNotEqual(guarded["percentage_status"], "valid")
+
+    def test_full_search_pair_does_not_promote_lower_depth_to_requested_depth(self):
+        legacy = {
+            "actual_completed_depth": 6,
+            "completed_requested_depth": False,
+            "best_move": "e2e4",
+            "score": 25,
+            "pv": ["e2e4", "e7e5"],
+            "error": None,
+        }
+        reused = dict(legacy)
+        comparison = compare_pair(legacy, reused)
+        self.assertTrue(comparison["comparison_at_same_completed_depth"])
+        self.assertTrue(comparison["all_search_outputs_equal_at_same_completed_depth"])
+        self.assertFalse(comparison["full_requested_depth_pair_completed"])
+
+        legacy["actual_completed_depth"] = 8
+        reused["actual_completed_depth"] = 8
+        legacy["completed_requested_depth"] = True
+        reused["completed_requested_depth"] = True
+        comparison = compare_pair(legacy, reused)
+        self.assertTrue(comparison["full_requested_depth_pair_completed"])
 
     def test_summary_uses_medians_and_reports_incomplete_trials_separately(self):
         results = [
