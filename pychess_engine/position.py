@@ -570,8 +570,6 @@ class Position:
             b[cap_sq] = "."
 
         old_hash = self.hash
-        old_white_king_sq = self._white_king_sq
-        old_black_king_sq = self._black_king_sq
         h = old_hash
         h ^= Z_PIECE[PIECE_IDX[p]][frm]
         if captured != ".":
@@ -595,7 +593,6 @@ class Position:
         undo = (
             frm, to, p, captured, cap_sq, self.castling, self.ep,
             self.halfmove, self.fullmove, self.turn, old_hash, self.rep_context,
-            old_white_king_sq, old_black_king_sq,
         )
 
         cr = self.castling
@@ -642,7 +639,6 @@ class Position:
         (
             frm, to, p, captured, cap_sq, old_cr, old_ep,
             old_hm, old_fm, old_turn, old_h, old_rep_context,
-            old_white_king_sq, old_black_king_sq,
         ) = undo
         b = self.board
         b[frm] = p
@@ -657,8 +653,10 @@ class Position:
             b[rt] = "."
         self.castling, self.ep, self.halfmove, self.fullmove, self.turn, self.hash = old_cr, old_ep, old_hm, old_fm, old_turn, old_h
         self.rep_context = old_rep_context
-        self._white_king_sq = old_white_king_sq
-        self._black_king_sq = old_black_king_sq
+        if p == "K":
+            self._white_king_sq = frm
+        elif p == "k":
+            self._black_king_sq = frm
         self.history.pop()
 
     def evaluate(self):
