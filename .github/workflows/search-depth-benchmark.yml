@@ -9,7 +9,8 @@ on:
       - main
     paths:
       - "tools/benchmark_search_depth.py"
-      - "tools/benchmark_king_square_cache.py"\n      - "tools/benchmark_quiescence_ab.py"
+      - "tools/benchmark_king_square_cache.py"
+      - "tools/benchmark_quiescence_ab.py"
       - "tests/test_search_depth_benchmark.py"
       - "pychess_engine/**"
       - "engine.py"
