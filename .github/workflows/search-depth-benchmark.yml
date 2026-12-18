@@ -1,9 +1,10 @@
-name: Search depth performance benchmark
+name: Search depth and Quiescence validation
 
 on:
   push:
     branches:
       - feature/search-depth-8-2026-12-14
+      - fix/quiescence-benchmark-validation
   pull_request:
     branches:
       - main
@@ -11,165 +12,207 @@ on:
       - "tools/benchmark_search_depth.py"
       - "tools/benchmark_king_square_cache.py"
       - "tools/benchmark_quiescence_ab.py"
+      - "tools/benchmark_quiescence_full_search_ab.py"
       - "tests/test_search_depth_benchmark.py"
+      - "tests/test_search.py"
       - "pychess_engine/**"
       - "engine.py"
       - ".github/workflows/search-depth-benchmark.yml"
   workflow_dispatch:
 
+concurrency:
+  group: pychess-quiescence-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
-  benchmark:
-    name: Depth 5-8, single-PV versus selected-piece MultiPV
+  functional:
+    name: Functional tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
-      - name: Check out exact PR revision
+      - name: Check out exact source revision
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "${{ matrix.python-version }}"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned reference dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Record source and runtime provenance
+        run: |
+          python - <<'PY'
+          import json, os, platform, subprocess, sys
+          try:
+              sha = subprocess.run(["git", "rev-parse", "HEAD"], check=True,
+                                   capture_output=True, text=True).stdout.strip()
+          except Exception:
+              sha = os.environ.get("GITHUB_SHA")
+          print(json.dumps({
+              "commit_sha": sha,
+              "python": sys.version,
+              "platform": platform.platform(),
+              "machine": platform.machine(),
+              "processor": platform.processor() or "not exposed by runner",
+              "cpu_count": os.cpu_count(),
+          }, indent=2))
+          PY
+      - name: Compile all Python sources
+        run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
+      - name: Run complete unittest suite
+        run: python -m unittest discover -v
+      - name: Run engine selftest
+        run: python engine.py selftest
+      - name: Run full evaluation and Zobrist verification
+        run: python engine.py verify
+      - name: Run perft suite
+        run: python engine.py perft
 
+  quiescence-microbenchmark:
+    name: Quiescence-only Legacy versus Reused
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out exact source revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-test.txt
-
       - name: Install pinned reference dependency
         run: python -m pip install --require-hashes -r requirements-test.txt
-
-      - name: Verify benchmark and feature tests
-        run: |
-          python -m compileall -q engine.py pychess_engine educational_arrows tests tools
-          python -m unittest tests.test_search_depth_options tests.test_search_depth_benchmark -v
-
-      - name: Compare legacy and reused-move Quiescence Search
+      - name: Compile benchmark and engine
+        run: python -m compileall -q engine.py pychess_engine tests tools
+      - name: Run fair Quiescence microbenchmark
         run: |
           mkdir -p artifacts
           python tools/benchmark_quiescence_ab.py --repetitions 7 --output artifacts/quiescence-ab-benchmark.json
-
-      - name: Summarize Quiescence A/B measurements
-        if: always() && hashFiles('artifacts/quiescence-ab-benchmark.json') != ''
+      - name: Summarize Quiescence-only measurements
+        if: always()
         run: |
           python - <<'PY'
-          import json
-          import os
+          import json, os
           from pathlib import Path
-
-          report = json.loads(Path("artifacts/quiescence-ab-benchmark.json").read_text(encoding="utf-8"))
-          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
-          with summary.open("a", encoding="utf-8") as out:
-              out.write("\n## Dedicated Quiescence A/B (7 paired trials)\n")
-              out.write("| Position | Scores identical | Legacy median s | Reused median s | Legacy NPS | Reused NPS | Time change |\n")
-              out.write("|---|---:|---:|---:|---:|---:|---:|\n")
-              for row in report["positions"]:
-                  out.write(
-                      f"| {row['name']} | {row['scores_identical']} "
-                      f"| {row['legacy']['median_seconds']:.6f} "
-                      f"| {row['reused']['median_seconds']:.6f} "
-                      f"| {row['legacy']['median_nps']:.1f} "
-                      f"| {row['reused']['median_nps']:.1f} "
-                      f"| {row['elapsed_change_percent']:+.2f}% |\n"
-                  )
-              out.write("\nPositive time change means the reused-move path was faster. Seven raw paired trials are included in the artifact; this is a Quiescence-only microbenchmark, not a full-search or Elo claim.\n")
+          path = Path("artifacts/quiescence-ab-benchmark.json")
+          if path.exists():
+              report = json.loads(path.read_text(encoding="utf-8"))
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
+                  out.write("\n## Quiescence-only paired microbenchmark\n")
+                  out.write("Status: **" + report.get("status", "UNKNOWN") + "**\n")
+                  out.write("| Position | Legacy ms | Reused ms | Time reduction | Speedup increase | Scores equal | Nodes equal |\n")
+                  out.write("|---|---:|---:|---:|---:|---:|---:|\n")
+                  for row in report.get("summary", []):
+                      out.write(
+                          "| " + row["position"] + " | "
+                          + str(round(row["legacy_median_seconds"] * 1000, 3)) + " | "
+                          + str(round(row["reused_median_seconds"] * 1000, 3)) + " | "
+                          + str(round(row["elapsed_time_reduction_percent"], 2)) + "% | "
+                          + str(round(row["speedup_increase_percent"], 2)) + "% | "
+                          + str(row["scores_identical_all_trials"]) + " | "
+                          + str(row["nodes_identical_all_trials"]) + " |\n"
+                      )
           PY
-
-      - name: Upload dedicated Quiescence A/B report
-        if: always() && hashFiles('artifacts/quiescence-ab-benchmark.json') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: pychess-quiescence-ab-${{ github.sha }}
-          path: artifacts/quiescence-ab-benchmark.json
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Compare cached king-square lookup against legacy scan
-        run: |
-          python tools/benchmark_king_square_cache.py \
-            --depth 5 \
-            --repetitions 5 \
-            --hash-mb 32 \
-            --output artifacts/king-square-cache-benchmark.json
-
-      - name: Run controlled desktop UCI depth benchmark
-        id: measure
-        shell: bash
-        run: |
-          set +e
-          python tools/benchmark_search_depth.py \
-            --depths 5,6,7,8 \
-            --modes best,multipv \
-            --repetitions 3 \
-            --timeout-seconds 120 \
-            --hash-mb 32 \
-            --output artifacts/search-depth-benchmark.json
-          result=$?
-          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
-          if [ "$result" -eq 0 ]; then
-            echo "All requested desktop benchmark trials completed." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::At least one benchmark trial was incomplete or errored; inspect the uploaded raw JSON report."
-            echo "Some requested desktop benchmark trials were incomplete or errored. See the raw JSON artifact; no full performance conclusion is claimed." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit 0
-
-      - name: Summarize measured trials
-        if: always() && hashFiles('artifacts/search-depth-benchmark.json') != ''
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          report = json.loads(Path("artifacts/search-depth-benchmark.json").read_text(encoding="utf-8"))
-          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
-          with summary.open("a", encoding="utf-8") as out:
-              out.write("\n| Position | Workload | Depth | Completed | Median time (s) | Median nodes | Median NPS |\n")
-              out.write("|---|---|---:|---:|---:|---:|---:|\n")
-              for row in report.get("summary", []):
-                  out.write(
-                      f"| {row['position']} | {row['mode']} | {row['requested_depth']} "
-                      f"| {row['completed_trials']}/{row['trials']} "
-                      f"| {row['median_elapsed_seconds'] if row['median_elapsed_seconds'] is not None else '—'} "
-                      f"| {row['median_nodes'] if row['median_nodes'] is not None else '—'} "
-                      f"| {row['median_nps'] if row['median_nps'] is not None else '—'} |\n"
-                  )
-              out.write("\nThe benchmark compares performance only; it does not establish Elo or playing-strength improvement. Incomplete trials are retained as diagnostics and do not fail this informational performance job. A timeout does not prove the engine cannot eventually reach the requested depth.\n")
-          PY
-
-      - name: Summarize king-square lookup comparison
-        if: always() && hashFiles('artifacts/king-square-cache-benchmark.json') != ''
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          report = json.loads(Path("artifacts/king-square-cache-benchmark.json").read_text(encoding="utf-8"))
-          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
-          with summary.open("a", encoding="utf-8") as out:
-              out.write("\n## King-square lookup A/B (same search results)\n")
-              out.write("| Position | Legacy NPS | Cached NPS | NPS change |\n")
-              out.write("|---|---:|---:|---:|\n")
-              for row in report["positions"]:
-                  metrics = row["summary"]
-                  out.write(
-                      f"| {row['name']} | {metrics['legacy-index']['median_nps']} "
-                      f"| {metrics['cached']['median_nps']} "
-                      f"| {metrics['speedup_percent']}% |\n"
-                  )
-              out.write("\nA/B runs use identical FENs, depth, hash size and move/search results; a speed change is descriptive and not an Elo claim.\n")
-          PY
-
-      - name: Upload complete raw benchmark report
+      - name: Upload raw Quiescence microbenchmark report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-search-depth-benchmark-${{ github.sha }}
-          path: |
-            artifacts/search-depth-benchmark.json
-            artifacts/king-square-cache-benchmark.json
-          if-no-files-found: error
+          name: pychess-quiescence-microbenchmark-${{ github.sha }}
+          path: artifacts/quiescence-ab-benchmark.json
+          if-no-files-found: warn
           retention-days: 30
 
+  full-search:
+    name: Full-search A/B depth ${{ matrix.depth }}
+    runs-on: ubuntu-latest
+    # Deep Kiwipete iterations need a larger engine budget; retain three paired trials.
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - depth: 5
+            timeout-seconds: 120
+          - depth: 6
+            timeout-seconds: 120
+          - depth: 7
+            timeout-seconds: 600
+          - depth: 8
+            timeout-seconds: 1200
+    steps:
+      - name: Check out exact source revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned reference dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Compile benchmark and engine
+        run: python -m compileall -q engine.py pychess_engine tools
+      - name: Run paired single-PV Legacy versus Reused trials
+        run: |
+          mkdir -p artifacts
+          python tools/benchmark_quiescence_full_search_ab.py \
+            --depths "${{ matrix.depth }}" \
+            --repetitions 3 \
+            --timeout-seconds "${{ matrix.timeout-seconds }}" \
+            --hash-mb 32 \
+            --warmup-depth 2 \
+            --fail-on-incomplete \
+            --output "artifacts/full-search-depth-${{ matrix.depth }}.json"
+      - name: Summarize requested-depth completion and search outputs
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          matches = list(Path("artifacts").glob("full-search-depth-*.json"))
+          if matches:
+              report = json.loads(matches[0].read_text(encoding="utf-8"))
+              completion = report.get("completion", {})
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
+                  out.write("\n## Full-search Legacy versus Reused\n")
+                  out.write("Depth status: " + report.get("status", "UNKNOWN") + "\n")
+                  out.write("Requested-depth trials: " + str(completion.get("completed_requested_depth_trials", 0)) + "/" + str(completion.get("total_trials", 0)) + "\n")
+                  out.write("Full-depth pairs: " + str(completion.get("full_depth_paired_comparisons", 0)) + "/" + str(completion.get("full_depth_pairs_total", 0)) + "\n")
+                  out.write("| Position | Depth | Mode | Completed | Median seconds | Nodes | NPS | RSS bytes |\n")
+                  out.write("|---|---:|---|---:|---:|---:|---:|---:|\n")
+                  for row in report.get("summary", []):
+                      out.write(
+                          "| " + row["position"] + " | " + str(row["requested_depth"]) + " | "
+                          + row["mode"] + " | " + str(row["completed_requested_depth_trials"]) + "/" + str(row["trials"]) + " | "
+                          + str(row["median_elapsed_seconds_completed_only"]) + " | "
+                          + str(row["median_nodes_completed_only"]) + " | "
+                          + str(row["median_nps_completed_only"]) + " | "
+                          + str(row["median_rss_peak_bytes_completed_only"]) + " |\n"
+                      )
+                  incomplete = [r for r in report.get("results", []) if not r.get("completed_requested_depth")]
+                  out.write("Incomplete/time-limited trials: " + str(len(incomplete)) + ". These are not successful requested-depth trials.\n")
+                  out.write("Functional mismatches: " + str(len(report.get("functional_mismatches", []))) + "\n")
+          PY
+      - name: Upload raw full-search report for this depth
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-full-search-depth-${{ matrix.depth }}-${{ github.sha }}
+          path: artifacts/full-search-depth-${{ matrix.depth }}.json
+          if-no-files-found: warn
+          retention-days: 30
