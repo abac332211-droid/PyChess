@@ -74,8 +74,11 @@ def environment():
 
 def run_worker(mode,fen,depth,timeout_seconds,hash_mb):
     position=Position(fen,strict_fen=True)
-    searcher=TrackingSearcher(position,TranspositionTable(hash_mb),movetime=timeout_seconds,config=SearchConfig(),output_stream=io.StringIO())
+    table=TranspositionTable(hash_mb)
+    searcher=TrackingSearcher(position,table,movetime=timeout_seconds,config=SearchConfig(),output_stream=io.StringIO())
     before=copy.deepcopy(position.__dict__)
+    # Start the engine's time budget at the same point as the measured search.
+    searcher.start=time.monotonic()
     if mode=="legacy":
         with patch.object(search_module,"_quiescence_moves",new=legacy_quiescence_moves):
             started=time.perf_counter()
@@ -95,7 +98,7 @@ def run_worker(mode,fen,depth,timeout_seconds,hash_mb):
       "score":searcher.prev_score,"pv":[move_to_uci(m) for m in pv],
       "nodes":searcher.nodes,"elapsed_seconds":elapsed,
       "nps":searcher.nodes/elapsed if elapsed>0 else None,
-      "hash_mb":hash_mb,"threads":1,"multipv":1,"position_restored":restored,
+      "hash_mb":hash_mb,"transposition_table_entries":table.size,"threads":1,"multipv":1,"position_restored":restored,
       "rss_peak_bytes":rss,"rss_measurement_method":rss_method}
     if not math.isfinite(elapsed) or elapsed<=0: result["error"]=f"invalid elapsed time: {elapsed!r}"
     elif not restored: result["error"]="position state was not restored after search"
