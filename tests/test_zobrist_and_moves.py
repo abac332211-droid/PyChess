@@ -16,6 +16,8 @@ except ImportError:
 def assert_full_state(tc, pos, label):
     tc.assertEqual(pos.hash, compute_zobrist(pos.board, pos.turn, pos.castling, pos.ep), f"{label}: zobrist mismatch")
     tc.assertTrue(pos.history and pos.history[-1] == pos.hash, f"{label}: history tail mismatch")
+    tc.assertEqual(pos._white_king_sq, pos.board.index("K"), f"{label}: white king cache mismatch")
+    tc.assertEqual(pos._black_king_sq, pos.board.index("k"), f"{label}: black king cache mismatch")
 
 
 class TestZobristAndMoves(unittest.TestCase):
@@ -27,6 +29,40 @@ class TestZobristAndMoves(unittest.TestCase):
         "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
         "4k3/8/8/2pP4/8/8/8/4K3 w - c6 0 1",
     ]
+
+    def test_king_square_cache_tracks_king_moves_castling_and_clones(self):
+        pos = Position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+        self.assertEqual(pos.find_king(True), 60)
+        self.assertEqual(pos.find_king(False), 4)
+
+        king_move = next(move for move in pos.legal_moves() if move_to_uci(move) == "e1d1")
+        undo_king_move = pos.make_move(king_move)
+        self.assertEqual(pos.find_king(True), 59)
+        self.assertEqual(pos._black_king_sq, 4)
+        pos.unmake_move(king_move, undo_king_move)
+        self.assertEqual(pos.find_king(True), 60)
+
+        castle = next(move for move in pos.legal_moves() if move_to_uci(move) == "e1g1")
+        undo_castle = pos.make_move(castle)
+        self.assertEqual(pos.find_king(True), 62)
+        self.assertEqual(pos.find_king(False), 4)
+
+        clone = clone_position(pos)
+        self.assertEqual(clone.find_king(True), 62)
+        self.assertEqual(clone.find_king(False), 4)
+        self.assertEqual(clone._white_king_sq, pos._white_king_sq)
+        self.assertEqual(clone._black_king_sq, pos._black_king_sq)
+
+        pos.unmake_move(castle, undo_castle)
+        self.assertEqual(pos.find_king(True), 60)
+        self.assertEqual(pos.find_king(False), 4)
+
+    def test_find_king_repairs_cache_after_direct_board_edit(self):
+        pos = Position()
+        pos.board[60] = "."
+        pos.board[52] = "K"
+        self.assertEqual(pos.find_king(True), 52)
+        self.assertEqual(pos._white_king_sq, 52)
 
     def test_forward_and_restore_all_legal_moves(self):
         for fen in self.FENS:
@@ -130,11 +166,17 @@ class TestZobristAndMoves(unittest.TestCase):
         for token in ("g1f3", "g8f6", "f3g1"):
             move = next(m for m in pos.legal_moves() if move_to_uci(m) == token)
             pos.make_move(move)
-        state = (pos.to_fen(), pos.hash, pos.history[:], pos.rep_floor, pos.rep_context)
+        state = (
+            pos.to_fen(), pos.hash, pos.history[:], pos.rep_floor, pos.rep_context,
+            pos._white_king_sq, pos._black_king_sq,
+        )
         with self.assertRaisesRegex(ValueError, "Kings are adjacent"):
             pos.load_fen("8/8/8/8/8/8/4k3/4K3 w - - 0 1", strict=True)
         self.assertEqual(
-            (pos.to_fen(), pos.hash, pos.history, pos.rep_floor, pos.rep_context),
+            (
+                pos.to_fen(), pos.hash, pos.history, pos.rep_floor, pos.rep_context,
+                pos._white_king_sq, pos._black_king_sq,
+            ),
             state,
         )
 

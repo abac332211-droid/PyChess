@@ -9,6 +9,7 @@ on:
       - main
     paths:
       - "tools/benchmark_search_depth.py"
+      - "tools/benchmark_king_square_cache.py"
       - "tests/test_search_depth_benchmark.py"
       - "pychess_engine/**"
       - "engine.py"
@@ -41,6 +42,14 @@ jobs:
         run: |
           python -m compileall -q engine.py pychess_engine educational_arrows tests tools
           python -m unittest tests.test_search_depth_options tests.test_search_depth_benchmark -v
+
+      - name: Compare cached king-square lookup against legacy scan
+        run: |
+          python tools/benchmark_king_square_cache.py \
+            --depth 5 \
+            --repetitions 5 \
+            --hash-mb 32 \
+            --output artifacts/king-square-cache-benchmark.json
 
       - name: Run controlled desktop UCI depth benchmark
         id: measure
@@ -88,12 +97,38 @@ jobs:
               out.write("\nThe benchmark compares performance only; it does not establish Elo or playing-strength improvement. Incomplete trials are retained as diagnostics and do not fail this informational performance job. A timeout does not prove the engine cannot eventually reach the requested depth.\n")
           PY
 
+      - name: Summarize king-square lookup comparison
+        if: always() && hashFiles('artifacts/king-square-cache-benchmark.json') != ''
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("artifacts/king-square-cache-benchmark.json").read_text(encoding="utf-8"))
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          with summary.open("a", encoding="utf-8") as out:
+              out.write("\\n## King-square lookup A/B (same search results)\\n")
+              out.write("| Position | Legacy NPS | Cached NPS | NPS change |\\n")
+              out.write("|---|---:|---:|---:|\\n")
+              for row in report["positions"]:
+                  metrics = row["summary"]
+                  out.write(
+                      f"| {row['name']} | {metrics['legacy-index']['median_nps']} "
+                      f"| {metrics['cached']['median_nps']} "
+                      f"| {metrics['speedup_percent']}% |\\n"
+                  )
+              out.write("\\nA/B runs use identical FENs, depth, hash size and move/search results; a speed change is descriptive and not an Elo claim.\\n")
+          PY
+
       - name: Upload complete raw benchmark report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pychess-search-depth-benchmark-${{ github.sha }}
-          path: artifacts/search-depth-benchmark.json
+          path: |
+            artifacts/search-depth-benchmark.json
+            artifacts/king-square-cache-benchmark.json
           if-no-files-found: error
           retention-days: 30
 

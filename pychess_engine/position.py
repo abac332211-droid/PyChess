@@ -36,6 +36,8 @@ class Position:
         self.history = []
         self.rep_floor = 0
         self.rep_context = 0
+        self._white_king_sq = None
+        self._black_king_sq = None
         self.load_fen(fen, strict=strict_fen)
 
     def load_fen(self, fen, strict=True):
@@ -54,6 +56,7 @@ class Position:
 
         board = ["."] * 64
         wk = bk = 0
+        wk_sq = bk_sq = None
         for r, row in enumerate(rows):
             f = 0
             prev_digit = False
@@ -73,8 +76,10 @@ class Position:
                         raise ValueError("Pawn on back rank in FEN")
                     if ch == "K":
                         wk += 1
+                        wk_sq = r * 8 + f
                     elif ch == "k":
                         bk += 1
+                        bk_sq = r * 8 + f
                     board[r * 8 + f] = ch
                     f += 1
                     prev_digit = False
@@ -139,16 +144,18 @@ class Position:
         prev = (
             self.board, self.turn, self.castling, self.ep, self.halfmove,
             self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+            self._white_king_sq, self._black_king_sq,
         )
         self.board, self.turn, self.castling, self.ep = board, turn, castling, ep
         self.halfmove, self.fullmove = halfmove, fullmove
+        self._white_king_sq, self._black_king_sq = wk_sq, bk_sq
 
         if strict:
-            wk_sq, bk_sq = board.index("K"), board.index("k")
             if abs(wk_sq % 8 - bk_sq % 8) <= 1 and abs(wk_sq // 8 - bk_sq // 8) <= 1:
                 (
                     self.board, self.turn, self.castling, self.ep, self.halfmove,
                     self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+                    self._white_king_sq, self._black_king_sq,
                 ) = prev
                 raise ValueError("Kings are adjacent in FEN")
             opp_king = bk_sq if turn == "w" else wk_sq
@@ -156,6 +163,7 @@ class Position:
                 (
                     self.board, self.turn, self.castling, self.ep, self.halfmove,
                     self.fullmove, self.hash, self.history, self.rep_floor, self.rep_context,
+                    self._white_king_sq, self._black_king_sq,
                 ) = prev
                 raise ValueError("Side not to move is in check")
 
@@ -185,10 +193,22 @@ class Position:
         return f"{fen} {self.halfmove} {self.fullmove}"
 
     def find_king(self, is_white):
+        piece = "K" if is_white else "k"
+        square = self._white_king_sq if is_white else self._black_king_sq
+        if square is not None and 0 <= square < 64 and self.board[square] == piece:
+            return square
+
+        # Preserve compatibility with callers that edit the public board list
+        # directly: repair the cache only when its square is visibly stale.
         try:
-            return self.board.index("K" if is_white else "k")
+            square = self.board.index(piece)
         except ValueError:
-            return None
+            square = None
+        if is_white:
+            self._white_king_sq = square
+        else:
+            self._black_king_sq = square
+        return square
 
     def attacked(self, target, by_white):
         b = self.board
@@ -550,6 +570,8 @@ class Position:
             b[cap_sq] = "."
 
         old_hash = self.hash
+        old_white_king_sq = self._white_king_sq
+        old_black_king_sq = self._black_king_sq
         h = old_hash
         h ^= Z_PIECE[PIECE_IDX[p]][frm]
         if captured != ".":
@@ -558,6 +580,10 @@ class Position:
         h ^= Z_PIECE[PIECE_IDX[result]][to]
         b[to] = result
         b[frm] = "."
+        if p == "K":
+            self._white_king_sq = to
+        elif p == "k":
+            self._black_king_sq = to
 
         if p.upper() == "K" and abs(to - frm) == 2:
             rf, rt = (frm + 3, frm + 1) if to > frm else (frm - 4, frm - 1)
@@ -569,6 +595,7 @@ class Position:
         undo = (
             frm, to, p, captured, cap_sq, self.castling, self.ep,
             self.halfmove, self.fullmove, self.turn, old_hash, self.rep_context,
+            old_white_king_sq, old_black_king_sq,
         )
 
         cr = self.castling
@@ -615,6 +642,7 @@ class Position:
         (
             frm, to, p, captured, cap_sq, old_cr, old_ep,
             old_hm, old_fm, old_turn, old_h, old_rep_context,
+            old_white_king_sq, old_black_king_sq,
         ) = undo
         b = self.board
         b[frm] = p
@@ -629,6 +657,8 @@ class Position:
             b[rt] = "."
         self.castling, self.ep, self.halfmove, self.fullmove, self.turn, self.hash = old_cr, old_ep, old_hm, old_fm, old_turn, old_h
         self.rep_context = old_rep_context
+        self._white_king_sq = old_white_king_sq
+        self._black_king_sq = old_black_king_sq
         self.history.pop()
 
     def evaluate(self):
@@ -642,6 +672,8 @@ def clone_position(pos):
     p.halfmove, p.fullmove = pos.halfmove, pos.fullmove
     p.hash, p.history, p.rep_floor = pos.hash, pos.history[:], pos.rep_floor
     p.rep_context = pos.rep_context
+    p._white_king_sq = pos._white_king_sq
+    p._black_king_sq = pos._black_king_sq
     return p
 
 
