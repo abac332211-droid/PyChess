@@ -57,6 +57,25 @@ class TestZobristAndMoves(unittest.TestCase):
         self.assertEqual(pos.find_king(True), 60)
         self.assertEqual(pos.find_king(False), 4)
 
+        black_pos = Position("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1")
+        black_castle = next(
+            move for move in black_pos.legal_moves()
+            if move_to_uci(move) == "e8g8"
+        )
+        undo_black_castle = black_pos.make_move(black_castle)
+        self.assertEqual(black_pos.find_king(False), 6)
+        black_pos.unmake_move(black_castle, undo_black_castle)
+        self.assertEqual(black_pos.find_king(False), 4)
+
+        black_move = next(
+            move for move in black_pos.legal_moves()
+            if move_to_uci(move) == "e8d8"
+        )
+        undo_black_move = black_pos.make_move(black_move)
+        self.assertEqual(black_pos.find_king(False), 3)
+        black_pos.unmake_move(black_move, undo_black_move)
+        self.assertEqual(black_pos.find_king(False), 4)
+
     def test_find_king_repairs_cache_after_direct_board_edit(self):
         pos = Position()
         pos.board[60] = "."

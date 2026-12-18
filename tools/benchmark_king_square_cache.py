@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import platform
 import statistics
@@ -44,19 +45,32 @@ def run_trial(fen: str, lookup: str, depth: int, hash_mb: int) -> dict:
     Position.find_king = original if lookup == "cached" else legacy_find_king
     try:
         position = Position(fen)
+        output = io.StringIO()
         searcher = Searcher(
-            position, TranspositionTable(hash_mb), movetime=120.0
+            position, TranspositionTable(hash_mb),
+            movetime=120.0, output_stream=output,
         )
         started = time.perf_counter()
-        best, pv = searcher.search_with_pv(max_depth=depth, silent=True)
+        best, pv = searcher.search_with_pv(max_depth=depth, silent=False)
         elapsed = max(time.perf_counter() - started, 1e-9)
-        if searcher.stop or best is None or not pv:
+        completed_depths = []
+        for line in output.getvalue().splitlines():
+            tokens = line.split()
+            if tokens and tokens[0] == "info" and "depth" in tokens:
+                try:
+                    completed_depths.append(int(tokens[tokens.index("depth") + 1]))
+                except (ValueError, IndexError):
+                    continue
+        completed_depth = max(completed_depths, default=0)
+        if searcher.stop or best is None or not pv or completed_depth < depth:
             raise RuntimeError(
                 f"{lookup} lookup did not complete depth {depth}: "
-                f"stop={searcher.stop}, nodes={searcher.nodes}"
+                f"completed_depth={completed_depth}, stop={searcher.stop}, "
+                f"nodes={searcher.nodes}"
             )
         return {
             "lookup": lookup,
+            "completed_depth": completed_depth,
             "nodes": searcher.nodes,
             "elapsed_seconds": round(elapsed, 6),
             "nps": round(searcher.nodes / elapsed),
@@ -139,7 +153,7 @@ def main() -> int:
 
             legacy = samples["legacy-index"][-1]
             cached = samples["cached"][-1]
-            for key in ("nodes", "bestmove", "score_cp", "pv"):
+            for key in ("completed_depth", "nodes", "bestmove", "score_cp", "pv"):
                 if legacy[key] != cached[key]:
                     raise AssertionError(
                         f"{name}: search result changed between lookup paths "
