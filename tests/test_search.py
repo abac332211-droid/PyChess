@@ -1,3 +1,4 @@
+import copy
 import io
 import os
 import tempfile
@@ -137,6 +138,75 @@ class TestSearch(unittest.TestCase):
                     before,
                     "Filtering must not mutate position or history",
                 )
+
+    def test_quiescence_old_vs_new_search_scores_and_position_state(self):
+        # Curated tactical, promotion, en-passant, check/evasion and quiet positions.
+        fens = (
+            Position().to_fen(),
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+            "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+            "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2P2N2/PP1P1PPP/RNBQK2R w KQkq - 0 1",
+            "4k3/8/8/8/3q4/4R3/8/4K3 w - - 0 1",
+            "6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+            "4k3/8/8/8/8/4r3/4R3/4K3 w - - 0 1",
+            "6rk/5Npp/8/8/8/8/8/6K1 b - - 0 1",
+            "r3k2r/ppp2ppp/2n1bn2/3pp3/3PP3/2N1BN2/PPP2PPP/R3K2R w KQkq - 0 1",
+        )
+        windows = ((-10**9, 10**9), (-120, 120), (0, 80), (-80, 0))
+        for fen in fens:
+            for alpha, beta in windows:
+                with self.subTest(fen=fen, alpha=alpha, beta=beta):
+                    new_pos = Position(fen)
+                    old_pos = Position(fen)
+                    new_before = copy.deepcopy(new_pos.__dict__)
+                    old_before = copy.deepcopy(old_pos.__dict__)
+                    new_value = Searcher(new_pos, TranspositionTable(1)).quiesce(alpha, beta, 0)
+                    with patch(
+                        "pychess_engine.search._quiescence_moves",
+                        side_effect=lambda position, _legal: position.legal_moves(True),
+                    ):
+                        old_value = Searcher(old_pos, TranspositionTable(1)).quiesce(alpha, beta, 0)
+                    self.assertEqual(new_value, old_value, "Quiescence score changed")
+                    self.assertEqual(new_pos.__dict__, new_before, "New path mutated position state")
+                    self.assertEqual(old_pos.__dict__, old_before, "Legacy path mutated position state")
+
+    def test_fixed_depth_search_old_vs_new_best_move_score_and_pv(self):
+        fens = (
+            Position().to_fen(),
+            "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+            "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+            "4k3/8/8/8/3q4/4R3/8/4K3 w - - 0 1",
+            "6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+            "4k3/8/8/8/8/4r3/4R3/4K3 w - - 0 1",
+            "r3k2r/ppp2ppp/2n1bn2/3pp3/3PP3/2N1BN2/PPP2PPP/R3K2R w KQkq - 0 1",
+        )
+        for fen in fens:
+            with self.subTest(fen=fen):
+                new_pos = Position(fen)
+                old_pos = Position(fen)
+                new_before = copy.deepcopy(new_pos.__dict__)
+                old_before = copy.deepcopy(old_pos.__dict__)
+                new_search = Searcher(new_pos, TranspositionTable(2), movetime=60.0)
+                old_search = Searcher(old_pos, TranspositionTable(2), movetime=60.0)
+                new_best, new_pv = new_search.search_with_pv(max_depth=3, silent=True)
+                with patch(
+                    "pychess_engine.search._quiescence_moves",
+                    side_effect=lambda position, _legal: position.legal_moves(True),
+                ):
+                    old_best, old_pv = old_search.search_with_pv(max_depth=3, silent=True)
+                self.assertIsNotNone(new_best)
+                self.assertEqual(move_to_uci(new_best), move_to_uci(old_best), "Best move changed")
+                self.assertEqual(new_search.prev_score, old_search.prev_score, "Root score changed")
+                self.assertEqual(
+                    [move_to_uci(m) for m in new_pv],
+                    [move_to_uci(m) for m in old_pv],
+                    "Principal variation changed",
+                )
+                self.assertEqual(new_pos.__dict__, new_before, "New search failed to restore position")
+                self.assertEqual(old_pos.__dict__, old_before, "Legacy search failed to restore position")
 
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
