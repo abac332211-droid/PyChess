@@ -10,6 +10,17 @@ from .tt import TT_EXACT, TT_LOWER, TT_UPPER
 from .see import static_exchange_eval
 
 
+def _quiescence_moves(pos, legal_moves):
+    """Reuse the already-validated legal list for captures and all promotions."""
+    board, ep = pos.board, pos.ep
+    return [
+        move for move in legal_moves
+        if board[move[1]] != "."
+        or move[2] is not None
+        or (board[move[0]].upper() == "P" and move[1] == ep)
+    ]
+
+
 def transposition_key(pos, ply=0):
     """Key TT scores by board, rule-50 clock, rolling history and relevant search ply."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
@@ -246,7 +257,9 @@ class Searcher:
                 return beta
             if stand > alpha:
                 alpha = stand
-            moves = self.pos.legal_moves(True)
+            # all_moves is already fully legality-checked; filtering it avoids
+            # regenerating pseudo moves and repeating make/unmake legality tests.
+            moves = _quiescence_moves(self.pos, all_moves)
             if not moves:
                 return alpha
 
