@@ -190,6 +190,7 @@ def main():
     parser.add_argument("--timeout-seconds",type=float,default=120.0)
     parser.add_argument("--hash-mb",type=int,default=32)
     parser.add_argument("--warmup-depth",type=int,default=2)
+    parser.add_argument("--fail-on-incomplete",action="store_true",help="Return exit code 2 when any requested-depth trial is incomplete")
     parser.add_argument("--output",type=Path,default=ROOT/"artifacts/quiescence-full-search-ab.json")
     args=parser.parse_args()
     if args.worker:
@@ -293,7 +294,9 @@ def main():
     print(json.dumps({"status":report["status"],"completion":report["completion"],
       "functional_mismatches":len(report["functional_mismatches"]),"report":str(args.output)},ensure_ascii=False))
     # Partial depth completion is explicitly recorded, not silently promoted to full success.
-    return 0 if report["functional_status"]=="PASS" else 1
+    if report["functional_status"]!="PASS": return 1
+    if args.fail_on_incomplete and report["completion"]["status"]!="COMPLETE": return 2
+    return 0
 
 if __name__=="__main__":
     raise SystemExit(main())
