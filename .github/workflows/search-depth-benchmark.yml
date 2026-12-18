@@ -108,17 +108,17 @@ jobs:
           report = json.loads(Path("artifacts/king-square-cache-benchmark.json").read_text(encoding="utf-8"))
           summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
           with summary.open("a", encoding="utf-8") as out:
-              out.write("\\n## King-square lookup A/B (same search results)\\n")
-              out.write("| Position | Legacy NPS | Cached NPS | NPS change |\\n")
-              out.write("|---|---:|---:|---:|\\n")
+              out.write("\n## King-square lookup A/B (same search results)\n")
+              out.write("| Position | Legacy NPS | Cached NPS | NPS change |\n")
+              out.write("|---|---:|---:|---:|\n")
               for row in report["positions"]:
                   metrics = row["summary"]
                   out.write(
                       f"| {row['name']} | {metrics['legacy-index']['median_nps']} "
                       f"| {metrics['cached']['median_nps']} "
-                      f"| {metrics['speedup_percent']}% |\\n"
+                      f"| {metrics['speedup_percent']}% |\n"
                   )
-              out.write("\\nA/B runs use identical FENs, depth, hash size and move/search results; a speed change is descriptive and not an Elo claim.\\n")
+              out.write("\nA/B runs use identical FENs, depth, hash size and move/search results; a speed change is descriptive and not an Elo claim.\n")
           PY
 
       - name: Upload complete raw benchmark report
