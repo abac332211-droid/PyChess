@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import platform
 import statistics
 import time
@@ -75,7 +76,7 @@ def run_trial(fen: str, lookup: str, depth: int, hash_mb: int) -> dict:
             "elapsed_seconds": round(elapsed, 6),
             "nps": round(searcher.nodes / elapsed),
             "bestmove": move_to_uci(best),
-            "score_cp": searcher.prev_score,
+            "score": searcher.prev_score,
             "pv": [move_to_uci(move) for move in pv],
         }
     finally:
@@ -135,6 +136,7 @@ def main() -> int:
     report = {
         "python": platform.python_version(),
         "platform": platform.platform(),
+        "event_sha": os.environ.get("GITHUB_SHA"),
         "depth": args.depth,
         "repetitions": args.repetitions,
         "hash_mb": args.hash_mb,
@@ -153,7 +155,7 @@ def main() -> int:
 
             legacy = samples["legacy-index"][-1]
             cached = samples["cached"][-1]
-            for key in ("completed_depth", "nodes", "bestmove", "score_cp", "pv"):
+            for key in ("completed_depth", "nodes", "bestmove", "score", "pv"):
                 if legacy[key] != cached[key]:
                     raise AssertionError(
                         f"{name}: search result changed between lookup paths "
