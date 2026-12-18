@@ -20,6 +20,10 @@ on:
       - ".github/workflows/search-depth-benchmark.yml"
   workflow_dispatch:
 
+concurrency:
+  group: pychess-quiescence-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -97,6 +101,14 @@ jobs:
         run: |
           mkdir -p artifacts
           python tools/benchmark_quiescence_ab.py --repetitions 7 --output artifacts/quiescence-ab-benchmark.json
+      - name: Upload Quiescence microbenchmark report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-quiescence-microbenchmark
+          path: artifacts/quiescence-ab-benchmark.json
+          if-no-files-found: warn
+          retention-days: 30
       - name: Run paired full-search Legacy versus Reused benchmark
         run: |
           python tools/benchmark_quiescence_full_search_ab.py \
@@ -161,13 +173,11 @@ jobs:
                       "A lower actual depth is never treated as completion of the requested depth.\n"
                   )
           PY
-      - name: Upload raw Quiescence and full-search reports
+      - name: Upload checkpointed full-search report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-quiescence-validation
-          path: |
-            artifacts/quiescence-ab-benchmark.json
-            artifacts/quiescence-full-search-ab.json
+          name: pychess-quiescence-full-search-ab
+          path: artifacts/quiescence-full-search-ab.json
           if-no-files-found: warn
           retention-days: 30
