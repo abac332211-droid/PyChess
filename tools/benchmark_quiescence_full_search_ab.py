@@ -7,7 +7,7 @@ Both use single-PV, one synchronous thread, fresh TT, the same FEN/depth/Hash
 and time budget. Timed-out requested depths remain incomplete in raw JSON.
 """
 from __future__ import annotations
-import argparse, copy, datetime as dt, json, math, os, platform, statistics, subprocess, sys, time
+import argparse, copy, datetime as dt, io, json, math, os, platform, statistics, subprocess, sys, time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,18 +30,15 @@ def legacy_quiescence_moves(position,_already_legal):
     return position.legal_moves(True)
 
 class TrackingSearcher(Searcher):
-    """Track only root iterations that returned without the stop flag."""
+    """Record depth only when Searcher publishes a fully completed iteration."""
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.completed_depth=0
-    def negamax(self,depth,alpha,beta,ply,can_null=True):
-        value=super().negamax(depth,alpha,beta,ply,can_null)
-        if ply==0 and not self.stop: self.completed_depth=max(self.completed_depth,depth)
-        return value
-    def _aspiration(self,depth):
-        value=super()._aspiration(depth)
-        if not self.stop: self.completed_depth=max(self.completed_depth,depth)
-        return value
+    def _print_info(self,depth,pvs):
+        # search_with_pv calls _print_info only after an entire single-PV
+        # iteration completed. This excludes failed/aborted aspiration retries.
+        super()._print_info(depth,pvs)
+        self.completed_depth=max(self.completed_depth,depth)
 
 def peak_rss_bytes():
     try:
@@ -77,12 +74,12 @@ def environment():
 
 def run_worker(mode,fen,depth,timeout_seconds,hash_mb):
     position=Position(fen,strict_fen=True)
-    searcher=TrackingSearcher(position,TranspositionTable(hash_mb),movetime=timeout_seconds,config=SearchConfig())
+    searcher=TrackingSearcher(position,TranspositionTable(hash_mb),movetime=timeout_seconds,config=SearchConfig(),output_stream=io.StringIO())
     before=copy.deepcopy(position.__dict__)
     if mode=="legacy":
         with patch.object(search_module,"_quiescence_moves",new=legacy_quiescence_moves):
             started=time.perf_counter()
-            best,pv=searcher.search_with_pv(max_depth=depth,silent=True)
+            best,pv=searcher.search_with_pv(max_depth=depth,silent=False)
             elapsed=time.perf_counter()-started
     elif mode=="reused":
         started=time.perf_counter()
