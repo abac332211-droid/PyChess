@@ -12,7 +12,7 @@ from pychess_engine.position import (
     Position, move_to_uci, uci_to_move,
     repetition_context_reset, repetition_context_step,
 )
-from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key
+from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key, _quiescence_moves
 from pychess_engine.uci import parse_position_command
 from pychess_engine.tt import TT_EXACT, TranspositionTable
 
@@ -115,6 +115,28 @@ class TestSearch(unittest.TestCase):
             before,
             "The internal 99-to-100 Null Move probe must restore all real position state",
         )
+
+    def test_quiescence_filter_matches_capture_generator_including_special_moves(self):
+        fens = (
+            Position().to_fen(),
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+            "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+            "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2P2N2/PP1P1PPP/RNBQK2R w KQkq - 0 1",
+        )
+        for fen in fens:
+            with self.subTest(fen=fen):
+                pos = Position(fen)
+                before = (pos.to_fen(), tuple(pos.board), pos.hash, tuple(pos.history))
+                legal = pos.legal_moves()
+                reused = _quiescence_moves(pos, legal)
+                generated = pos.legal_moves(True)
+                self.assertEqual(reused, generated)
+                self.assertEqual(
+                    (pos.to_fen(), tuple(pos.board), pos.hash, tuple(pos.history)),
+                    before,
+                    "Filtering must not mutate position or history",
+                )
 
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
