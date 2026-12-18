@@ -198,7 +198,8 @@ def main():
         return worker_cli(args)
     try: depths=[int(x.strip()) for x in args.depths.split(",")]
     except ValueError as exc: parser.error(f"invalid --depths: {exc}")
-    if depths!=[5,6,7,8]: parser.error("--depths must be exactly 5,6,7,8 for this validation run")
+    if not depths or len(set(depths))!=len(depths) or any(d not in (5,6,7,8) for d in depths):
+        parser.error("--depths must contain unique depths selected from 5,6,7,8")
     if args.repetitions<2 or args.repetitions>10: parser.error("--repetitions must be between 2 and 10")
     if args.timeout_seconds<=0 or args.timeout_seconds>3600: parser.error("--timeout-seconds must be >0 and <=3600")
     if args.hash_mb<1 or args.hash_mb>4096: parser.error("--hash-mb must be between 1 and 4096")
@@ -253,9 +254,12 @@ def main():
         if report["functional_mismatches"]:
             report["functional_status"]="FAIL"
             report["status"]="FUNCTIONAL_MISMATCH"
-        elif final and recorded_pairs==expected_pairs:
+        elif final and recorded_pairs==expected_pairs and completed==expected_trials:
             report["functional_status"]="PASS"
             report["status"]="PASS"
+        elif final and recorded_pairs==expected_pairs:
+            report["functional_status"]="PASS"
+            report["status"]="INCOMPLETE_DEPTH_TRIALS"
         else:
             report["functional_status"]="RUNNING"
             report["status"]="RUNNING_OR_INTERRUPTED"
