@@ -303,6 +303,34 @@ class TestSearch(unittest.TestCase):
                 self.assertEqual(new_pos.__dict__, new_before, f"New search state leak; FEN={fen}")
                 self.assertEqual(old_pos.__dict__, old_before, f"Legacy search state leak; FEN={fen}")
 
+        # Random legal positions also get a shallow full-search comparison:
+        # best move, root score, PV, and exact position restoration.
+        for seed, ply, fen in selected_random[:3]:
+            with self.subTest(random_full_search_seed=seed, ply=ply, fen=fen):
+                new_pos = Position(fen, strict_fen=True)
+                old_pos = Position(fen, strict_fen=True)
+                new_before = copy.deepcopy(new_pos.__dict__)
+                old_before = copy.deepcopy(old_pos.__dict__)
+                new_search = Searcher(new_pos, TranspositionTable(2), movetime=30.0)
+                old_search = Searcher(old_pos, TranspositionTable(2), movetime=30.0)
+                new_best, new_pv = new_search.search_with_pv(max_depth=2, silent=True)
+                with patch(
+                    "pychess_engine.search._quiescence_moves",
+                    new=_legacy_quiescence_moves_for_test,
+                ):
+                    old_best, old_pv = old_search.search_with_pv(max_depth=2, silent=True)
+                self.assertIsNotNone(new_best, f"No new best move; FEN={fen}")
+                self.assertIsNotNone(old_best, f"No legacy best move; FEN={fen}")
+                self.assertEqual(move_to_uci(new_best), move_to_uci(old_best), f"Best move mismatch; FEN={fen}")
+                self.assertEqual(new_search.prev_score, old_search.prev_score, f"Root score mismatch; FEN={fen}")
+                self.assertEqual(
+                    [move_to_uci(m) for m in new_pv],
+                    [move_to_uci(m) for m in old_pv],
+                    f"PV mismatch; FEN={fen}",
+                )
+                self.assertEqual(new_pos.__dict__, new_before, f"New full search state leak; FEN={fen}")
+                self.assertEqual(old_pos.__dict__, old_before, f"Legacy full search state leak; FEN={fen}")
+
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
 
