@@ -3,8 +3,16 @@
 import argparse
 import json
 import statistics
+import sys
 import time
+from pathlib import Path
 from unittest.mock import patch
+
+# Executing a script by path sets sys.path[0] to tools/, not the repo root.
+# Add the repository root explicitly so package imports work in CI and locally.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from pychess_engine.position import Position
 from pychess_engine.search import Searcher
