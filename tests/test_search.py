@@ -1,6 +1,7 @@
 import copy
 import io
 import os
+import random
 import tempfile
 import threading
 from contextlib import redirect_stdout
@@ -16,6 +17,11 @@ from pychess_engine.position import (
 from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key, _quiescence_moves
 from pychess_engine.uci import parse_position_command
 from pychess_engine.tt import TT_EXACT, TranspositionTable
+
+
+def _legacy_quiescence_moves_for_test(position, _already_legal):
+    """Exact pre-PR #54 move selection using a plain Python function."""
+    return position.legal_moves(True)
 
 
 def history_context_for_test(history):
@@ -207,6 +213,95 @@ class TestSearch(unittest.TestCase):
                 )
                 self.assertEqual(new_pos.__dict__, new_before, "New search failed to restore position")
                 self.assertEqual(old_pos.__dict__, old_before, "Legacy search failed to restore position")
+
+    def test_quiescence_special_and_random_positions_match_legacy(self):
+        special_positions = (
+            ("white-en-passant", "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6"),
+            ("black-en-passant", "4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1", "d4e3"),
+            ("white-quiet-promotion", "4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q"),
+            ("white-capture-promotion", "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7b8q"),
+            ("black-quiet-promotion", "4k3/8/8/8/8/8/p7/4K3 b - - 0 1", "a2a1q"),
+            ("black-capture-promotion", "4k3/8/8/8/8/8/p7/1N2K3 b - - 0 1", "a2b1q"),
+            ("quiet-check-evasion", "4r1k1/8/8/8/8/2B5/8/4K2R w - - 0 1", "c3e5"),
+            ("capture-checker", "4r1k1/2N5/8/8/8/8/8/4K3 w - - 0 1", "c7e8"),
+        )
+        for name, fen, expected_move in special_positions:
+            with self.subTest(special_case=name):
+                pos = Position(fen, strict_fen=True)
+                expected = uci_to_move(pos, expected_move)
+                self.assertIsNotNone(expected, f"Expected legal move absent in {name}: {fen}")
+                self.assertIn(expected, pos.legal_moves(), name)
+                if name in ("quiet-check-evasion", "capture-checker"):
+                    self.assertTrue(pos.in_check(), name)
+
+        # Double-check is represented by the same attacked-king contract:
+        # legal evasions must be king moves only.
+        double_check_fen = "4r1k1/8/8/8/1b6/8/8/4K3 w - - 0 1"
+        double_check = Position(double_check_fen, strict_fen=True)
+        self.assertTrue(double_check.in_check())
+        double_check_moves = double_check.legal_moves()
+        self.assertTrue(double_check_moves, f"Double-check position unexpectedly has no evasion: {double_check_fen}")
+        self.assertTrue(all(move[0] == 60 for move in double_check_moves), double_check_fen)
+
+        # High branching: compare complete move identities, not only list length.
+        high_branching_fen = "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQBBPPP/R3K2R w KQkq - 0 1"
+        high_branching = Position(high_branching_fen, strict_fen=True)
+        self.assertGreater(len(high_branching.legal_moves()), 20)
+
+        # Generate legal playouts only. Fixed seeds make every selected FEN reproducible.
+        random_fens = []
+        for seed in (54, 551, 114):
+            rng = random.Random(seed)
+            pos = Position()
+            for ply in range(31):
+                if ply in (0, 5, 10, 15, 20, 25, 30):
+                    random_fens.append((seed, ply, pos.to_fen()))
+                legal = pos.legal_moves()
+                if not legal:
+                    break
+                pos.make_move(rng.choice(legal))
+
+        cases = [(name, fen) for name, fen, _move in special_positions]
+        cases.extend((("double-check", double_check_fen), ("high-branching", high_branching_fen)))
+        cases.extend(
+            (f"random-seed-{seed}-ply-{ply}", fen)
+            for seed, ply, fen in random_fens
+        )
+
+        for name, fen in cases:
+            with self.subTest(position=name, fen=fen):
+                pos = Position(fen, strict_fen=True)
+                before = copy.deepcopy(pos.__dict__)
+                legal = pos.legal_moves()
+                reused = _quiescence_moves(pos, legal)
+                legacy = _legacy_quiescence_moves_for_test(pos, legal)
+                self.assertEqual(
+                    tuple(reused),
+                    tuple(legacy),
+                    f"Filtered move identities/order differ from legacy at {name}; FEN={fen}",
+                )
+                self.assertEqual(pos.__dict__, before, f"Move filtering mutated position; FEN={fen}")
+
+        # Compare search scores/nodes and state restoration on deterministic random FENs.
+        selected_random = random_fens[::3][:6]
+        for seed, ply, fen in selected_random:
+            with self.subTest(random_search_seed=seed, ply=ply, fen=fen):
+                new_pos = Position(fen, strict_fen=True)
+                old_pos = Position(fen, strict_fen=True)
+                new_before = copy.deepcopy(new_pos.__dict__)
+                old_before = copy.deepcopy(old_pos.__dict__)
+                new_search = Searcher(new_pos, TranspositionTable(1), movetime=30.0)
+                old_search = Searcher(old_pos, TranspositionTable(1), movetime=30.0)
+                new_score = new_search.quiesce(-10**9, 10**9, 0)
+                with patch(
+                    "pychess_engine.search._quiescence_moves",
+                    new=_legacy_quiescence_moves_for_test,
+                ):
+                    old_score = old_search.quiesce(-10**9, 10**9, 0)
+                self.assertEqual(new_score, old_score, f"Quiescence score mismatch; FEN={fen}")
+                self.assertEqual(new_search.nodes, old_search.nodes, f"Node mismatch; FEN={fen}")
+                self.assertEqual(new_pos.__dict__, new_before, f"New search state leak; FEN={fen}")
+                self.assertEqual(old_pos.__dict__, old_before, f"Legacy search state leak; FEN={fen}")
 
     def test_quiesce_stalemate_repetition_and_max_ply_in_check(self):
         self.assertEqual(Searcher(Position("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"), TranspositionTable(1)).quiesce(-10**9, 10**9, 1), 0)
