@@ -223,6 +223,47 @@ def main():
             warm=run_trial(case,mode,args.warmup_depth,0,args.timeout_seconds,args.hash_mb)
             warm["excluded_from_measured_trials"]=True
             report["warmups"].append(warm)
+    expected_trials=len(POSITIONS)*len(depths)*args.repetitions*2
+    expected_pairs=len(POSITIONS)*len(depths)*args.repetitions
+    args.output.parent.mkdir(parents=True,exist_ok=True)
+
+    def save_checkpoint(final=False):
+        """Atomically persist all rows collected so far, including interrupted runs."""
+        report["summary"]=summary_rows(report["results"])
+        completed=sum(r.get("completed_requested_depth",False) for r in report["results"])
+        recorded_pairs=len(report["paired_comparisons"])
+        full_pairs=[r for r in report["paired_comparisons"] if r["full_requested_depth_pair_completed"]]
+        report["completion"]={
+            "completed_requested_depth_trials":completed,
+            "recorded_trials":len(report["results"]),
+            "total_trials":expected_trials,
+            "complete_percent":round(100.0*completed/expected_trials,2) if expected_trials else 0.0,
+            "full_depth_paired_comparisons":len(full_pairs),
+            "recorded_pairs":recorded_pairs,
+            "full_depth_pairs_total":recorded_pairs,
+            "full_depth_pairs_expected":expected_pairs,
+            "all_pairs_recorded":recorded_pairs==expected_pairs,
+            "status":(
+                "COMPLETE" if final and completed==expected_trials
+                else "PARTIAL_INCOMPLETE_TRIALS_RETAINED" if final and recorded_pairs==expected_pairs
+                else "RUNNING_OR_INTERRUPTED"
+            ),
+            "policy":"lower completed depths are recorded but never promoted as completed requested-depth results",
+        }
+        if report["functional_mismatches"]:
+            report["functional_status"]="FAIL"
+            report["status"]="FUNCTIONAL_MISMATCH"
+        elif final and recorded_pairs==expected_pairs:
+            report["functional_status"]="PASS"
+            report["status"]="PASS"
+        else:
+            report["functional_status"]="RUNNING"
+            report["status"]="RUNNING_OR_INTERRUPTED"
+        temporary=args.output.with_suffix(args.output.suffix+".tmp")
+        temporary.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        temporary.replace(args.output)
+
+    save_checkpoint(final=False)
     for case in POSITIONS:
         for depth in depths:
             for repetition in range(1,args.repetitions+1):
@@ -230,7 +271,8 @@ def main():
                 paired={}
                 for mode in order:
                     row=run_trial(case,mode,depth,repetition,args.timeout_seconds,args.hash_mb)
-                    paired[mode]=row; report["results"].append(row)
+                    paired[mode]=row
+                    report["results"].append(row)
                 comparison={"position":case["name"],"fen":case["fen"],"requested_depth":depth,
                   "repetition":repetition,"execution_order":order,**compare_pair(paired["legacy"],paired["reused"]),
                   "legacy_elapsed_seconds":paired["legacy"].get("elapsed_seconds"),
@@ -242,18 +284,8 @@ def main():
                 report["paired_comparisons"].append(comparison)
                 if comparison["comparison_at_same_completed_depth"] and not comparison["all_search_outputs_equal_at_same_completed_depth"]:
                     report["functional_mismatches"].append(comparison)
-    report["summary"]=summary_rows(report["results"])
-    done=sum(r.get("completed_requested_depth",False) for r in report["results"]); total=len(report["results"])
-    full_pairs=[r for r in report["paired_comparisons"] if r["full_requested_depth_pair_completed"]]
-    report["completion"]={"completed_requested_depth_trials":done,"total_trials":total,
-      "complete_percent":round(100.0*done/total,2) if total else 0.0,
-      "full_depth_paired_comparisons":len(full_pairs),"full_depth_pairs_total":len(report["paired_comparisons"]),
-      "status":"COMPLETE" if done==total else "PARTIAL_INCOMPLETE_TRIALS_RETAINED",
-      "policy":"lower completed depths are recorded but never promoted as completed requested-depth results"}
-    report["functional_status"]="PASS" if not report["functional_mismatches"] else "FAIL"
-    report["status"]="PASS" if not report["functional_mismatches"] else "FUNCTIONAL_MISMATCH"
-    args.output.parent.mkdir(parents=True,exist_ok=True)
-    args.output.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+                save_checkpoint(final=False)
+    save_checkpoint(final=True)
     print(json.dumps({"status":report["status"],"completion":report["completion"],
       "functional_mismatches":len(report["functional_mismatches"]),"report":str(args.output)},ensure_ascii=False))
     # Partial depth completion is explicitly recorded, not silently promoted to full success.
