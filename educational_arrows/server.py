@@ -709,7 +709,9 @@ class EngineBridge:
                         line = self._next_line(session, min(remaining, 0.10))
                     except TimeoutError:
                         continue
-                    if line.startswith("info "):
+                    if line == "info string pychess-root-tablebase":
+                        root_tablebase = True
+                    elif line.startswith("info "):
                         parsed = parse_info_line(line)
                         if parsed is not None and (
                             parsed["depth"] > 0
