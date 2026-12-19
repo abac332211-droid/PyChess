@@ -1162,3 +1162,23 @@ class TestSearch(unittest.TestCase):
         self.assertIn("info string pychess-root-tablebase", output.getvalue())
         self.assertIn("info depth 0 score cp 25 pv ", output.getvalue())
 
+
+    def test_internal_draw_claim_score_only_store_preserves_previous_tt_move(self):
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
+        tt = TranspositionTable(1)
+        key = transposition_key(pos, 1)
+        previous_move = pos.legal_moves()[0]
+        tt.store(key, 1, 18, TT_EXACT, previous_move, 1)
+
+        config = SearchConfig(
+            use_tt=True, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = Searcher(pos, tt, config=config)
+        self.assertEqual(searcher.negamax(2, -10**9, 10**9, 1), 0)
+        self.assertEqual(
+            tt.get_move(key),
+            previous_move,
+            "A score-only draw-claim TT update erased the existing move",
+        )
