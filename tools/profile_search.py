@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import platform
 import pstats
-import statistics
 import sys
 import time
 
