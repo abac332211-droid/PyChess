@@ -5,6 +5,7 @@ from tools.profile_search import (
     PROFILE_POSITIONS,
     parse_completed_depth,
     profile_rows_from_stats,
+    ROOT,
 )
 
 
@@ -29,12 +30,12 @@ class SearchProfileTests(unittest.TestCase):
     def test_profile_rows_sort_by_cumulative_time_and_keep_repo_paths(self):
         stats = {
             (
-                "/workspace/PyChess/pychess_engine/search.py",
+                str(ROOT / "pychess_engine/search.py"),
                 309,
                 "negamax",
             ): (2, 5, 0.10, 0.80, {}),
             (
-                "/workspace/PyChess/pychess_engine/position.py",
+                str(ROOT / "pychess_engine/position.py"),
                 500,
                 "legal_moves",
             ): (4, 9, 0.20, 0.45, {}),
