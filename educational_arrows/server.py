@@ -1456,6 +1456,8 @@ def game_state_payload(payload: dict) -> dict:
             raise ValueError("claim must be a claim record")
         kind = claim.get("kind", claim.get("claim"))
         move = claim.get("intendedMove", claim.get("move"))
+        if not isinstance(kind, str):
+            raise ValueError("Invalid saved draw claim")
         translated = {
             "threefold": "threefold_repetition",
             "threefold_repetition": "threefold_repetition",
@@ -1975,6 +1977,8 @@ def claim_draw_payload(payload: dict) -> dict:
         move = raw_claim.get("move", raw_claim.get("intendedMove", move))
         raw_claim = raw_claim.get("claim", raw_claim.get("kind", ""))
         legacy = True
+    if not isinstance(raw_claim, str):
+        raise ValueError("claim must be a string")
     claim = {
         "threefold": "threefold_repetition",
         "fiftyMove": "fifty_moves",
@@ -2060,6 +2064,8 @@ def _reject_continuation_after_claim(pos: Position, claim_record):
         raise ValueError("Saved draw claim is invalid")
     kind = claim_record.get("kind", claim_record.get("claim"))
     move = claim_record.get("intendedMove", claim_record.get("move"))
+    if not isinstance(kind, str):
+        raise ValueError("Saved draw claim is invalid")
     normalized = {
         "threefold": "threefold_repetition",
         "threefold_repetition": "threefold_repetition",

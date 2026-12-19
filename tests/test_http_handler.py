@@ -386,5 +386,38 @@ class TestHttpHandler(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertTrue(json.loads(body).get("error"))
 
+    def test_non_string_draw_claim_kinds_return_400_not_502(self):
+        invalid_values = ([], {}, None)
+        for value in invalid_values:
+            with self.subTest(endpoint="/api/claim", value=value):
+                status, _, body = self.request(
+                    "POST", "/api/claim", {"claim": value},
+                )
+                self.assertEqual(status, 400, body.decode("utf-8"))
+
+            with self.subTest(endpoint="/api/claim nested", value=value):
+                status, _, body = self.request(
+                    "POST", "/api/claim", {"claim": {"claim": value}},
+                )
+                self.assertEqual(status, 400, body.decode("utf-8"))
+            with self.subTest(endpoint="/api/claim legacy kind", value=value):
+                status, _, body = self.request(
+                    "POST", "/api/claim", {"kind": value},
+                )
+                self.assertEqual(status, 400, body.decode("utf-8"))
+
+            with self.subTest(endpoint="/api/game-state", value=value):
+                status, _, body = self.request(
+                    "POST", "/api/game-state", {"claim": {"kind": value}},
+                )
+                self.assertEqual(status, 400, body.decode("utf-8"))
+
+            with self.subTest(endpoint="/api/play", value=value):
+                status, _, body = self.request(
+                    "POST", "/api/play",
+                    {"fen": app.START_FEN, "move": "e2e4", "claim": {"kind": value}},
+                )
+                self.assertEqual(status, 400, body.decode("utf-8"))
+
 if __name__ == "__main__":
     unittest.main()
