@@ -775,6 +775,8 @@ class EngineBridge:
                     root_info = dict(root_info)
                     root_info["elapsedMs"] = elapsed_ms
                     root_info["stopReason"] = stop_reason
+                    if root_tablebase and type(root_info.get("depth")) is int and root_info["depth"] == 0:
+                        root_info["source"] = "syzygy_root"
                     selected[1] = root_info
                 telemetry = {
                     "nodes": root_info.get("nodes") if root_info is not None else None,
