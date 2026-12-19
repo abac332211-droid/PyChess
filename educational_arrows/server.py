@@ -1800,13 +1800,21 @@ def best_move_payload(payload: dict) -> dict:
         and not isinstance(score.get("value"), bool)
         and not ambiguous_mate_zero
     )
+    syzygy_root_result = (
+        isinstance(info, dict)
+        and info.get("source") == "syzygy_root"
+        and type(info.get("depth")) is int
+        and info["depth"] == 0
+    )
     line_matches = (
         bool(raw_pv)
         and raw_pv[0] == bestmove
         and len(validated_pv) == len(raw_pv)
         and score_valid
-        and type(info.get("depth")) is int
-        and 0 <= info["depth"] <= depth
+        and (
+            syzygy_root_result
+            or (type(info.get("depth")) is int and 1 <= info["depth"] <= depth)
+        )
         and type(info.get("multipv", 1)) is int
         and info.get("multipv", 1) == 1
     )
@@ -1831,26 +1839,31 @@ def best_move_payload(payload: dict) -> dict:
     # A verified depth-0 Syzygy root result is a solved tablebase result, not
     # a partial iterative-deepening search. Preserve its existing clean status.
     depth_warning = None
-    if not depth_reached and actual_depth != 0:
+    if not depth_reached and not syzygy_root_result:
         depth_warning = (
             f"لم يصل البحث إلى العمق المطلوب {depth}؛ "
             f"آخر عمق مكتمل هو {actual_depth}."
         )
         warning = f"{warning} {depth_warning}" if warning else depth_warning
 
-    claim_preferred_or_unverified = bool(claim_options) and (
-        not line_matches
-        or (score["kind"] == "cp" and score["value"] <= 0)
+    claim_preferred = bool(claim_options) and (
+        (score["kind"] == "cp" and score["value"] <= 0)
         or (score["kind"] == "mate" and score["value"] < 0)
     )
-    if claim_preferred_or_unverified:
-        message = (
-            "تتوفر مطالبة قانونية بالتعادل، ولم يثبت البحث المكتمل نقلة تتفوق على قبولها. "
-            "لذلك لم نعرض النقلة الاحتياطية التي قد يعيدها بروتوكول UCI على أنها أفضل نقلة."
-            if line_matches else
-            "تتوفر مطالبة قانونية بالتعادل، لكن بيانات البحث لم تجتز شروط التحقق؛ "
-            "لذلك امتنعنا عن عرض نقلة احتياطية بوصفها أفضل نقلة."
-        )
+    if not line_matches or claim_preferred:
+        if not line_matches:
+            message = (
+                "لم تتوفر نتيجة بحث موثقة تطابق النقلة القانونية التي أعادها المحرك؛ "
+                "لذلك امتنع PyChess عن عرضها بوصفها أفضل نقلة."
+            )
+            if claim_options:
+                message = "تتوفر مطالبة قانونية بالتعادل، كما أن بيانات البحث لم تجتز شروط التحقق؛ " \
+                    "لذلك امتنعنا عن عرض نقلة احتياطية بوصفها أفضل نقلة."
+        else:
+            message = (
+                "تتوفر مطالبة قانونية بالتعادل، ولم يثبت البحث المكتمل نقلة تتفوق على قبولها. "
+                "لذلك لم نعرض النقلة الاحتياطية التي قد يعيدها بروتوكول UCI على أنها أفضل نقلة."
+            )
         if depth_warning:
             message += " " + depth_warning
         return {
@@ -1911,7 +1924,7 @@ def best_move_payload(payload: dict) -> dict:
         "reason": move_facts(pos, move),
         "explanation": explanation,
         "comparison": comparison,
-        "source": "PyChess UCI",
+        "source": "Syzygy tablebase" if syzygy_root_result else "PyChess UCI",
         "warning": warning,
         **telemetry,
     }
