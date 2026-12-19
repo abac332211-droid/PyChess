@@ -419,5 +419,150 @@ class TestHttpHandler(unittest.TestCase):
                 )
                 self.assertEqual(status, 400, body.decode("utf-8"))
 
+
+    def test_best_move_unverified_engine_result_never_becomes_a_recommendation(self):
+        invalid_infos = {
+            "missing_info": None,
+            "empty_pv": {
+                "depth": 2, "score": {"kind": "cp", "value": 25},
+                "pv": [], "multipv": 1,
+            },
+            "bestmove_pv_mismatch": {
+                "depth": 2, "score": {"kind": "cp", "value": 25},
+                "pv": ["d2d4"], "multipv": 1,
+            },
+            "illegal_pv": {
+                "depth": 2, "score": {"kind": "cp", "value": 25},
+                "pv": ["e2e5"], "multipv": 1,
+            },
+            "ambiguous_mate_zero": {
+                "depth": 2, "score": {"kind": "mate", "value": 0},
+                "pv": ["e2e4"], "multipv": 1,
+            },
+            "unmarked_depth_zero": {
+                "depth": 0, "score": {"kind": "cp", "value": 25},
+                "pv": ["e2e4"], "multipv": 1,
+            },
+            "depth_exceeds_requested": {
+                "depth": 3, "score": {"kind": "cp", "value": 25},
+                "pv": ["e2e4"], "multipv": 1,
+            },
+        }
+        for case, info in invalid_infos.items():
+            with self.subTest(case=case):
+                fake_search = {
+                    "bestmove": "e2e4",
+                    "info": info,
+                    "infos": {1: info} if info else {},
+                    "nodes": 0,
+                    "nps": 0,
+                    "elapsedMs": 0,
+                    "stopReason": "no_completed_iteration",
+                }
+                with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
+                    status, _, body = self.request(
+                        "POST", "/api/best-move",
+                        {"fen": app.START_FEN, "depth": 2},
+                    )
+                self.assertEqual(status, 200, body.decode("utf-8"))
+                result = json.loads(body)
+                self.assertTrue(result.get("noRecommendation"), result)
+                self.assertIsNone(result["bestMove"])
+                self.assertIsNone(result["uci"])
+                self.assertIsNone(result["from"])
+                self.assertIsNone(result["to"])
+                self.assertIsNone(result["score"])
+                self.assertEqual(result["pv"], [])
+                self.assertEqual(result["requestedDepth"], 2)
+                self.assertEqual(result["depth"], 0)
+                self.assertFalse(result["depthReached"])
+                self.assertIn("آخر عمق مكتمل هو 0", result["warning"])
+
+    def test_best_move_accepts_only_explicit_root_syzygy_depth_zero(self):
+        tablebase_info = {
+            "depth": 0,
+            "score": {"kind": "cp", "value": 25},
+            "pv": ["e2e4"],
+            "multipv": 1,
+            "source": "syzygy_root",
+        }
+        fake_search = {
+            "bestmove": "e2e4",
+            "info": tablebase_info,
+            "infos": {1: tablebase_info},
+            "nodes": None,
+            "nps": None,
+            "elapsedMs": 1,
+            "stopReason": "depth_zero_result",
+        }
+        with patch.object(app, "MAX_BEST_MOVE_COMPARISON_LINES", 1):
+            with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
+                status, _, body = self.request(
+                    "POST", "/api/best-move",
+                    {"fen": app.START_FEN, "depth": 2},
+                )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        result = json.loads(body)
+        self.assertFalse(result.get("noRecommendation", False), result)
+        self.assertEqual(result["bestMove"], "e2e4")
+        self.assertEqual(result["depth"], 0)
+        self.assertFalse(result["depthReached"])
+        self.assertEqual(result["source"], "Syzygy tablebase")
+        self.assertIsNone(result["warning"])
+
+    def test_best_move_reports_last_completed_nonzero_depth(self):
+        partial_info = {
+            "depth": 1,
+            "score": {"kind": "cp", "value": 25},
+            "pv": ["e2e4"],
+            "multipv": 1,
+        }
+        fake_search = {
+            "bestmove": "e2e4",
+            "info": partial_info,
+            "infos": {1: partial_info},
+            "nodes": 100,
+            "nps": 1000,
+            "elapsedMs": 100,
+            "stopReason": "stopped_before_requested_depth",
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
+            status, _, body = self.request(
+                "POST", "/api/best-move",
+                {"fen": app.START_FEN, "depth": 2},
+            )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        result = json.loads(body)
+        self.assertEqual(result["bestMove"], "e2e4")
+        self.assertEqual(result["depth"], 1)
+        self.assertFalse(result["depthReached"])
+        self.assertIn("آخر عمق مكتمل هو 1", result["warning"])
+
+
+    def test_best_move_unverified_result_with_claim_options_never_leaks_fallback(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        fake_search = {
+            "bestmove": "d2d3",
+            "info": None,
+            "infos": {},
+            "nodes": 0,
+            "nps": 0,
+            "elapsedMs": 0,
+            "stopReason": "no_completed_iteration",
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
+            status, _, body = self.request(
+                "POST", "/api/best-move", {"fen": fen, "depth": 2}
+            )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        result = json.loads(body)
+        self.assertTrue(result.get("noRecommendation"), result)
+        self.assertIsNone(result["bestMove"])
+        self.assertIsNone(result["uci"])
+        self.assertIsNone(result["score"])
+        self.assertTrue(result["claimOptions"])
+        self.assertIn("بيانات البحث لم تجتز", result["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

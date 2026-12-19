@@ -523,6 +523,48 @@ def main():
                 responsive_evidence.append({"viewport": width, **metrics})
             page.set_viewport_size(saved_viewport)
             evidence["best_move_card_responsive_widths"] = responsive_evidence
+            # An unverified legal fallback must never become a visible recommendation.
+            rejected_result = {
+                "stale": False,
+                "noRecommendation": True,
+                "bestMove": None,
+                "uci": None,
+                "from": None,
+                "to": None,
+                "requestedDepth": 2,
+                "depthReached": False,
+                "depth": 0,
+                "score": None,
+                "pv": [],
+                "warning": "لم تتوفر نتيجة بحث موثقة؛ آخر عمق مكتمل هو 0.",
+                "message": "لم تتوفر نتيجة بحث موثقة؛ آخر عمق مكتمل هو 0.",
+            }
+            page.route(
+                "**/api/best-move",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(rejected_result, ensure_ascii=False),
+                ),
+            )
+            page.locator("#best-move-button").click()
+            wait_analysis(page)
+            rejected_ui = page.locator("#best-move-result").inner_text()
+            assert "آخر عمق مكتمل هو 0" in rejected_ui, rejected_ui
+            assert page.locator("#best-move-result .best-move-uci").count() == 0
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 0
+            assert page.locator("#best-move-layer .best-move-origin").count() == 0
+            assert page.locator("#best-move-layer .best-move-target").count() == 0
+            assert page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot().bestMoveResult === null"
+            )
+            page.unroute("**/api/best-move")
+            evidence["unverified_best_move_suppressed"] = {
+                "warning_visible": True,
+                "uci_hidden": True,
+                "arrow_hidden": True,
+                "origin_and_target_hidden": True,
+            }
 
             # Exercise a known mate-in-one with the real embedded UCI engine.
             # The browser must render the verified checkmate explanation text.

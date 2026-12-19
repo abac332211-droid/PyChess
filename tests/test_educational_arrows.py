@@ -293,6 +293,7 @@ class EducationalArrowsTests(unittest.TestCase):
             "depth": 0, "multipv": 1,
             "score": {"kind": "cp", "value": 25},
             "pv": ["e2e4"],
+            "source": "syzygy_root",
         }
         with patch("educational_arrows.server.MAX_BEST_MOVE_COMPARISON_LINES", 1):
             with patch("educational_arrows.server.ENGINE") as engine:
@@ -301,11 +302,12 @@ class EducationalArrowsTests(unittest.TestCase):
                 }
                 result = best_move_payload({"fen": START, "depth": 4})
         self.assertEqual(result["uci"], "e2e4")
+        self.assertEqual(result["source"], "Syzygy tablebase")
         self.assertEqual(result["depth"], 0)
         self.assertEqual(result["score"], {"kind": "cp", "value": 25})
         self.assertEqual(result["pv"], ["e2e4"])
         self.assertFalse(result["depthReached"])
-        # A verified Syzygy depth-zero line is complete without iterative deepening.
+        # An explicitly verified Syzygy root result is complete without iterative deepening.
         self.assertIsNone(result["warning"])
 
     def test_best_move_payload_rejects_boolean_actual_depth(self):
@@ -406,7 +408,11 @@ class EducationalArrowsTests(unittest.TestCase):
                          "pv": ["d2d4"]},
             }
             result = best_move_payload({"fen": START, "depth": 2})
-        self.assertEqual(result["uci"], "e2e4")
+        self.assertTrue(result["noRecommendation"])
+        self.assertIsNone(result["bestMove"])
+        self.assertIsNone(result["uci"])
+        self.assertIsNone(result["from"])
+        self.assertIsNone(result["to"])
         self.assertIsNone(result["score"])
         self.assertEqual(result["pv"], [])
         self.assertTrue(result["warning"])
@@ -467,16 +473,16 @@ class EducationalArrowsTests(unittest.TestCase):
             }
             result = best_move_payload({"fen": START, "depth": 2})
 
-        self.assertEqual(result["uci"], "e2e4")
+        self.assertTrue(result["noRecommendation"])
+        self.assertIsNone(result["bestMove"])
+        self.assertIsNone(result["uci"])
+        self.assertIsNone(result["from"])
+        self.assertIsNone(result["to"])
         self.assertIsNone(result["score"])
         self.assertIsNone(result["scoreText"])
         self.assertEqual(result["pv"], [])
         self.assertIn("mate=0", result["warning"])
-        self.assertIn("mate=0", result["explanation"]["scoreWarning"])
-        self.assertFalse(any(
-            item["code"] == "mate_evaluation"
-            for item in result["explanation"]["reasons"]
-        ))
+        self.assertIsNone(result["explanation"])
 
     def test_selected_piece_analysis_suppresses_multi_pv_classification_for_mate_zero(self):
         _position, moves = legal_moves_for_square(START, "e2")

@@ -1159,5 +1159,6 @@ class TestSearch(unittest.TestCase):
 
         self.assertIsNotNone(best)
         self.assertEqual(pv, [best])
+        self.assertIn("info string pychess-root-tablebase", output.getvalue())
         self.assertIn("info depth 0 score cp 25 pv ", output.getvalue())
 

@@ -557,6 +557,7 @@ class Searcher:
             if tb_move is not None:
                 output_stream = self.output_stream if self.output_stream is not None else sys.stdout
                 if not silent:
+                    print("info string pychess-root-tablebase", file=output_stream)
                     if tb_score > MATE_THRESHOLD:
                         print(f"info depth 0 score mate {(MATE - tb_score + 1) // 2} pv {move_to_uci(tb_move)}", file=output_stream)
                     elif tb_score < -MATE_THRESHOLD:
