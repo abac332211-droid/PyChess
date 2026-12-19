@@ -10,6 +10,8 @@ on:
       - main
     paths:
       - "tools/benchmark_search_depth.py"
+      - "tools/benchmark_quiescence_generation_ab.py"
+      - "tests/test_quiescence_generation.py"
       - "tools/benchmark_king_square_cache.py"
       - "tools/benchmark_quiescence_ab.py"
       - "tools/benchmark_quiescence_full_search_ab.py"
@@ -132,6 +134,41 @@ jobs:
         with:
           name: pychess-quiescence-microbenchmark-${{ github.sha }}
           path: artifacts/quiescence-ab-benchmark.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  quiescence-generation-ab:
+    name: Quiescence generation Legacy versus Selective
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out exact source revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned reference dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Run paired fixed-depth quiescence generation A/B
+        run: |
+          mkdir -p artifacts
+          python tools/benchmark_quiescence_generation_ab.py \
+            --depth 5 \
+            --repetitions 3 \
+            --timeout-seconds 90 \
+            --hash-mb 32 \
+            --output artifacts/quiescence-generation-ab.json
+      - name: Upload paired quiescence-generation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-quiescence-generation-ab
+          path: artifacts/quiescence-generation-ab.json
           if-no-files-found: warn
           retention-days: 30
 

@@ -21,6 +21,24 @@ def _quiescence_moves(pos, legal_moves):
     ]
 
 
+def _quiescence_legal_moves(pos, in_check):
+    """Return legal quiescence candidates and whether the node is terminal.
+
+    A checked side needs every legal evasion. Otherwise only legal captures,
+    en-passant captures and promotions can extend quiescence. If there are no
+    such candidates, a short existence check still distinguishes a quiet
+    position from stalemate without constructing every quiet legal move.
+    """
+    if in_check:
+        moves = pos.legal_moves()
+        return moves, not moves
+
+    captures = pos.legal_moves(captures_only=True)
+    if captures:
+        return captures, False
+    return [], not pos.has_legal_move()
+
+
 def transposition_key(pos, ply=0):
     """Key TT scores by board, rule-50 clock, rolling history and relevant search ply."""
     rule50 = min(max(pos.halfmove, 0), len(Z_RULE50) - 1)
@@ -146,7 +164,7 @@ class Searcher:
             if time.monotonic() - start > limit:
                 self.stop = True
 
-    def _draw_claim_state(self, ply, legal_moves=None):
+    def _draw_claim_state(self, ply, legal_moves=None, assume_nonterminal=False):
         """Return claim availability (including an announced move) and path repetition.
 
         A claimable draw is an option, not a forced result. A path-local
@@ -156,7 +174,8 @@ class Searcher:
         """
         search_repetition = ply > 0 and self.pos.is_search_repetition(ply)
         claim_available = self.pos.has_draw_claim_option(
-            legal_moves, assume_nonterminal=legal_moves is not None
+            legal_moves,
+            assume_nonterminal=assume_nonterminal or legal_moves is not None,
         )
         return claim_available, search_repetition
 
@@ -224,8 +243,8 @@ class Searcher:
         if self.stop:
             return 0
         in_check = self.pos.in_check()
-        all_moves = self.pos.legal_moves()
-        if not all_moves:
+        moves, no_legal_moves = _quiescence_legal_moves(self.pos, in_check)
+        if no_legal_moves:
             return -MATE + ply if in_check else 0
         if (
             self.pos.is_insufficient_material()
@@ -234,7 +253,13 @@ class Searcher:
         ):
             return 0
 
-        claim_available, search_repetition = self._draw_claim_state(ply, all_moves)
+        # Non-check nodes pass no candidate list. If a draw can only be claimed
+        # by announcing a quiet move, has_draw_claim_option() generates the full
+        # legal list itself after its cheap history precheck.
+        claim_moves = moves if in_check else None
+        claim_available, search_repetition = self._draw_claim_state(
+            ply, claim_moves, assume_nonterminal=True
+        )
         if search_repetition and not claim_available:
             return 0
         if claim_available:
@@ -244,8 +269,7 @@ class Searcher:
 
         if in_check:
             if ply >= MAX_PLY - 2:
-                return self._eval_best_evasion_leaf(all_moves, ply, claim_available)
-            moves = all_moves
+                return self._eval_best_evasion_leaf(moves, ply, claim_available)
         else:
             if ply >= MAX_PLY - 2:
                 value = self.pos.evaluate()
@@ -257,9 +281,9 @@ class Searcher:
                 return beta
             if stand > alpha:
                 alpha = stand
-            # all_moves is already fully legality-checked; filtering it avoids
-            # regenerating pseudo moves and repeating make/unmake legality tests.
-            moves = _quiescence_moves(self.pos, all_moves)
+            # The list is already capture-only here; this filter also retains
+            # every promotion and en-passant candidate consistently.
+            moves = _quiescence_moves(self.pos, moves)
             if not moves:
                 return alpha
 
