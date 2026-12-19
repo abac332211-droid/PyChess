@@ -89,7 +89,9 @@ for raw in sys.stdin:
 
             if stop_event.is_set() and ignore_stop:
                 return
-            if mode == "depth_zero":
+            if mode in ("depth_zero", "depth_zero_unmarked"):
+                if mode == "depth_zero":
+                    emit("info string pychess-root-tablebase")
                 emit("info depth 0 score cp 25 pv e2e4")
             else:
                 for line in range(1, multipv + 1):
@@ -232,6 +234,20 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertEqual(bestmove, "e2e4")
         self.assertEqual(infos[1]["depth"], 0)
         self.assertEqual(infos[1]["pv"], ["e2e4"])
+        self.assertEqual(infos[1]["source"], "syzygy_root")
+
+
+    def test_unmarked_depth_zero_info_is_not_claimed_as_syzygy(self):
+        self.set_mode("depth_zero_unmarked")
+        token = self.bridge._begin_request()
+        search_token, infos, bestmove = self.bridge._run_search(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            4, None, 1, token,
+        )
+        self.assertEqual(search_token, token)
+        self.assertEqual(bestmove, "e2e4")
+        self.assertEqual(infos[1]["depth"], 0)
+        self.assertNotIn("source", infos[1])
 
     def test_bridge_attaches_root_telemetry_without_changing_search_tuple(self):
         token = self.bridge._begin_request()
