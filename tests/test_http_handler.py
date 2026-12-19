@@ -443,6 +443,10 @@ class TestHttpHandler(unittest.TestCase):
                 "depth": 0, "score": {"kind": "cp", "value": 25},
                 "pv": ["e2e4"], "multipv": 1,
             },
+            "depth_exceeds_requested": {
+                "depth": 3, "score": {"kind": "cp", "value": 25},
+                "pv": ["e2e4"], "multipv": 1,
+            },
         }
         for case, info in invalid_infos.items():
             with self.subTest(case=case):
