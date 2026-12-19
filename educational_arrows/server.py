@@ -679,6 +679,7 @@ class EngineBridge:
                 last_completed_best = {}
                 best_completed_depth = -1
                 bestmove = None
+                root_tablebase = False
                 search_deadline = search_started_at + self.SEARCH_TIMEOUT
                 while bestmove is None:
                     now = time.monotonic()
