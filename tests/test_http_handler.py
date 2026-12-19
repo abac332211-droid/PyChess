@@ -400,6 +400,11 @@ class TestHttpHandler(unittest.TestCase):
                     "POST", "/api/claim", {"claim": {"claim": value}},
                 )
                 self.assertEqual(status, 400, body.decode("utf-8"))
+            with self.subTest(endpoint="/api/claim legacy kind", value=value):
+                status, _, body = self.request(
+                    "POST", "/api/claim", {"kind": value},
+                )
+                self.assertEqual(status, 400, body.decode("utf-8"))
 
             with self.subTest(endpoint="/api/game-state", value=value):
                 status, _, body = self.request(
