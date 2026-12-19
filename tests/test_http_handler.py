@@ -386,5 +386,53 @@ class TestHttpHandler(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertTrue(json.loads(body).get("error"))
 
+
+    def test_http_draw_claim_endpoints_reject_non_string_claim_kinds_with_400(self):
+        invalid_kinds = ([], {}, None, True, 7)
+        cases = (
+            (
+                "/api/claim",
+                lambda kind: {
+                    "fen": app.START_FEN,
+                    "claim": {"kind": kind},
+                },
+            ),
+            (
+                "/api/game-state",
+                lambda kind: {
+                    "fen": app.START_FEN,
+                    "claim": {"kind": kind},
+                },
+            ),
+            (
+                "/api/play",
+                lambda kind: {
+                    "fen": app.START_FEN,
+                    "move": "e2e4",
+                    "claim": {"kind": kind},
+                },
+            ),
+        )
+        for path, make_payload in cases:
+            for kind in invalid_kinds:
+                with self.subTest(path=path, kind=kind):
+                    status, _, body = self.request(
+                        "POST", path, make_payload(kind)
+                    )
+                    self.assertEqual(status, 400, body.decode("utf-8"))
+                    self.assertTrue(json.loads(body).get("error"))
+
+    def test_http_claim_endpoint_rejects_non_string_legacy_claim_values_with_400(self):
+        for value in ([], {}, None, True, 7):
+            for field in ("claim", "kind"):
+                with self.subTest(field=field, value=value):
+                    status, _, body = self.request(
+                        "POST", "/api/claim",
+                        {"fen": app.START_FEN, field: value},
+                    )
+                    self.assertEqual(status, 400, body.decode("utf-8"))
+                    self.assertTrue(json.loads(body).get("error"))
+
+
 if __name__ == "__main__":
     unittest.main()
