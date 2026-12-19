@@ -539,5 +539,30 @@ class TestHttpHandler(unittest.TestCase):
         self.assertIn("آخر عمق مكتمل هو 1", result["warning"])
 
 
+    def test_best_move_unverified_result_with_claim_options_never_leaks_fallback(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        fake_search = {
+            "bestmove": "d2d3",
+            "info": None,
+            "infos": {},
+            "nodes": 0,
+            "nps": 0,
+            "elapsedMs": 0,
+            "stopReason": "no_completed_iteration",
+        }
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
+            status, _, body = self.request(
+                "POST", "/api/best-move", {"fen": fen, "depth": 2}
+            )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        result = json.loads(body)
+        self.assertTrue(result.get("noRecommendation"), result)
+        self.assertIsNone(result["bestMove"])
+        self.assertIsNone(result["uci"])
+        self.assertIsNone(result["score"])
+        self.assertTrue(result["claimOptions"])
+        self.assertIn("بيانات البحث لم تجتز", result["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
