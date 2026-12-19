@@ -1846,7 +1846,7 @@ def best_move_payload(payload: dict) -> dict:
         )
         warning = f"{warning} {depth_warning}" if warning else depth_warning
 
-    claim_preferred = bool(claim_options) and (
+    claim_preferred = bool(claim_options) and line_matches and (
         (score["kind"] == "cp" and score["value"] <= 0)
         or (score["kind"] == "mate" and score["value"] < 0)
     )
