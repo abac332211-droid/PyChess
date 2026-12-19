@@ -284,3 +284,31 @@ class TestTranspositionTable(unittest.TestCase):
 
         self.assertEqual(tt.probe(key, 3, -100, 100, 0), (40, None))
         self.assertIsNone(tt.get_move(key))
+
+
+    def test_score_only_update_keeps_ordering_hint_but_invalidates_pv_provenance(self):
+        tt = TranspositionTable(1)
+        key = 0x71005
+        old_move = (12, 28, None)
+
+        tt.store(key, 3, 65, TT_EXACT, old_move, 0)
+        tt.store(key, 4, 0, TT_EXACT, None, 0)
+
+        # Score metadata belongs to the new depth-4 entry. The retained move
+        # came from the old depth-3 entry: keep it for ordering, not as PV proof.
+        self.assertEqual(tt.probe(key, 4, -100, 100, 0), (0, old_move))
+        self.assertEqual(tt.get_move(key), old_move)
+        self.assertIsNone(tt.get_pv_move(key, required_depth=4))
+
+    def test_new_exact_move_is_eligible_for_pv_at_its_stored_depth(self):
+        tt = TranspositionTable(1)
+        key = 0x71006
+        old_move = (12, 28, None)
+        current_move = (52, 36, None)
+
+        tt.store(key, 3, 65, TT_EXACT, old_move, 0)
+        tt.store(key, 5, 80, TT_EXACT, current_move, 0)
+
+        self.assertEqual(tt.get_move(key), current_move)
+        self.assertEqual(tt.get_pv_move(key, required_depth=5), current_move)
+        self.assertIsNone(tt.get_pv_move(key, required_depth=6))
