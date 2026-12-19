@@ -240,3 +240,47 @@ class TestTranspositionTable(unittest.TestCase):
         for move in moves:
             with self.subTest(move=move):
                 self.assertEqual(decode_move(encode_move(move)), move)
+
+
+    def test_same_key_shallower_store_keeps_entire_deeper_entry(self):
+        tt = TranspositionTable(1)
+        key = 0x71001
+        move = (12, 28, None)
+
+        tt.store(key, 7, 300, TT_LOWER, move, 0)
+        tt.store(key, 4, 0, TT_EXACT, None, 0)
+
+        self.assertEqual(tt.probe(key, 7, -100, 300, 0), (300, move))
+        self.assertEqual(tt.probe(key, 8, -100, 300, 0), (None, move))
+
+    def test_same_key_equal_depth_updates_score_and_bound_but_keeps_move(self):
+        tt = TranspositionTable(1)
+        key = 0x71002
+        move = (12, 28, None)
+
+        tt.store(key, 5, 90, TT_EXACT, move, 0)
+        tt.store(key, 5, -30, TT_UPPER, None, 0)
+
+        self.assertEqual(tt.probe(key, 5, -30, 100, 0), (-30, move))
+        self.assertEqual(tt.probe(key, 5, -31, 100, 0), (None, move))
+
+    def test_same_key_deeper_score_only_update_refreshes_metadata_and_keeps_move(self):
+        tt = TranspositionTable(1)
+        key = 0x71003
+        move = (12, 28, None)
+
+        tt.store(key, 4, 25, TT_EXACT, move, 0)
+        tt.store(key, 6, 120, TT_LOWER, None, 0)
+
+        self.assertEqual(tt.probe(key, 6, -100, 120, 0), (120, move))
+        self.assertEqual(tt.probe(key, 6, -100, 121, 0), (None, move))
+        self.assertEqual(tt.probe(key, 7, -100, 121, 0), (None, move))
+
+    def test_score_only_store_in_empty_slot_creates_no_move(self):
+        tt = TranspositionTable(1)
+        key = 0x71004
+
+        tt.store(key, 3, 40, TT_EXACT, None, 0)
+
+        self.assertEqual(tt.probe(key, 3, -100, 100, 0), (40, None))
+        self.assertIsNone(tt.get_move(key))
