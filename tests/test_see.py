@@ -116,7 +116,7 @@ class TestStaticExchangeEvaluation(unittest.TestCase):
     def test_recapturing_pawn_promotion_gain_is_included(self):
         _pos, _move, score = see_for(
             "R7/7k/8/8/8/7K/1p6/r7 w - - 0 1",
-            "a1a8",
+            "a8a1",
         )
         self.assertEqual(score, -800)
 
