@@ -2,6 +2,9 @@ from array import array
 from .constants import MATE_THRESHOLD
 
 TT_EXACT, TT_LOWER, TT_UPPER = 0, 1, 2
+# The low two bits retain the bound; bit 2 records move provenance.
+_TT_FLAG_MASK = 0b11
+_TT_PV_MOVE_VALID = 0b100
 _PROMO_MAP = {None: 0, "N": 1, "B": 2, "R": 3, "Q": 4, "n": 5, "b": 6, "r": 7, "q": 8}
 _PROMO_REV = [None, "N", "B", "R", "Q", "n", "b", "r", "q"]
 ENTRY_BYTES = array("Q").itemsize + array("i").itemsize * 2 + array("h").itemsize + array("b").itemsize
@@ -115,7 +118,7 @@ class TranspositionTable:
             score -= ply
         elif score < -MATE_THRESHOLD:
             score += ply
-        flag = self.flag[idx]
+        flag = self.flag[idx] & _TT_FLAG_MASK
         if flag == TT_EXACT:
             return score, move
         if flag == TT_LOWER and score >= beta:
@@ -130,14 +133,38 @@ class TranspositionTable:
         elif score < -MATE_THRESHOLD:
             score -= ply
         idx = h & self.mask
-        if self.hash[idx] == h and self.depth[idx] > depth:
+        same_key = self.hash[idx] == h
+        if same_key and self.depth[idx] > depth:
             return
+
+        # A same-position score-only refresh may keep the old move as an
+        # ordering hint, but that move is no longer provenance for the new
+        # score/PV. A different key must never inherit the colliding slot's move.
+        if move is None:
+            if not same_key:
+                self.move[idx] = -1
+            stored_flag = flag
+        else:
+            self.move[idx] = encode_move(move)
+            stored_flag = flag | _TT_PV_MOVE_VALID
+
         self.hash[idx] = h
         self.depth[idx] = min(depth, 32000)
         self.score[idx] = score
-        self.flag[idx] = flag
-        self.move[idx] = encode_move(move)
+        self.flag[idx] = stored_flag
 
     def get_move(self, h):
         idx = h & self.mask
         return None if self.hash[idx] != h else decode_move(self.move[idx])
+
+    def get_pv_move(self, h, required_depth=0):
+        """Return only a move proven by this exact, sufficiently deep TT entry."""
+        idx = h & self.mask
+        if self.hash[idx] != h or self.depth[idx] < required_depth:
+            return None
+        stored_flag = self.flag[idx]
+        if not (stored_flag & _TT_PV_MOVE_VALID):
+            return None
+        if (stored_flag & _TT_FLAG_MASK) != TT_EXACT:
+            return None
+        return decode_move(self.move[idx])

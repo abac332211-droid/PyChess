@@ -499,7 +499,7 @@ class Searcher:
             self.tt.store(transposition_key(self.pos, ply), depth, best_score, flag, best_move, ply)
         return best_score
 
-    def extract_pv(self, max_len=20, first_move=None):
+    def extract_pv(self, max_len=20, first_move=None, depth=None):
         pv, undos, seen = [], [], set()
         try:
             if first_move is not None:
@@ -513,8 +513,14 @@ class Searcher:
                     break
                 if self.pos.hash in seen:
                     break
+                required_depth = 0 if depth is None else depth - len(pv)
+                if depth is not None and required_depth <= 0:
+                    break
                 seen.add(self.pos.hash)
-                m = self.tt.get_move(transposition_key(self.pos, len(pv)))
+                m = self.tt.get_pv_move(
+                    transposition_key(self.pos, len(pv)),
+                    required_depth=required_depth,
+                )
                 if m is None or m not in self.pos.legal_moves():
                     break
                 pv.append(m)
@@ -613,7 +619,7 @@ class Searcher:
                 self.prev_score = score
                 if self.best is not None:
                     best = self.best
-                pv = self.extract_pv(first_move=best) if self.config.use_tt else ([best] if best else [])
+                pv = self.extract_pv(first_move=best, depth=d) if self.config.use_tt else ([best] if best else [])
                 best_pv = pv
                 pvs = [(score, pv)]
                 iteration_complete = bool(best is not None and pv)
@@ -629,7 +635,7 @@ class Searcher:
                     candidate = self.best
                     if self.stop or candidate is None:
                         break
-                    pv = self.extract_pv(first_move=candidate) if self.config.use_tt else [candidate]
+                    pv = self.extract_pv(first_move=candidate, depth=d) if self.config.use_tt else [candidate]
                     if not pv or pv[0] in first_move_seen:
                         break
                     first_move_seen.add(pv[0])

@@ -675,7 +675,7 @@ class TestSearch(unittest.TestCase):
                     self.stop = True
                 return 20 - self.calls
 
-            def extract_pv(self, max_len=20, first_move=None):
+            def extract_pv(self, max_len=20, first_move=None, depth=None):
                 return [first_move] if first_move is not None else []
 
         searcher = InterruptedSearcher(
@@ -705,7 +705,7 @@ class TestSearch(unittest.TestCase):
                     self.stop = True
                 return (10, 30, 40, 0)[self.calls - 1]
 
-            def extract_pv(self, max_len=20, first_move=None):
+            def extract_pv(self, max_len=20, first_move=None, depth=None):
                 return [first_move] if first_move is not None else []
 
         searcher = LaterDepthStopSearcher(
@@ -1130,7 +1130,7 @@ class TestSearch(unittest.TestCase):
             pos.rep_floor, pos.rep_context,
         )
 
-        with patch.object(searcher.tt, "get_move", side_effect=RuntimeError("injected TT read failure")):
+        with patch.object(searcher.tt, "get_pv_move", side_effect=RuntimeError("injected TT read failure")):
             with self.assertRaisesRegex(RuntimeError, "injected TT read failure"):
                 searcher.extract_pv(first_move=first_move)
 
