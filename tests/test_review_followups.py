@@ -176,7 +176,7 @@ class TestReviewFollowups(unittest.TestCase):
             return 0
 
         searcher.negamax = fake_negamax
-        searcher.extract_pv = lambda first_move=None: [first_move]
+        searcher.extract_pv = lambda first_move=None, depth=None: [first_move]
         best, pv = searcher.search_with_pv(max_depth=1, silent=True)
         self.assertEqual(best, legal_move)
         self.assertEqual(pv, [legal_move])

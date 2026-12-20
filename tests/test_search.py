@@ -675,7 +675,7 @@ class TestSearch(unittest.TestCase):
                     self.stop = True
                 return 20 - self.calls
 
-            def extract_pv(self, max_len=20, first_move=None):
+            def extract_pv(self, max_len=20, first_move=None, depth=None):
                 return [first_move] if first_move is not None else []
 
         searcher = InterruptedSearcher(
@@ -705,7 +705,7 @@ class TestSearch(unittest.TestCase):
                     self.stop = True
                 return (10, 30, 40, 0)[self.calls - 1]
 
-            def extract_pv(self, max_len=20, first_move=None):
+            def extract_pv(self, max_len=20, first_move=None, depth=None):
                 return [first_move] if first_move is not None else []
 
         searcher = LaterDepthStopSearcher(
@@ -1130,7 +1130,7 @@ class TestSearch(unittest.TestCase):
             pos.rep_floor, pos.rep_context,
         )
 
-        with patch.object(searcher.tt, "get_move", side_effect=RuntimeError("injected TT read failure")):
+        with patch.object(searcher.tt, "get_pv_move", side_effect=RuntimeError("injected TT read failure")):
             with self.assertRaisesRegex(RuntimeError, "injected TT read failure"):
                 searcher.extract_pv(first_move=first_move)
 
@@ -1162,3 +1162,23 @@ class TestSearch(unittest.TestCase):
         self.assertIn("info string pychess-root-tablebase", output.getvalue())
         self.assertIn("info depth 0 score cp 25 pv ", output.getvalue())
 
+
+    def test_internal_draw_claim_score_only_store_preserves_previous_tt_move(self):
+        pos = Position("4k3/8/8/8/8/8/3R4/4K3 b - - 100 60")
+        tt = TranspositionTable(1)
+        key = transposition_key(pos, 1)
+        previous_move = pos.legal_moves()[0]
+        tt.store(key, 1, 18, TT_EXACT, previous_move, 1)
+
+        config = SearchConfig(
+            use_tt=True, use_quiesce=False, use_null_move=False,
+            use_lmr=False, use_pvs=False, use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = Searcher(pos, tt, config=config)
+        self.assertEqual(searcher.negamax(2, -10**9, 10**9, 1), 0)
+        self.assertEqual(
+            tt.get_move(key),
+            previous_move,
+            "A score-only draw-claim TT update erased the existing move",
+        )
