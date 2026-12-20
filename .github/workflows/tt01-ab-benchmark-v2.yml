@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tt01-ab-benchmark-v2-${{ github.ref }}-${{ matrix.python-version }}-${{ matrix.position }}
+  group: tt01-ab-benchmark-v2-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
