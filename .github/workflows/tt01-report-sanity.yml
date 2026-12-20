@@ -6,6 +6,7 @@ on:
       - benchmark/tt01-base-vs-candidate
     paths:
       - ".github/workflows/tt01-report-sanity.yml"
+      - "tools/summarize_tt01_base_candidate.py"
 
 permissions:
   contents: read
