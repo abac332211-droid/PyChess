@@ -287,6 +287,8 @@ def render_markdown(overall,variants,paired):
       "- Hosted runner CPU models vary between shards, so absolute times from different runners are not directly comparable.",
       "- This run does not record CPU load average, CPU temperature, or thermal-throttling counters. Thermal/load effects cannot be quantified or ruled out.",
       "- Order was alternated by repetition and verified from raw records; see pair-level data.",
+      "- Runner-stratified paired means are included in summary.json; the pairs.csv file identifies the runner and CPU for every pair.",
+      "- The t and bootstrap intervals resample individual pairs and are not cluster-adjusted for runner-level variation. With only two runner shards per ten-pair cell, host-cluster uncertainty remains under-sampled.",
       "- Confidence intervals are descriptive for the sampled paired differences; they do not prove causality or an Elo/playing-strength change.",
       "- No improvement or regression is declared merely from small percentage differences. Intervals crossing zero do not resolve the direction.",
       "- Missing, timed-out, or invalid samples are not imputed.","",
