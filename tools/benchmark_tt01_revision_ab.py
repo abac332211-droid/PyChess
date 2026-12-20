@@ -91,7 +91,7 @@ def main():
         worker()
         return
 
-    driver_root = Path(__file__).resolve().parent
+    driver_root = Path(os.environ["PYCHESS_WORKSPACE_ROOT"]).resolve()
     rows = []
     failures = []
     for position_name, fen in POSITIONS:
