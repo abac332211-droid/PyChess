@@ -74,6 +74,9 @@ class TestTTAndPVIntegration(unittest.TestCase):
                 searcher = RecordingSearcher(
                     root, tt, multipv=2, config=config
                 )
+                # Keep root move order deterministic so the seeded child entry
+                # is encountered before another colliding key replaces it.
+                searcher._score_move = lambda move, ply, tt_move: 0
                 best, best_pv = searcher.search_with_pv(
                     max_depth=2, silent=False
                 )
