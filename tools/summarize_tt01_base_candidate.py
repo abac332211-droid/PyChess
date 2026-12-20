@@ -157,6 +157,7 @@ def build_summaries(by_key):
                 "startup_seconds":stats([r["startup_seconds"] for r in vals if r.get("startup_seconds") is not None])})
         pairs=[];deltas={"elapsed_seconds":[],"nodes":[],"nps":[]}
         order_deltas={"A->B":[],"B->A":[]}
+        runner_deltas={}
         parity={"bestmove_equal":0,"score_equal":0,"pv_equal":0,"nodes_equal":0}
         env_bad=order_bad=0
         for rep in REPETITIONS:
@@ -191,7 +192,10 @@ def build_summaries(by_key):
             if p["base_valid"] and p["candidate_valid"] and same and order_ok:
                 for field,delta in (("elapsed_seconds","elapsed_change_percent"),("nodes","nodes_change_percent"),("nps","nps_change_percent")):
                     if p[delta] is not None:deltas[field].append(p[delta])
-                if p["elapsed_change_percent"] is not None:order_deltas[order].append(p["elapsed_change_percent"])
+                if p["elapsed_change_percent"] is not None:
+                    order_deltas[order].append(p["elapsed_change_percent"])
+                    runner_key=f"{ea.get('runner_name')} | {ea.get('cpu_model')}"
+                    runner_deltas.setdefault(runner_key,[]).append(p["elapsed_change_percent"])
         order_stats={order:stats(values) for order,values in order_deltas.items()}
         paired_stats={}
         for field,values in deltas.items():
@@ -201,7 +205,9 @@ def build_summaries(by_key):
             "expected_pairs":10,"pairs_present":len(pairs),
             "valid_paired_comparisons":len(deltas["elapsed_seconds"]),
             "missing_or_invalid_pairs":10-len(deltas["elapsed_seconds"]),
-            "paired_changes_percent":paired_stats,"order_stratified_elapsed_change_percent":order_stats,"parity_counts":parity,
+            "paired_changes_percent":paired_stats,"order_stratified_elapsed_change_percent":order_stats,
+            "runner_stratified_elapsed_change_percent":{name:stats(values) for name,values in runner_deltas.items()},
+            "parity_counts":parity,
             "environment_mismatch_pairs":env_bad,"order_mismatch_pairs":order_bad,"pairs":pairs})
     return variants,paired
 
