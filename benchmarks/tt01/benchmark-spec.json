@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "task": "TT-01 Base versus Candidate direct search benchmark",
+  "source_revisions": {
+    "A": "95bb9f9b410936c8c9e6b946f543bb3a00e92faf",
+    "B": "7b7243f0a6949306ee4e0ece2c7350bbe050ecbb"
+  },
+  "python_versions": [
+    "3.11",
+    "3.12"
+  ],
+  "positions": {
+    "starting": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "kiwipete": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+  },
+  "depths": [
+    5,
+    6,
+    7,
+    8
+  ],
+  "repetitions_per_source_position_depth_python": 10,
+  "expected_measurements": 320,
+  "expected_paired_comparisons": 160,
+  "search_settings": {
+    "hash_mb": 32,
+    "threads": 1,
+    "multipv": 1,
+    "own_book": false,
+    "fresh_engine_process_and_tt_per_measurement": true,
+    "python_hash_seed": 0
+  },
+  "pair_order": "odd repetition A then B; even repetition B then A",
+  "timeouts_seconds_by_depth": {
+    "5": 120,
+    "6": 120,
+    "7": 600,
+    "8": 1200
+  },
+  "primary_time_scope": "wall time from UCI go depth to bestmove; process startup and TT allocation recorded separately",
+  "required_fields": [
+    "elapsed_seconds",
+    "nodes",
+    "nps",
+    "bestmove",
+    "score",
+    "pv",
+    "source_sha",
+    "python_version",
+    "runner_environment",
+    "hash_allocation_verified",
+    "settings_verified"
+  ],
+  "missing_results_policy": "Never impute; mark overall status INCOMPLETE"
+}
