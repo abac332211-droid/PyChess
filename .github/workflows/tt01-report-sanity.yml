@@ -1,0 +1,56 @@
+name: TT-01 Report Aggregator Sanity
+
+on:
+  push:
+    branches:
+      - benchmark/tt01-base-vs-candidate
+    paths:
+      - ".github/workflows/tt01-report-sanity.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Compile and verify incomplete-report behavior
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out benchmark branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile report aggregator
+        run: python -m py_compile tools/summarize_tt01_base_candidate.py
+
+      - name: Verify empty input remains INCOMPLETE and is never imputed
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/tt01-empty-input
+          set +e
+          python tools/summarize_tt01_base_candidate.py \
+            --input-dir /tmp/tt01-empty-input \
+            --output-dir /tmp/tt01-empty-output \
+            --run-id sanity-empty-input
+          status=$?
+          set -e
+          test "$status" -eq 2
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("/tmp/tt01-empty-output/summary.json").read_text())
+          overall = report["overall"]
+          assert overall["status"] == "INCOMPLETE", overall
+          assert overall["measurements_present"] == 0, overall
+          assert overall["valid_measurements"] == 0, overall
+          assert overall["valid_paired_comparisons"] == 0, overall
+          assert len(report["paired_summaries"]) == 16
+          print("PASS: empty input produced an explicit INCOMPLETE report with no fabricated trials")
+          PY
