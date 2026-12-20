@@ -8,6 +8,7 @@ and TT allocation; startup and allocation evidence are recorded separately.
 from __future__ import annotations
 
 import argparse
+from array import array
 import datetime as dt
 import json
 import os
@@ -332,7 +333,17 @@ def verify_source_contract(source_dir: Path) -> list[str]:
 
 
 def verify_hash_allocation(stderr: str, hash_mb: int) -> bool:
-    pattern = rf"Hash={hash_mb}MB requested -> {hash_mb}\.0MB allocated"
+    entry_bytes = (
+        array("Q").itemsize
+        + 2 * array("i").itemsize
+        + array("h").itemsize
+        + array("b").itemsize
+    )
+    entries = 1024
+    while (entries * 2) * entry_bytes <= hash_mb * 1024 * 1024:
+        entries *= 2
+    expected_mib = (entries * entry_bytes) / (1024.0 * 1024.0)
+    pattern = rf"Hash={hash_mb}MB requested -> {expected_mib:.1f}MB allocated"
     return re.search(pattern, stderr) is not None and "MemoryError" not in stderr
 
 
