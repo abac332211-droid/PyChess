@@ -99,6 +99,27 @@ class TestStaticExchangeEvaluation(unittest.TestCase):
         )
         self.assertLess(searcher._score_move(move, 0, None), 700000)
 
+    def test_legal_king_recapture_is_counted(self):
+        _pos, _move, score = see_for(
+            "8/8/8/4k3/4p3/8/8/K3R3 w - - 0 1",
+            "e1e4",
+        )
+        self.assertEqual(score, -400)
+
+    def test_king_recapture_exposing_it_to_bishop_is_rejected(self):
+        _pos, _move, score = see_for(
+            "8/8/8/4k3/4p3/8/8/K3R2B w - - 0 1",
+            "e1e4",
+        )
+        self.assertEqual(score, 100)
+
+    def test_recapturing_pawn_promotion_gain_is_included(self):
+        _pos, _move, score = see_for(
+            "R7/7k/8/8/8/7K/1p6/r7 w - - 0 1",
+            "a8a1",
+        )
+        self.assertEqual(score, -800)
+
 
 if __name__ == "__main__":
     unittest.main()
