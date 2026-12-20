@@ -1,0 +1,86 @@
+{
+  "schema_version": 2,
+  "run_id": "50614564561",
+  "created_at_utc": "2026-12-20T11:31:54.911927+00:00",
+  "base_sha": "95bb9f9b410936c8c9e6b946f543bb3a00e92faf",
+  "candidate_sha": "7b7243f0a6949306ee4e0ece2c7350bbe050ecbb",
+  "design": {
+    "python_versions": [
+      "3.11",
+      "3.12"
+    ],
+    "positions": {
+      "starting": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "kiwipete": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+    },
+    "depths": [
+      5,
+      6,
+      7,
+      8
+    ],
+    "repetitions_per_source_position_depth_python": 10,
+    "expected_measurements": 320,
+    "expected_paired_comparisons": 160,
+    "hash_mb": 32,
+    "threads": 1,
+    "multipv": 1,
+    "own_book": false,
+    "fresh_process_and_tt_per_measurement": true,
+    "pair_order": "odd A->B; even B->A",
+    "timeouts_seconds_by_depth": {
+      "5": 120,
+      "6": 120,
+      "7": 600,
+      "8": 1200
+    }
+  },
+  "outcome": {
+    "status": "COMPLETE",
+    "functional_parity": "PASS",
+    "base_sha": "95bb9f9b410936c8c9e6b946f543bb3a00e92faf",
+    "candidate_sha": "7b7243f0a6949306ee4e0ece2c7350bbe050ecbb",
+    "expected_measurements": 320,
+    "measurements_present": 320,
+    "valid_measurements": 320,
+    "expected_paired_comparisons": 160,
+    "valid_paired_comparisons": 160,
+    "environment_shards": 32,
+    "raw_shards": 32,
+    "environment_mismatch_pairs": 0,
+    "pair_order_errors": 0,
+    "functional_mismatches": [],
+    "missing_or_invalid_keys": [],
+    "invalid_reasons": {},
+    "errors": [],
+    "telemetry_limits": {
+      "cpu_load_average_recorded": false,
+      "cpu_temperature_recorded": false,
+      "thermal_throttling_recorded": false
+    },
+    "created_at_utc": "2026-12-20T11:31:54.911927+00:00",
+    "run_id": "50614564561"
+  },
+  "files": {
+    "raw.jsonl": {
+      "size_bytes": 612385,
+      "sha256": "d16bb482eeda6fa204c44902e7dea51b666d742cebb00d2cd943e4aba872023c"
+    },
+    "environment.json": {
+      "size_bytes": 294118,
+      "sha256": "9e58713e373fbcff955e4977ae8be638db9dfa6ef9a09e60bcd780ba7533f2d0"
+    },
+    "summary.json": {
+      "size_bytes": 347118,
+      "sha256": "71b64bf39dd5132898f388b5db50ef012219e73847f634a7fe44f4f7fada36ce"
+    },
+    "pairs.csv": {
+      "size_bytes": 62799,
+      "sha256": "34f59195fe8c54c2f03978df083fd1da8e300cf58e798ca6e496f3e509653e05"
+    },
+    "summary.md": {
+      "size_bytes": 30056,
+      "sha256": "da092449502c252e1df6b13e52a583016dfd4649ea4c93d6f1f6f17740749b1a"
+    }
+  }
+}
