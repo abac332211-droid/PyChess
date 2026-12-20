@@ -1,0 +1,164 @@
+name: TT-01 Base vs Candidate direct benchmark
+
+on:
+  push:
+    branches:
+      - benchmark/tt01-base-vs-candidate
+    paths:
+      - ".github/workflows/tt01-base-vs-candidate.yml"
+      - "tools/benchmark_tt01_base_candidate.py"
+      - "tools/summarize_tt01_base_candidate.py"
+      - "benchmarks/tt01/benchmark-spec.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tt01-base-vs-candidate-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: Python ${{ matrix.python-version }} / ${{ matrix.position }} / depth ${{ matrix.depth }} / part ${{ matrix.chunk }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        python-version: ["3.11", "3.12"]
+        position: ["starting", "kiwipete"]
+        depth: [5, 6, 7, 8]
+        chunk: [1, 2]
+    steps:
+      - name: Check out benchmark branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Check out exact Base source
+        uses: actions/checkout@v4
+        with:
+          ref: 95bb9f9b410936c8c9e6b946f543bb3a00e92faf
+          path: sources/base
+          fetch-depth: 1
+
+      - name: Check out exact Candidate source
+        uses: actions/checkout@v4
+        with:
+          ref: 7b7243f0a6949306ee4e0ece2c7350bbe050ecbb
+          path: sources/candidate
+          fetch-depth: 1
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "${{ matrix.python-version }}"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Compile benchmark harnesses
+        run: |
+          python -m py_compile tools/benchmark_tt01_base_candidate.py tools/summarize_tt01_base_candidate.py
+
+      - name: Install pinned project test dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+
+      - name: Verify source revisions and run paired Base/Candidate measurements
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.depth }}" in
+            5) timeout_seconds=120 ;;
+            6) timeout_seconds=120 ;;
+            7) timeout_seconds=600 ;;
+            8) timeout_seconds=1200 ;;
+            *) echo "Unsupported depth" >&2; exit 2 ;;
+          esac
+          repetition_start=$(( (${{ matrix.chunk }} - 1) * 5 + 1 ))
+          mkdir -p artifacts
+          python tools/benchmark_tt01_base_candidate.py \
+            --base-dir "$GITHUB_WORKSPACE/sources/base" \
+            --candidate-dir "$GITHUB_WORKSPACE/sources/candidate" \
+            --position "${{ matrix.position }}" \
+            --depth "${{ matrix.depth }}" \
+            --python-version "${{ matrix.python-version }}" \
+            --repetition-start "$repetition_start" \
+            --repetitions 5 \
+            --timeout-seconds "$timeout_seconds" \
+            --output "artifacts/tt01-${{ matrix.python-version }}-${{ matrix.position }}-d${{ matrix.depth }}-chunk${{ matrix.chunk }}.jsonl"
+
+      - name: Upload raw trial shard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tt01-raw-${{ matrix.python-version }}-${{ matrix.position }}-d${{ matrix.depth }}-chunk${{ matrix.chunk }}
+          path: artifacts/tt01-${{ matrix.python-version }}-${{ matrix.position }}-d${{ matrix.depth }}-chunk${{ matrix.chunk }}.jsonl
+          if-no-files-found: warn
+          retention-days: 90
+
+  publish:
+    name: Aggregate and publish evidence on benchmark branch
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out benchmark branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Python for aggregation
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download all available raw shards
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: tt01-raw-*
+          path: artifacts/shards
+          merge-multiple: true
+
+      - name: Aggregate, preserve partials, and commit evidence
+        id: publish
+        if: always()
+        shell: bash
+        env:
+          RESULT_DIR: benchmarks/tt01/results/run-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/shards "$RESULT_DIR"
+          set +e
+          python tools/summarize_tt01_base_candidate.py \
+            --input-dir artifacts/shards \
+            --output-dir "$RESULT_DIR" \
+            --run-id "$GITHUB_RUN_ID"
+          aggregate_status=$?
+          set -e
+          printf '%s\n' "$aggregate_status" > "$RESULT_DIR/aggregation-exit-code.txt"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$RESULT_DIR"
+          if ! git diff --cached --quiet; then
+            git commit -m "bench(tt): publish TT-01 A/B evidence run $GITHUB_RUN_ID"
+            git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+          fi
+          echo "status=$aggregate_status" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce complete evidence gate
+        if: always()
+        env:
+          AGGREGATE_STATUS: ${{ steps.publish.outputs.status }}
+          BENCHMARK_JOB_RESULT: ${{ needs.benchmark.result }}
+        run: |
+          echo "Benchmark matrix result: $BENCHMARK_JOB_RESULT"
+          echo "Aggregation result: $AGGREGATE_STATUS"
+          test "$AGGREGATE_STATUS" = "0"
