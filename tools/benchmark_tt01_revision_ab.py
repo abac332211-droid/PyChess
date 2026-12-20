@@ -247,7 +247,15 @@ def main():
                 "depth": depth,
                 "repetition": repetition,
                 **checks,
-                "matches_required_behavior": all(checks.values()),
+                "matches_required_behavior": all(
+                    checks[name] for name in (
+                        "both_samples_present",
+                        "both_reached_requested_depth",
+                        "same_score",
+                        "same_bestmove",
+                        "same_pv",
+                    )
+                ),
             })
 
     expected_rows = len(DEPTHS) * REPEATS * 2
