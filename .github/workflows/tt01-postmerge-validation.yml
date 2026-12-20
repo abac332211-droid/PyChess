@@ -1,0 +1,123 @@
+name: TT-01 exact post-merge engine validation
+
+on:
+  push:
+    branches:
+      - "verification/tt01-postmerge-ci-2026-12-20"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tt01-postmerge-exact-merge
+  cancel-in-progress: false
+
+jobs:
+  engine-validation:
+    name: Exact merge source / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    env:
+      EXPECTED_MERGE_SHA: ed92205ae8aba568161b4f038a3705fc38e3e9fd
+      EXPECTED_TREE_SHA: a0e5312a33157529c6407cd790ea4eda6e2b3de2
+      EXPECTED_SEARCH_BLOB: 0277579e9928c4b6cd1cd820cd99a850cfda6b5d
+      EXPECTED_TT_BLOB: fc1da120d9f178f7f30c7f241b83a911b036ecd6
+    steps:
+      - name: Check out the exact TT-01 merge commit
+        uses: actions/checkout@v4
+        with:
+          ref: ed92205ae8aba568161b4f038a3705fc38e3e9fd
+          path: source
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "${{ matrix.python-version }}"
+          cache: pip
+          cache-dependency-path: source/requirements-test.txt
+
+      - name: Verify exact source and record provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_sha="$(git -C source rev-parse HEAD)"
+          tree_sha="$(git -C source rev-parse 'HEAD^{tree}')"
+          search_blob="$(git -C source rev-parse HEAD:pychess_engine/search.py)"
+          tt_blob="$(git -C source rev-parse HEAD:pychess_engine/tt.py)"
+          test "$actual_sha" = "$EXPECTED_MERGE_SHA"
+          test "$tree_sha" = "$EXPECTED_TREE_SHA"
+          test "$search_blob" = "$EXPECTED_SEARCH_BLOB"
+          test "$tt_blob" = "$EXPECTED_TT_BLOB"
+          mkdir -p artifacts
+          python - "$actual_sha" "$tree_sha" "$search_blob" "$tt_blob" <<'PY'
+          import json
+          import os
+          import platform
+          import sys
+          from pathlib import Path
+
+          payload = {
+              "tested_commit_sha": sys.argv[1],
+              "tested_tree_sha": sys.argv[2],
+              "search_py_git_blob_sha": sys.argv[3],
+              "tt_py_git_blob_sha": sys.argv[4],
+              "python_version": sys.version,
+              "platform": platform.platform(),
+              "machine": platform.machine(),
+              "cpu_count": os.cpu_count(),
+              "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+              "github_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+              "workflow_commit_sha": os.environ.get("GITHUB_SHA"),
+              "workflow_ref": os.environ.get("GITHUB_REF"),
+          }
+          Path("artifacts/provenance.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          with summary.open("a", encoding="utf-8") as stream:
+              stream.write("## Exact source provenance\n\n")
+              stream.write("- Tested merge SHA: " + payload["tested_commit_sha"] + "\n")
+              stream.write("- Tree SHA: " + payload["tested_tree_sha"] + "\n")
+              stream.write("- search.py blob: " + payload["search_py_git_blob_sha"] + "\n")
+              stream.write("- tt.py blob: " + payload["tt_py_git_blob_sha"] + "\n")
+              stream.write("- Runtime: Python " + platform.python_version() + " / " + platform.platform() + "\n")
+          PY
+
+      - name: Install pinned reference dependency
+        working-directory: source
+        run: python -m pip install --require-hashes -r requirements-test.txt
+
+      - name: Compile all Python sources
+        working-directory: source
+        run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
+
+      - name: Run complete unittest suite
+        working-directory: source
+        run: python -m unittest discover -v
+
+      - name: Run engine selftest
+        working-directory: source
+        run: python engine.py selftest
+
+      - name: Run evaluation and Zobrist verification
+        working-directory: source
+        run: python engine.py verify
+
+      - name: Run perft suite
+        working-directory: source
+        run: python engine.py perft
+
+      - name: Upload exact-source provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tt01-postmerge-provenance-python-${{ matrix.python-version }}
+          path: artifacts/provenance.json
+          if-no-files-found: warn
+          retention-days: 90
