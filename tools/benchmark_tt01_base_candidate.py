@@ -319,6 +319,7 @@ def verify_source_contract(source_dir: Path) -> list[str]:
         'elif name == "ownbook":',
         'engine.own_book = value.lower() in ("true", "1")',
         'elif name == "multipv":',
+        "engine.multipv = max(1, min(int(value), 64))",
         'elif name == "threads":',
         "engine.threads = 1",
         'if name == "hash":',
@@ -339,6 +340,7 @@ def run_trial(
     source_label: str,
     source_dir: Path,
     expected_sha: str,
+    actual_sha: str,
     position_key: str,
     depth: int,
     repetition: int,
@@ -383,7 +385,7 @@ def run_trial(
         "record_type": "trial",
         "source": source_label,
         "expected_sha": expected_sha,
-        "actual_sha": expected_sha,
+        "actual_sha": actual_sha,
         "position": position_key,
         "fen": case["fen"],
         "depth": depth,
@@ -514,13 +516,15 @@ def main() -> int:
                 label,
                 source_dir,
                 expected_sha,
+                revisions[label]["head"],
                 args.position,
                 args.depth,
                 repetition,
                 pair_order,
                 args.timeout_seconds,
             )
-            row["runtime_python"] = platform.python_version()
+            row["runtime_python"] = args.python_version
+            row["runtime_python_full"] = platform.python_version()
             row["runtime_platform"] = environment["platform"]
             append_jsonl(args.output, row)
             if row["trial_valid"]:
