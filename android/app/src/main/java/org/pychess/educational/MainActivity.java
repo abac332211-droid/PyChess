@@ -348,21 +348,32 @@ public final class MainActivity extends Activity {
     }
 
     private void showRendererRestarting() {
-        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
+        if (webView != null) webView.setVisibility(View.GONE);
+        if (progressBar != null) {
+            progressBar.setVisibility(View.VISIBLE);
+            progressBar.bringToFront();
+        }
         if (statusText != null) {
             statusText.setText("تعطّل عارض الواجهة؛ جارٍ إعادة تشغيله...");
             statusText.setTextColor(Color.DKGRAY);
             statusText.setVisibility(View.VISIBLE);
+            statusText.bringToFront();
         }
     }
 
     private void showWebViewFailure(String message) {
+        // A failed WebView can otherwise cover the diagnostic TextView because
+        // it is added after the loading views. Hide it and explicitly raise the
+        // failure UI above every remaining child in the root container.
+        if (webView != null) webView.setVisibility(View.GONE);
         if (progressBar != null) progressBar.setVisibility(View.GONE);
         if (statusText != null) {
             statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد فتح التطبيق.\n" + message);
             statusText.setTextColor(Color.RED);
             statusText.setVisibility(View.VISIBLE);
+            statusText.bringToFront();
         }
+        if (rootView != null) rootView.invalidate();
     }
 
     private void stopEmbeddedHostAsync() {
