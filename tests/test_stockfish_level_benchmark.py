@@ -59,6 +59,22 @@ class TestMatchAdjudication(unittest.TestCase):
         self.assertEqual(benchmark._score_from_outcome(outcome, py_white=True), 0.5)
         self.assertEqual(benchmark._score_from_outcome(outcome, py_white=False), 0.5)
 
+    def test_claimable_threefold_repetition_is_recorded_as_draw(self):
+        board = chess.Board()
+        for move in ("g1f3", "g8f6", "f3g1", "f6g8") * 2:
+            board.push_uci(move)
+        outcome = board.outcome(claim_draw=True)
+        self.assertIsNotNone(outcome)
+        self.assertIsNone(outcome.winner)
+        self.assertEqual(benchmark._score_from_outcome(outcome, py_white=True), 0.5)
+
+    def test_claimable_fifty_move_draw_is_recorded_as_draw(self):
+        board = chess.Board("k7/8/8/8/8/8/7R/7K w - - 100 51")
+        outcome = board.outcome(claim_draw=True)
+        self.assertIsNotNone(outcome)
+        self.assertIsNone(outcome.winner)
+        self.assertEqual(benchmark._score_from_outcome(outcome, py_white=False), 0.5)
+
     def test_nonterminal_position_cannot_be_scored(self):
         with self.assertRaisesRegex(ValueError, "non-terminal"):
             benchmark._score_from_outcome(chess.Board().outcome(), py_white=True)
