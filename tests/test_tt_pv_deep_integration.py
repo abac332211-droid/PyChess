@@ -28,6 +28,7 @@ class AspirationRecordingSearcher(RecordingSearcher):
         self.aspiration_depths = []
         self.active_aspiration_depth = None
         self.lmr_reduced_calls = 0
+        self.negamax_stack = []
 
     def _aspiration(self, depth):
         self.aspiration_depths.append(depth)
@@ -39,15 +40,23 @@ class AspirationRecordingSearcher(RecordingSearcher):
             self.active_aspiration_depth = previous_depth
 
     def negamax(self, depth, alpha, beta, ply, can_null=True):
-        # At root depth 4, a depth-3 child searched with PVS+LMR reaches
-        # depth 1 at ply 2 only when a quiet move receives the LMR reduction.
+        # PVS uses parent_depth - 1. A child at parent_depth - 2 is the
+        # reduced search issued by LMR (null move is disabled in this test).
+        parent = self.negamax_stack[-1] if self.negamax_stack else None
         if (
             self.active_aspiration_depth == 4
-            and ply == 2
-            and depth == 1
+            and parent is not None
+            and parent[1] == ply - 1
+            and parent[0] >= 3
+            and depth == parent[0] - 2
         ):
             self.lmr_reduced_calls += 1
-        return super().negamax(depth, alpha, beta, ply, can_null)
+
+        self.negamax_stack.append((depth, ply))
+        try:
+            return super().negamax(depth, alpha, beta, ply, can_null)
+        finally:
+            self.negamax_stack.pop()
 
 
 class TestTTPVDeepIntegration(unittest.TestCase):
