@@ -707,7 +707,8 @@ class EducationalArrowsTests(unittest.TestCase):
             if item["square"] == "f8" and item["piece"] == "r"
         ]
         self.assertTrue(rook_reasons, reasons)
-        self.assertEqual(rook_reasons[0]["code"], "piece_defended")
+        self.assertEqual(rook_reasons[0]["code"], "piece_saved")
+        self.assertIn("التبييت", rook_reasons[0]["text"])
         self.assertIn("القلعة", rook_reasons[0]["text"])
 
     def test_black_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
