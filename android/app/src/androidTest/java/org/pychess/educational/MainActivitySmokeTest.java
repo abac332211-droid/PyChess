@@ -186,6 +186,32 @@ public final class MainActivitySmokeTest {
                 Boolean.TRUE.equals(mainFrameFailureVisible.get())
             );
 
+            // Retry the exact same failed URL. A new onPageStarted must
+            // clear the previous attempt's marker, and this second HTTP 404
+            // must produce a fresh visible failure rather than being ignored.
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
+                failedView.setVisibility(View.VISIBLE);
+                failedView.loadUrl("http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__");
+            });
+            AtomicReference<Boolean> retryFailureVisible = new AtomicReference<>(false);
+            long retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < retryDeadline && !Boolean.TRUE.equals(retryFailureVisible.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView failedView = currentActivity.getGameWebView();
+                    retryFailureVisible.set(
+                        currentActivity.getPageLoadError() != null
+                        && failedView != null
+                        && failedView.getVisibility() == View.GONE
+                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                    );
+                });
+                if (!Boolean.TRUE.equals(retryFailureVisible.get())) Thread.sleep(250);
+            }
+            assertTrue("Retrying the same failed URL did not report a fresh visible failure",
+                Boolean.TRUE.equals(retryFailureVisible.get()));
+
             scenario.onActivity(currentActivity -> {
                 WebView failedView = currentActivity.getGameWebView();
                 assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
