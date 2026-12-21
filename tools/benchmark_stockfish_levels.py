@@ -35,15 +35,15 @@ def bootstrap(values, seed):
 def summarize(pairs, requested, seed):
     good=[p for p in pairs if len(p.get("games",[]))==2 and all(g.get("score_pychess") is not None for g in p["games"])]
     incomplete=len(pairs)-len(good)
-    if incomplete or len(good)<requested:
-        return {"complete_opening_pairs":len(good),"incomplete_opening_pairs":incomplete,"pychess_score":None,"score_95_ci_bootstrap":None,"pychess_pair_wins":None,"stockfish_pair_wins":None,"tied_pairs":None,"pychess_pair_win_rate_95_wilson":None,"paired_sign_test_p_two_sided":None,"verdict":"INCOMPLETE_OR_INSUFFICIENT"}
+    if incomplete or len(good)<max(requested,20):
+        return {"complete_opening_pairs":len(good),"incomplete_opening_pairs":incomplete,"minimum_pairs_for_strength_verdict":20,"pychess_score":None,"score_95_ci_bootstrap":None,"pychess_pair_wins":None,"stockfish_pair_wins":None,"tied_pairs":None,"pychess_pair_win_rate_95_wilson":None,"paired_sign_test_p_two_sided":None,"verdict":"INCOMPLETE_OR_INSUFFICIENT"}
     scores=[sum(g["score_pychess"] for g in p["games"])/2 for p in good]
     mean=sum(scores)/len(scores); w=sum(x>.5 for x in scores); l=sum(x<.5 for x in scores); t=len(scores)-w-l
     ci=bootstrap(scores,seed); wi=wilson(w,w+l)
     if ci[0]>.5 and wi and wi[0]>.5: verdict="EVIDENCE_PYCHESS_STRONGER"
     elif ci[1]<.5 and wi and wi[1]<.5: verdict="EVIDENCE_STOCKFISH_STRONGER"
     else: verdict="INCONCLUSIVE"
-    return {"complete_opening_pairs":len(good),"incomplete_opening_pairs":0,"pychess_score":mean,"score_95_ci_bootstrap":ci,"pychess_pair_wins":w,"stockfish_pair_wins":l,"tied_pairs":t,"pychess_pair_win_rate_95_wilson":wi,"paired_sign_test_p_two_sided":sign_p(w,l),"verdict":verdict,"elo_estimate":None,"elo_note":"No Elo conversion: cross-play against UCI_Elo-limited Stockfish under a different per-move budget is not a calibrated rating pool."}
+    return {"complete_opening_pairs":len(good),"incomplete_opening_pairs":0,"minimum_pairs_for_strength_verdict":20,"pychess_score":mean,"score_95_ci_bootstrap":ci,"pychess_pair_wins":w,"stockfish_pair_wins":l,"tied_pairs":t,"pychess_pair_win_rate_95_wilson":wi,"paired_sign_test_p_two_sided":sign_p(w,l),"verdict":verdict,"elo_estimate":None,"elo_note":"No Elo conversion: cross-play against UCI_Elo-limited Stockfish under a different per-move budget is not a calibrated rating pool."}
 
 def save_json(path,data):
     path.parent.mkdir(parents=True,exist_ok=True); tmp=path.with_name(path.name+".tmp")
@@ -165,6 +165,6 @@ def main():
         print(f"Benchmark failed closed: {e}",file=sys.stderr); return 2
     for c in report["configurations"]:
         print(f"PyChess {c['pychess_level']} vs Stockfish {c['stockfish_uci_elo']}: {c['summary']['verdict']} score={c['summary']['pychess_score']}",flush=True)
-    return 0 if all(c["summary"]["verdict"]!="INCOMPLETE_OR_INSUFFICIENT" for c in report["configurations"]) else 2
+    return 0 if all(c["summary"]["incomplete_opening_pairs"]==0 and c["summary"]["complete_opening_pairs"]==a.pairs for c in report["configurations"]) else 2
 
 if __name__=="__main__": raise SystemExit(main())
