@@ -45,6 +45,36 @@ def summarize(pairs, requested, seed):
     else: verdict="INCONCLUSIVE"
     return {"complete_opening_pairs":len(good),"incomplete_opening_pairs":0,"minimum_pairs_for_strength_verdict":20,"pychess_score":mean,"score_95_ci_bootstrap":ci,"pychess_pair_wins":w,"stockfish_pair_wins":l,"tied_pairs":t,"pychess_pair_win_rate_95_wilson":wi,"paired_sign_test_p_two_sided":sign_p(w,l),"verdict":verdict,"elo_estimate":None,"elo_note":"No Elo conversion: cross-play against UCI_Elo-limited Stockfish under a different per-move budget is not a calibrated rating pool."}
 
+def summarize_search_samples(samples):
+    """Summarize per-move engine telemetry without inventing missing counters."""
+    node_samples = [x["nodes"] for x in samples if type(x.get("nodes")) is int and x["nodes"] >= 0]
+    elapsed_samples = [x["elapsed_ms"] for x in samples if type(x.get("elapsed_ms")) in (int, float) and x["elapsed_ms"] >= 0]
+    total_nodes = sum(node_samples)
+    total_elapsed_ms = sum(elapsed_samples)
+    depths = {}
+    stops = {}
+    for sample in samples:
+        depth = sample.get("depth")
+        if type(depth) is int and depth >= 0:
+            depths[str(depth)] = depths.get(str(depth), 0) + 1
+        reason = sample.get("stop_reason")
+        if isinstance(reason, str) and reason:
+            stops[reason] = stops.get(reason, 0) + 1
+    complete = sum(sample.get("multipv_complete") is True for sample in samples)
+    incomplete = sum(sample.get("multipv_complete") is False for sample in samples)
+    return {
+        "search_count": len(samples),
+        "node_count_samples": len(node_samples),
+        "total_nodes": total_nodes if node_samples else None,
+        "total_elapsed_ms": round(total_elapsed_ms, 3),
+        "weighted_nps": round(total_nodes * 1000 / total_elapsed_ms) if node_samples and total_elapsed_ms > 0 else None,
+        "depth_counts": depths,
+        "stop_reason_counts": stops,
+        "multipv_complete_searches": complete,
+        "multipv_incomplete_searches": incomplete,
+    }
+
+
 def save_json(path,data):
     path.parent.mkdir(parents=True,exist_ok=True); tmp=path.with_name(path.name+".tmp")
     tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2,sort_keys=True)+"\n",encoding="utf-8"); tmp.replace(path)
@@ -75,7 +105,7 @@ def play(level, anchor, sf_path, opening, line, py_white, sf_time, max_plies):
         m=chess.Move.from_uci(u)
         if m not in board.legal_moves: raise RuntimeError(f"Illegal opening move {u} ({opening})")
         board.push(m); node=node.add_variation(m)
-    py=EngineBridge(); sf=None; pysec=sfsec=0.0; pymoves=sfmoves=0; history=[m.uci() for m in board.move_stack]
+    py=EngineBridge(); sf=None; pysec=sfsec=0.0; pymoves=sfmoves=0; py_searches=[]; sf_searches=[]; history=[m.uci() for m in board.move_stack]
     try:
         sf=open_stockfish(sf_path,anchor)
         while True:
@@ -87,15 +117,20 @@ def play(level, anchor, sf_path, opening, line, py_white, sf_time, max_plies):
             py_turn=(board.turn==chess.WHITE)==py_white
             start=time.perf_counter()
             if py_turn:
-                u=py.best_move_for_level(board.fen(en_passant="fen"),level=level,history=history,start_fen=chess.STARTING_FEN)
+                analysis=py.best_move_analysis_for_level(board.fen(en_passant="fen"),level=level,history=history,start_fen=chess.STARTING_FEN)
                 pysec+=time.perf_counter()-start
+                u=analysis.get("move")
+                py_searches.append({"move":u,"depth":analysis.get("depth"),"nodes":analysis.get("nodes"),"nps":analysis.get("nps"),"elapsed_ms":analysis.get("elapsedMs"),"stop_reason":analysis.get("stopReason"),"multipv_complete":analysis.get("multipv_complete")})
                 if not u: raise RuntimeError(f"PyChess level {level} returned no move")
                 move=chess.Move.from_uci(u)
                 if move not in board.legal_moves: raise RuntimeError(f"PyChess returned illegal move {u}")
                 pymoves+=1
             else:
-                result=sf.play(board,chess.engine.Limit(time=sf_time)); sfsec+=time.perf_counter()-start
+                result=sf.play(board,chess.engine.Limit(time=sf_time),info=chess.engine.INFO_ALL); sfsec+=time.perf_counter()-start
                 move=result.move
+                sf_info=result.info or {}
+                sf_elapsed=sf_info.get("time")
+                sf_searches.append({"move":move.uci() if move is not None else None,"depth":sf_info.get("depth"),"seldepth":sf_info.get("seldepth"),"nodes":sf_info.get("nodes"),"nps":sf_info.get("nps"),"elapsed_ms":round(sf_elapsed*1000,3) if isinstance(sf_elapsed,(int,float)) else None})
                 if move is None or move not in board.legal_moves: raise RuntimeError("Stockfish returned no legal move")
                 sfmoves+=1
             board.push(move); history.append(move.uci()); node=node.add_variation(move)
@@ -107,7 +142,7 @@ def play(level, anchor, sf_path, opening, line, py_white, sf_time, max_plies):
         result_tag="*" if score is None else ("1/2-1/2" if score==0.5 else ("1-0" if ((score==1.0 and py_white) or (score==0.0 and not py_white)) else "0-1"))
         game.headers["Result"]=result_tag; game.headers["Termination"]=termination; game.headers["PlyCount"]=str(board.ply())
         pgn=io.StringIO(); pgn.write(game.accept(chess.pgn.StringExporter(headers=True,variations=False,comments=False))+"\n\n")
-        rec={"opening":opening,"pychess_is_white":py_white,"score_pychess":score,"termination":termination,"plies":board.ply(),"moves_uci":history,"final_fen":board.fen(en_passant="fen"),"pychess_search_seconds":round(pysec,6),"stockfish_search_seconds":round(sfsec,6),"pychess_moves":pymoves,"stockfish_moves":sfmoves}
+        rec={"opening":opening,"pychess_is_white":py_white,"score_pychess":score,"termination":termination,"plies":board.ply(),"moves_uci":history,"final_fen":board.fen(en_passant="fen"),"pychess_search_seconds":round(pysec,6),"stockfish_search_seconds":round(sfsec,6),"pychess_moves":pymoves,"stockfish_moves":sfmoves,"pychess_searches":py_searches,"stockfish_searches":sf_searches,"pychess_search_summary":summarize_search_samples(py_searches),"stockfish_search_summary":summarize_search_samples(sf_searches)}
         return rec,pgn.getvalue()
     finally:
         try: py.close()
@@ -134,7 +169,7 @@ def run(a):
     try: sf_id=probe.id.copy(); sf_options=sorted(probe.options)
     finally: probe.quit()
     rng=random.Random(a.seed); chosen=list(OPENINGS); rng.shuffle(chosen); chosen=chosen[:a.pairs]
-    report={"schema_version":1,"started_at_utc":datetime.now(timezone.utc).isoformat(),"completed_at_utc":None,"repository_commit":os.environ.get("GITHUB_SHA"),"experiment":"pychess_level_vs_stockfish19_anchors","environment":{"python":platform.python_version(),"platform":platform.platform(),"machine":platform.machine()},"pychess_profiles":{str(n):OPPONENT_PROFILES[n] for n in levels},"stockfish":{"identity":sf_id,"binary_sha256":sha256(a.stockfish),"release":"official Stockfish 19 tag sf_19","uci_options":sf_options},"protocol":{"opening_set":"legacy-openings-v1","pairs_per_configuration":a.pairs,"games_per_configuration":2*a.pairs,"color_swap":True,"pychess_search":"native depth/MultiPV profile; no book","stockfish_search":f"{a.move_time:.3f}s per move; Threads=1; Hash=32MB; no book","resource_caveat":"Not equal budgets: PyChess uses depth-limited profiles, Stockfish uses a fixed per-move time. Both search times are recorded.","stockfish_uci_elo":"1320..3190 are Stockfish-internal strength anchors, not human/FIDE ratings; full disables UCI_LimitStrength.","draw_policy":"automatic endings plus valid claimable threefold/fifty-move draws; no synthetic adjudication","max_plies":a.max_plies,"ply_cap":"censored, not a draw; incomplete pair blocks verdict","bootstrap_resamples":BOOTSTRAPS,"bootstrap_unit":"two-game color-swapped opening pair"},"seed":a.seed,"opening_names":[n for n,_ in chosen],"configurations":[]}
+    report={"schema_version":2,"started_at_utc":datetime.now(timezone.utc).isoformat(),"completed_at_utc":None,"repository_commit":os.environ.get("GITHUB_SHA"),"experiment":"pychess_level_vs_stockfish19_anchors","environment":{"python":platform.python_version(),"platform":platform.platform(),"machine":platform.machine()},"pychess_profiles":{str(n):OPPONENT_PROFILES[n] for n in levels},"stockfish":{"identity":sf_id,"binary_sha256":sha256(a.stockfish),"release":"official Stockfish 19 tag sf_19","uci_options":sf_options},"protocol":{"opening_set":"legacy-openings-v1","pairs_per_configuration":a.pairs,"games_per_configuration":2*a.pairs,"color_swap":True,"pychess_search":"native depth/MultiPV profile; no book","stockfish_search":f"{a.move_time:.3f}s per move; Threads=1; Hash=32MB; no book","resource_caveat":"Not equal budgets: PyChess uses depth-limited profiles, Stockfish uses a fixed per-move time. Both search times are recorded.","stockfish_uci_elo":"1320..3190 are Stockfish-internal strength anchors, not human/FIDE ratings; full disables UCI_LimitStrength.","draw_policy":"automatic endings plus valid claimable threefold/fifty-move draws; no synthetic adjudication","max_plies":a.max_plies,"ply_cap":"censored, not a draw; incomplete pair blocks verdict","bootstrap_resamples":BOOTSTRAPS,"bootstrap_unit":"two-game color-swapped opening pair"},"seed":a.seed,"opening_names":[n for n,_ in chosen],"configurations":[]}
     pgn_path=a.output.with_suffix(".pgn"); pgn_path.parent.mkdir(parents=True,exist_ok=True); pgn_path.write_text("",encoding="utf-8")
     configs=[(n,e) for n in levels for e in anchors]
     for ci,(level,anchor) in enumerate(configs,1):
