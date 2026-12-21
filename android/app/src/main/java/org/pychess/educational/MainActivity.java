@@ -173,9 +173,12 @@ public final class MainActivity extends Activity {
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
-                if (!currentPageUrl.equals(failedMainFrameUrl)) {
-                    pageLoadError = null;
-                }
+                // onPageStarted denotes a new navigation attempt, even when
+                // the URL is identical to the URL that failed previously.
+                // Clear the previous attempt's failure so an explicit retry
+                // can recover; onPageFinished remains guarded by any new error.
+                failedMainFrameUrl = "";
+                pageLoadError = null;
                 Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
             }
 
