@@ -141,5 +141,246 @@ class TestTTAndPVIntegration(unittest.TestCase):
         )
 
 
+class TrackingTranspositionTable(TranspositionTable):
+    """Count real TT traffic without changing its behavior."""
+
+    def __init__(self, *args, **kwargs):
+        self.probe_calls = 0
+        self.store_calls = 0
+        self.pv_move_reads = 0
+        super().__init__(*args, **kwargs)
+
+    def probe(self, h, depth, alpha, beta, ply):
+        self.probe_calls += 1
+        return super().probe(h, depth, alpha, beta, ply)
+
+    def store(self, h, depth, score, flag, move, ply):
+        self.store_calls += 1
+        return super().store(h, depth, score, flag, move, ply)
+
+    def get_pv_move(self, h, required_depth=0):
+        self.pv_move_reads += 1
+        return super().get_pv_move(h, required_depth=required_depth)
+
+
+class AspirationRecordingSearcher(RecordingSearcher):
+    def __init__(self, *args, **kwargs):
+        self.aspiration_depths = []
+        super().__init__(*args, **kwargs)
+
+    def _aspiration(self, depth):
+        self.aspiration_depths.append(depth)
+        return super()._aspiration(depth)
+
+
+class TestTTAndPVDeepIntegration(unittest.TestCase):
+    def test_extract_pv_stops_at_depth_boundary_after_deep_prefix(self):
+        root = Position()
+        first = uci_to_move(root, "e2e4")
+        self.assertIsNotNone(first)
+
+        line_position = clone_position(root)
+        line_position.make_move(first)
+        tt = TranspositionTable(1)
+        continuation = ("e7e5", "g1f3", "b8c6", "f1b5")
+
+        # Seed five plies, including a valid fifth move. The requested depth
+        # is only four, so extraction must stop at the depth boundary even
+        # though a legal, exact continuation exists at ply four.
+        for ply, token in enumerate(continuation, start=1):
+            move = uci_to_move(line_position, token)
+            self.assertIsNotNone(move, f"{token} must be legal at ply {ply}")
+            tt.store(
+                transposition_key(line_position, ply),
+                5 - ply,
+                0,
+                TT_EXACT,
+                move,
+                ply,
+            )
+            line_position.make_move(move)
+
+        pv = Searcher(root, tt).extract_pv(first_move=first, depth=4)
+
+        self.assertEqual(
+            pv,
+            [
+                first,
+                uci_to_move(Position("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"), "g1f3"),
+                uci_to_move(Position("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"), "g1f3"),
+                uci_to_move(Position("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"), "f1b5"),
+            ][:4],
+        )
+        self.assertEqual(len(pv), 4)
+        self.assertEqual(root.to_fen(), Position().to_fen())
+
+    def test_extract_pv_stops_before_following_a_repeated_position_cycle(self):
+        root = Position()
+        cycle = ("g1f3", "g8f6", "f3g1", "f6g8")
+        moves = [uci_to_move(root, cycle[0])]
+        self.assertIsNotNone(moves[0])
+
+        line_position = clone_position(root)
+        line_position.make_move(moves[0])
+        tt = TranspositionTable(1)
+
+        for ply, token in enumerate(cycle[1:], start=1):
+            move = uci_to_move(line_position, token)
+            self.assertIsNotNone(move, f"{token} must be legal at ply {ply + 1}")
+            tt.store(
+                transposition_key(line_position, ply),
+                8,
+                0,
+                TT_EXACT,
+                move,
+                ply,
+            )
+            moves.append(move)
+            line_position.make_move(move)
+
+        self.assertEqual(line_position.hash, root.hash)
+        # A further legal TT move exists at the repeated position. PV
+        # extraction must stop before following it for a second time.
+        extra_move = line_position.legal_moves()[0]
+        tt.store(
+            transposition_key(line_position, len(moves)),
+            8,
+            0,
+            TT_EXACT,
+            extra_move,
+            len(moves),
+        )
+
+        before = (root.to_fen(), root.hash, tuple(root.history), root.rep_context)
+        pv = Searcher(root, tt).extract_pv(first_move=moves[0], depth=8)
+
+        self.assertEqual(pv, moves)
+        self.assertEqual(
+            (root.to_fen(), root.hash, tuple(root.history), root.rep_context),
+            before,
+        )
+
+    def test_multipv_depth_four_uses_aspiration_with_live_tt_and_legal_distinct_lines(self):
+        root = Position(
+            "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 3"
+        )
+        allowed_root_moves = root.legal_moves()[:2]
+        self.assertEqual(len(allowed_root_moves), 2)
+
+        tt = TrackingTranspositionTable(1)
+        config = SearchConfig(
+            use_tt=True,
+            use_quiesce=False,
+            use_null_move=False,
+            use_lmr=False,
+            use_pvs=False,
+            use_aspiration=True,
+            use_killers_history=False,
+        )
+        searcher = AspirationRecordingSearcher(
+            root,
+            tt,
+            movetime=30.0,
+            multipv=2,
+            config=config,
+            searchmoves=allowed_root_moves,
+        )
+
+        best, best_pv = searcher.search_with_pv(max_depth=4, silent=False)
+
+        self.assertEqual(searcher.aspiration_depths, [4])
+        self.assertEqual(
+            [depth for depth, _lines in searcher.published_iterations],
+            [1, 2, 3, 4],
+        )
+        self.assertIsNotNone(best)
+        self.assertTrue(best_pv)
+        self.assertEqual(best_pv[0], best)
+        self.assertIn(best, allowed_root_moves)
+        for depth, lines in searcher.published_iterations:
+            with self.subTest(depth=depth):
+                self.assertEqual(len(lines), 2)
+                self.assertEqual(len({pv[0] for _score, pv in lines}), 2)
+                self.assertTrue(all(pv and pv[0] in allowed_root_moves for _score, pv in lines))
+                for _score, pv in lines:
+                    position = clone_position(root)
+                    for move in pv:
+                        self.assertIn(move, position.legal_moves())
+                        position.make_move(move)
+
+        self.assertGreater(tt.probe_calls, 0)
+        self.assertGreater(tt.store_calls, 0)
+        self.assertGreater(tt.pv_move_reads, 0)
+
+    def test_real_stop_during_second_multipv_line_keeps_last_complete_depth(self):
+        root = Position()
+
+        class StopDuringSecondLineSearcher(RecordingSearcher):
+            def __init__(self, *args, **kwargs):
+                self.cancel_armed = False
+                self.second_line_ticks = 0
+                self.pv_extractions = 0
+                super().__init__(*args, **kwargs)
+
+            def _print_info(self, depth, pvs):
+                super()._print_info(depth, pvs)
+                if depth == 1:
+                    self.cancel_armed = True
+
+            def extract_pv(self, max_len=20, first_move=None, depth=None):
+                self.pv_extractions += 1
+                return super().extract_pv(
+                    max_len=max_len,
+                    first_move=first_move,
+                    depth=depth,
+                )
+
+            def _tick(self):
+                if self.cancel_armed and self.root_excluded:
+                    self.second_line_ticks += 1
+                    if self.second_line_ticks == 5:
+                        self.request_stop()
+                super()._tick()
+
+        tt = TrackingTranspositionTable(1)
+        searcher = StopDuringSecondLineSearcher(
+            root,
+            tt,
+            movetime=30.0,
+            multipv=2,
+            config=SearchConfig(use_aspiration=False),
+        )
+        before = (root.to_fen(), root.hash, tuple(root.history), root.rep_context)
+
+        best, best_pv = searcher.search_with_pv(max_depth=3, silent=False)
+
+        self.assertTrue(searcher.stop)
+        self.assertEqual(searcher.second_line_ticks, 5)
+        self.assertEqual(searcher.pv_extractions, 3)
+        self.assertEqual(
+            [depth for depth, _lines in searcher.published_iterations],
+            [1],
+            "An interrupted MultiPV depth must not be published as a complete group",
+        )
+        self.assertEqual(len(searcher.published_iterations[0][1]), 2)
+        self.assertIsNotNone(best)
+        self.assertEqual(best, searcher.published_iterations[0][1][0][1][0])
+        self.assertTrue(best_pv)
+        self.assertEqual(best_pv[0], best)
+
+        position = clone_position(root)
+        for move in best_pv:
+            self.assertIn(move, position.legal_moves())
+            position.make_move(move)
+
+        self.assertEqual(
+            (root.to_fen(), root.hash, tuple(root.history), root.rep_context),
+            before,
+        )
+        self.assertGreater(tt.probe_calls, 0)
+        self.assertGreater(tt.store_calls, 0)
+        self.assertGreater(tt.pv_move_reads, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
