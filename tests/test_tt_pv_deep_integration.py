@@ -98,7 +98,7 @@ class TestTTPVDeepIntegration(unittest.TestCase):
         )
 
     def test_multipv_depth_four_runs_aspiration_with_real_tt_pv_extraction(self):
-        root = Position("4k3/8/8/8/8/8/R7/4K3 w - - 0 1")
+        root = Position()
         tt = TranspositionTable(1)
         config = SearchConfig(
             use_tt=True,
