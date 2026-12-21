@@ -457,7 +457,9 @@ class TestTTPVDeepIntegration(unittest.TestCase):
             root, tt, movetime=20.0, multipv=2, config=config
         )
 
-        best, best_pv = searcher.search_with_pv(max_depth=4, silent=False)
+        # Depth 5 gives null-move pruning a depth-3 interior node while
+        # retaining the explicit depth-4 LMR/aspiration coverage.
+        best, best_pv = searcher.search_with_pv(max_depth=5, silent=False)
 
         self.assertIn(4, searcher.aspiration_depths)
         self.assertGreater(
