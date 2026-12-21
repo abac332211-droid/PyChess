@@ -672,7 +672,7 @@ class EducationalArrowsTests(unittest.TestCase):
 
     def test_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
         position = Position(
-            "r7/P7/8/8/7k/8/8/7K w - - 0 1",
+            "8/PB6/8/8/7k/8/r7/7K w - - 0 1",
             strict_fen=True,
         )
         move = uci_to_move(position, "a7a8q")
