@@ -1,6 +1,11 @@
 name: PyChess vs Stockfish 19 level benchmark
 
 on:
+  pull_request:
+    paths:
+      - "tools/benchmark_stockfish_levels.py"
+      - "docs/STOCKFISH_LEVEL_BENCHMARK.md"
+      - ".github/workflows/stockfish-level-benchmark.yml"
   workflow_dispatch:
     inputs:
       pairs:
@@ -26,6 +31,9 @@ concurrency:
 jobs:
   benchmark:
     runs-on: ubuntu-24.04
+    env:
+      BENCHMARK_PAIRS: ${{ github.event_name == 'pull_request' && '2' || inputs.pairs }}
+      STOCKFISH_MOVE_TIME: ${{ github.event_name == 'pull_request' && '0.10' || inputs.move_time }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -53,8 +61,8 @@ jobs:
         run: |
           python tools/benchmark_stockfish_levels.py \
             --stockfish "$STOCKFISH_BIN" \
-            --pairs "${{ inputs.pairs }}" \
-            --move-time "${{ inputs.move_time }}" \
+            --pairs "$BENCHMARK_PAIRS" \
+            --move-time "$STOCKFISH_MOVE_TIME" \
             --output artifacts/stockfish-level-benchmark.json
       - name: Upload JSON and PGN
         if: always()
