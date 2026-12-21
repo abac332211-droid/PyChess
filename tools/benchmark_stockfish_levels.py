@@ -87,7 +87,7 @@ def play(level, anchor, sf_path, opening, line, py_white, sf_time, max_plies):
             py_turn=(board.turn==chess.WHITE)==py_white
             start=time.perf_counter()
             if py_turn:
-                u=py.best_move_for_level(board.fen(),level=level,history=history,start_fen=chess.STARTING_FEN)
+                u=py.best_move_for_level(board.fen(en_passant="fen"),level=level,history=history,start_fen=chess.STARTING_FEN)
                 pysec+=time.perf_counter()-start
                 if not u: raise RuntimeError(f"PyChess level {level} returned no move")
                 move=chess.Move.from_uci(u)
@@ -104,10 +104,10 @@ def play(level, anchor, sf_path, opening, line, py_white, sf_time, max_plies):
             score=1.0 if py_won else 0.0
         elif termination=="ply_cap_censored": score=None
         else: score=.5
-        result_tag="*" if score is None else ("1-0" if (score==1.0)==py_white else "0-1" if (score==0.0)==py_white else "1/2-1/2")
+        result_tag="*" if score is None else ("1/2-1/2" if score==0.5 else ("1-0" if ((score==1.0 and py_white) or (score==0.0 and not py_white)) else "0-1"))
         game.headers["Result"]=result_tag; game.headers["Termination"]=termination; game.headers["PlyCount"]=str(board.ply())
         pgn=io.StringIO(); pgn.write(game.accept(chess.pgn.StringExporter(headers=True,variations=False,comments=False))+"\n\n")
-        rec={"opening":opening,"pychess_is_white":py_white,"score_pychess":score,"termination":termination,"plies":board.ply(),"moves_uci":history,"final_fen":board.fen(),"pychess_search_seconds":round(pysec,6),"stockfish_search_seconds":round(sfsec,6),"pychess_moves":pymoves,"stockfish_moves":sfmoves}
+        rec={"opening":opening,"pychess_is_white":py_white,"score_pychess":score,"termination":termination,"plies":board.ply(),"moves_uci":history,"final_fen":board.fen(en_passant="fen"),"pychess_search_seconds":round(pysec,6),"stockfish_search_seconds":round(sfsec,6),"pychess_moves":pymoves,"stockfish_moves":sfmoves}
         return rec,pgn.getvalue()
     finally:
         try: py.close()
