@@ -29,6 +29,7 @@ class AspirationRecordingSearcher(RecordingSearcher):
         self.active_aspiration_depth = None
         self.lmr_reduced_calls = 0
         self.negamax_stack = []
+        self.null_move_calls = 0
 
     def _aspiration(self, depth):
         self.aspiration_depths.append(depth)
@@ -40,6 +41,8 @@ class AspirationRecordingSearcher(RecordingSearcher):
             self.active_aspiration_depth = previous_depth
 
     def negamax(self, depth, alpha, beta, ply, can_null=True):
+        if not can_null:
+            self.null_move_calls += 1
         # PVS uses parent_depth - 1. A child at parent_depth - 2 is the
         # reduced search issued by LMR (null move is disabled in this test).
         parent = self.negamax_stack[-1] if self.negamax_stack else None
@@ -376,6 +379,28 @@ class TestTTPVDeepIntegration(unittest.TestCase):
             "TT keys must retain the legal path's repetition context",
         )
 
+        # Exercise legal history -> TT key -> trusted PV end to end.
+        first_move = uci_to_move(first, "c3b5")
+        second_move = uci_to_move(second, "c3b5")
+        self.assertIsNotNone(first_move)
+        self.assertEqual(first_move, second_move)
+        first_child = clone_position(first)
+        first_child.make_move(first_move)
+        continuation = first_child.legal_moves()[0]
+        tt = TranspositionTable(1)
+        tt.store(
+            transposition_key(first_child, 1), 1, 0, TT_EXACT, continuation, 1
+        )
+        self.assertEqual(
+            Searcher(first, tt).extract_pv(first_move=first_move, depth=2),
+            [first_move, continuation],
+        )
+        self.assertEqual(
+            Searcher(second, tt).extract_pv(first_move=second_move, depth=2),
+            [second_move],
+            "A TT PV from another legal repetition history must not be reused",
+        )
+
         # Cloning and make/unmake must preserve the history signature exactly.
         clone = clone_position(first)
         self.assertEqual(clone.rep_context, first.rep_context)
@@ -390,6 +415,76 @@ class TestTTPVDeepIntegration(unittest.TestCase):
         self.assertEqual(first.hash, old_hash)
         self.assertEqual(first.history, old_history)
         self.assertEqual(first.rep_context, old_context)
+
+
+    def test_score_only_exact_tt_refresh_cannot_reuse_stale_move_as_pv(self):
+        root = Position()
+        first_move = uci_to_move(root, "e2e4")
+        self.assertIsNotNone(first_move)
+        child = clone_position(root)
+        child.make_move(first_move)
+        stale_ordering_move = child.legal_moves()[0]
+        key = transposition_key(child, 1)
+
+        tt = TranspositionTable(1)
+        tt.store(key, 2, 17, TT_EXACT, stale_ordering_move, 1)
+        self.assertEqual(tt.get_move(key), stale_ordering_move)
+        self.assertEqual(tt.get_pv_move(key, required_depth=1), stale_ordering_move)
+
+        # A score-only exact refresh may preserve an ordering hint, but must
+        # clear its provenance as a continuation of the refreshed PV.
+        tt.store(key, 2, 0, TT_EXACT, None, 1)
+        self.assertEqual(tt.get_move(key), stale_ordering_move)
+        self.assertIsNone(tt.get_pv_move(key, required_depth=1))
+        self.assertEqual(
+            Searcher(root, tt).extract_pv(first_move=first_move, depth=2),
+            [first_move],
+        )
+
+    def test_multipv_depth_four_combines_lmr_and_null_move_pruning(self):
+        root = Position()
+        tt = TranspositionTable(1)
+        config = SearchConfig(
+            use_tt=True,
+            use_quiesce=False,
+            use_null_move=True,
+            use_lmr=True,
+            use_pvs=True,
+            use_aspiration=True,
+            use_killers_history=False,
+        )
+        searcher = AspirationRecordingSearcher(
+            root, tt, movetime=20.0, multipv=2, config=config
+        )
+
+        best, best_pv = searcher.search_with_pv(max_depth=4, silent=False)
+
+        self.assertIn(4, searcher.aspiration_depths)
+        self.assertGreater(
+            searcher.null_move_calls,
+            0,
+            "The combined production configuration must execute real null-move pruning",
+        )
+        self.assertGreater(
+            searcher.lmr_reduced_calls,
+            0,
+            "The combined production configuration must execute a real LMR reduction",
+        )
+        depth_four = [
+            lines for depth, lines in searcher.published_iterations
+            if depth == 4
+        ]
+        self.assertEqual(len(depth_four), 1)
+        lines = depth_four[0]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(best, lines[0][1][0])
+        self.assertEqual(best_pv, lines[0][1])
+        for _score, pv in lines:
+            self.assertTrue(pv)
+            position = clone_position(root)
+            for move in pv:
+                self.assertIn(move, position.legal_moves())
+                position.make_move(move)
 
 
 if __name__ == "__main__":
