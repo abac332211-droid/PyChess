@@ -169,6 +169,18 @@ public final class MainActivitySmokeTest {
                 });
                 if (!Boolean.TRUE.equals(mainFrameFailureVisible.get())) Thread.sleep(250);
             }
+            // Allow any delayed onPageFinished callback to arrive before
+            // asserting the failure state is still visible.
+            Thread.sleep(500);
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                mainFrameFailureVisible.set(
+                    currentActivity.getPageLoadError() != null
+                    && failedView != null
+                    && failedView.getVisibility() == View.GONE
+                    && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                );
+            });
             assertTrue(
                 "Main-frame HTTP failure was hidden or cleared by a late page-finished callback",
                 Boolean.TRUE.equals(mainFrameFailureVisible.get())
