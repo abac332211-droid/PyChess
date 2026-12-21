@@ -441,18 +441,12 @@ class TestTTPVDeepIntegration(unittest.TestCase):
             [first_move],
         )
 
-    def test_multipv_depth_four_combines_lmr_and_null_move_pruning(self):
+    def test_multipv_default_config_exercises_lmr_and_null_move_together(self):
         root = Position()
         tt = TranspositionTable(1)
-        config = SearchConfig(
-            use_tt=True,
-            use_quiesce=False,
-            use_null_move=True,
-            use_lmr=True,
-            use_pvs=True,
-            use_aspiration=True,
-            use_killers_history=False,
-        )
+        # Keep the production defaults for TT, quiescence, PVS, aspiration,
+        # and move ordering; explicitly document the two interacting pruners.
+        config = SearchConfig(use_null_move=True, use_lmr=True)
         searcher = AspirationRecordingSearcher(
             root, tt, movetime=20.0, multipv=2, config=config
         )
