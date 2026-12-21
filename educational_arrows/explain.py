@@ -150,6 +150,9 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
         # rook that changes squares during castling. Other friendly pieces
         # remain on their original squares.
         expected_piece = piece
+        is_moved_piece = origin == frm or (
+            castling_rook is not None and origin == castling_rook[0]
+        )
         if origin == frm:
             result_square = square_name(to)
             if promotion:
@@ -170,18 +173,22 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
             continue
 
         name = PIECE_NAMES[expected_piece]
-        if origin == frm:
-            if promotion:
-                lead = (
-                    f"تُبعد القطعة الناتجة عن ترقية البيدق إلى {name} عن أخذ مباشر "
-                    f"كان متاحاً للخصم من دون رد قانوني مباشر؛ "
-                    f"ظهرت على {result_square} بعد الترقية."
-                )
-            else:
-                lead = (
-                    f"تُبعد {name} عن أخذ مباشر كان متاحاً للخصم من دون رد قانوني مباشر؛ "
-                    f"نُقلت من {origin_square} إلى {result_square}."
-                )
+        if origin == frm and promotion:
+            lead = (
+                f"تُبعد القطعة الناتجة عن ترقية البيدق إلى {name} عن أخذ مباشر "
+                f"كان متاحاً للخصم من دون رد قانوني مباشر؛ "
+                f"ظهرت على {result_square} بعد الترقية."
+            )
+        elif castling_rook is not None and origin == castling_rook[0]:
+            lead = (
+                f"تُبعد {name} عن أخذ مباشر كان متاحاً للخصم من دون رد قانوني مباشر؛ "
+                f"نُقلت بالتبييت من {origin_square} إلى {result_square}."
+            )
+        elif origin == frm:
+            lead = (
+                f"تُبعد {name} عن أخذ مباشر كان متاحاً للخصم من دون رد قانوني مباشر؛ "
+                f"نُقلت من {origin_square} إلى {result_square}."
+            )
         elif not after_options:
             lead = (
                 f"تزيل النقلة تهديد أخذ مباشر كان يستهدف {name} على المربع {result_square}."
@@ -202,7 +209,7 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
             )
 
         reasons.append({
-            "code": "piece_saved" if origin == frm else "piece_defended",
+            "code": "piece_saved" if is_moved_piece else "piece_defended",
             "text": lead + " " + detail,
             "piece": expected_piece,
             "square": result_square,
