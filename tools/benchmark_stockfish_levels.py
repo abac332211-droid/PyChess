@@ -79,7 +79,7 @@ def play(level, anchor, sf_path, opening, line, py_white, sf_time, max_plies):
     try:
         sf=open_stockfish(sf_path,anchor)
         while True:
-            outcome=board.outcome(claim_draw=False)
+            outcome=board.outcome(claim_draw=True)
             if outcome is not None:
                 termination=outcome.termination.name.lower(); break
             if board.ply()>=max_plies:
@@ -134,7 +134,7 @@ def run(a):
     try: sf_id=probe.id.copy(); sf_options=sorted(probe.options)
     finally: probe.quit()
     rng=random.Random(a.seed); chosen=list(OPENINGS); rng.shuffle(chosen); chosen=chosen[:a.pairs]
-    report={"schema_version":1,"started_at_utc":datetime.now(timezone.utc).isoformat(),"completed_at_utc":None,"repository_commit":os.environ.get("GITHUB_SHA"),"experiment":"pychess_level_vs_stockfish19_anchors","environment":{"python":platform.python_version(),"platform":platform.platform(),"machine":platform.machine()},"pychess_profiles":{str(n):OPPONENT_PROFILES[n] for n in levels},"stockfish":{"identity":sf_id,"binary_sha256":sha256(a.stockfish),"release":"official Stockfish 19 tag sf_19","uci_options":sf_options},"protocol":{"opening_set":"legacy-openings-v1","pairs_per_configuration":a.pairs,"games_per_configuration":2*a.pairs,"color_swap":True,"pychess_search":"native depth/MultiPV profile; no book","stockfish_search":f"{a.move_time:.3f}s per move; Threads=1; Hash=32MB; no book","resource_caveat":"Not equal budgets: PyChess uses depth-limited profiles, Stockfish uses a fixed per-move time. Both search times are recorded.","stockfish_uci_elo":"1320..3190 are Stockfish-internal strength anchors, not human/FIDE ratings; full disables UCI_LimitStrength.","draw_policy":"automatic endings only; claimable draws not claimed","max_plies":a.max_plies,"ply_cap":"censored, not a draw; incomplete pair blocks verdict","bootstrap_resamples":BOOTSTRAPS,"bootstrap_unit":"two-game color-swapped opening pair"},"seed":a.seed,"opening_names":[n for n,_ in chosen],"configurations":[]}
+    report={"schema_version":1,"started_at_utc":datetime.now(timezone.utc).isoformat(),"completed_at_utc":None,"repository_commit":os.environ.get("GITHUB_SHA"),"experiment":"pychess_level_vs_stockfish19_anchors","environment":{"python":platform.python_version(),"platform":platform.platform(),"machine":platform.machine()},"pychess_profiles":{str(n):OPPONENT_PROFILES[n] for n in levels},"stockfish":{"identity":sf_id,"binary_sha256":sha256(a.stockfish),"release":"official Stockfish 19 tag sf_19","uci_options":sf_options},"protocol":{"opening_set":"legacy-openings-v1","pairs_per_configuration":a.pairs,"games_per_configuration":2*a.pairs,"color_swap":True,"pychess_search":"native depth/MultiPV profile; no book","stockfish_search":f"{a.move_time:.3f}s per move; Threads=1; Hash=32MB; no book","resource_caveat":"Not equal budgets: PyChess uses depth-limited profiles, Stockfish uses a fixed per-move time. Both search times are recorded.","stockfish_uci_elo":"1320..3190 are Stockfish-internal strength anchors, not human/FIDE ratings; full disables UCI_LimitStrength.","draw_policy":"automatic endings plus valid claimable threefold/fifty-move draws; no synthetic adjudication","max_plies":a.max_plies,"ply_cap":"censored, not a draw; incomplete pair blocks verdict","bootstrap_resamples":BOOTSTRAPS,"bootstrap_unit":"two-game color-swapped opening pair"},"seed":a.seed,"opening_names":[n for n,_ in chosen],"configurations":[]}
     pgn_path=a.output.with_suffix(".pgn"); pgn_path.parent.mkdir(parents=True,exist_ok=True); pgn_path.write_text("",encoding="utf-8")
     configs=[(n,e) for n in levels for e in anchors]
     for ci,(level,anchor) in enumerate(configs,1):
@@ -158,7 +158,7 @@ def main():
     p.add_argument("--stockfish",required=True); p.add_argument("--levels",default="1,2,3,4,5")
     p.add_argument("--stockfish-elo",default="1320,1600,1900,2200,2500,full")
     p.add_argument("--pairs",type=int,default=20); p.add_argument("--seed",type=int,default=20261221)
-    p.add_argument("--move-time",type=float,default=.25); p.add_argument("--max-plies",type=int,default=300)
+    p.add_argument("--move-time",type=float,default=.25); p.add_argument("--max-plies",type=int,default=500)
     p.add_argument("--output",type=Path,default=Path("artifacts/stockfish-level-benchmark.json")); a=p.parse_args()
     try: report=run(a)
     except (ValueError,RuntimeError,TimeoutError,chess.engine.EngineError) as e:
