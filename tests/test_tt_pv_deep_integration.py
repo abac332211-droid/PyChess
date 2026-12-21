@@ -305,5 +305,92 @@ class TestTTPVDeepIntegration(unittest.TestCase):
         )
 
 
+    def test_extract_pv_stops_before_revisiting_intermediate_hash(self):
+        root = Position()
+        first_move = uci_to_move(root, "e2e4")
+        self.assertIsNotNone(first_move)
+
+        line_position = clone_position(root)
+        line_position.make_move(first_move)
+        intermediate_hash = line_position.hash
+        self.assertNotEqual(intermediate_hash, root.hash)
+
+        tt = TranspositionTable(1)
+        # Black and White each move the same knight out and back. This is a
+        # legal four-ply loop returning to the non-root position after 1.e4.
+        # A valid-looking e7e5 continuation is seeded at that repeated node;
+        # extraction must stop before reading it.
+        tokens = ("g8f6", "g1f3", "f6g8", "f3g1", "e7e5")
+        cycle_moves = []
+        for index, token in enumerate(tokens):
+            move = uci_to_move(line_position, token)
+            self.assertIsNotNone(move, token)
+            ply = index + 1
+            tt.store(
+                transposition_key(line_position, ply),
+                len(tokens) - index,
+                0,
+                TT_EXACT,
+                move,
+                ply,
+            )
+            if index < len(tokens) - 1:
+                cycle_moves.append(move)
+                line_position.make_move(move)
+
+        self.assertEqual(line_position.hash, intermediate_hash)
+        self.assertIsNone(line_position.automatic_draw_status())
+
+        pv = Searcher(root, tt).extract_pv(
+            first_move=first_move, depth=6
+        )
+        self.assertEqual(
+            pv,
+            [first_move, *cycle_moves],
+            "PV extraction must stop on a repeated non-root position hash",
+        )
+
+    def test_repetition_context_is_built_from_legal_move_histories(self):
+        first = Position()
+        second = Position()
+
+        first_line = ("g1f3", "g8f6", "b1c3", "b8c6")
+        second_line = ("b1c3", "b8c6", "g1f3", "g8f6")
+
+        for position, line in ((first, first_line), (second, second_line)):
+            for token in line:
+                move = uci_to_move(position, token)
+                self.assertIsNotNone(move, token)
+                position.make_move(move)
+
+        # Both legal move orders reach the same board and rule-50 clock,
+        # while retaining different real reversible histories.
+        self.assertEqual(first.hash, second.hash)
+        self.assertEqual(first.halfmove, 4)
+        self.assertEqual(second.halfmove, 4)
+        self.assertNotEqual(first.history, second.history)
+        self.assertNotEqual(first.rep_context, second.rep_context)
+        self.assertNotEqual(
+            transposition_key(first, 0),
+            transposition_key(second, 0),
+            "TT keys must retain the legal path's repetition context",
+        )
+
+        # Cloning and make/unmake must preserve the history signature exactly.
+        clone = clone_position(first)
+        self.assertEqual(clone.rep_context, first.rep_context)
+        reversible_move = uci_to_move(first, "c3b5")
+        self.assertIsNotNone(reversible_move)
+        old_hash = first.hash
+        old_history = first.history[:]
+        old_context = first.rep_context
+        undo = first.make_move(reversible_move)
+        self.assertNotEqual(first.rep_context, old_context)
+        first.unmake_move(reversible_move, undo)
+        self.assertEqual(first.hash, old_hash)
+        self.assertEqual(first.history, old_history)
+        self.assertEqual(first.rep_context, old_context)
+
+
 if __name__ == "__main__":
     unittest.main()
