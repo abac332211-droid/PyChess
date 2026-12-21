@@ -9,6 +9,9 @@ import static org.junit.Assert.assertTrue;
 
 import android.os.Build;
 import android.security.NetworkSecurityPolicy;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import android.webkit.WebView;
 import android.webkit.WebViewRenderProcess;
 
@@ -501,6 +504,24 @@ public final class MainActivitySmokeTest {
         return false;
     }
 
+    private static boolean hasVisibleFailureMessage(View view) {
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (view.getVisibility() == View.VISIBLE
+                    && text != null
+                    && text.toString().startsWith("تعذّر تحميل واجهة الشطرنج.")) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                if (hasVisibleFailureMessage(group.getChildAt(index))) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean awaitRendererFailure(
             ActivityScenario<MainActivity> scenario,
             long timeout,
@@ -513,6 +534,7 @@ public final class MainActivitySmokeTest {
                 activity.getRendererRestartCount() == 1
                 && activity.getGameWebView() == null
                 && activity.getPageLoadError() != null
+                && hasVisibleFailureMessage(activity.getWindow().getDecorView())
             ));
             if (Boolean.TRUE.equals(failed.get())) return true;
             Thread.sleep(250);
