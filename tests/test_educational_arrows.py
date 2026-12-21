@@ -690,6 +690,45 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertIn("ترقية البيدق", promoted[0]["text"])
         self.assertIn("الوزير", promoted[0]["text"])
 
+    def test_black_castling_tracks_the_rook_moved_from_h8_to_f8(self):
+        position = Position(
+            "4k2r/8/8/8/8/8/8/4K2R b k - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e8g8")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        rook_reasons = [
+            item for item in reasons
+            if item["square"] == "f8" and item["piece"] == "r"
+        ]
+        self.assertTrue(rook_reasons, reasons)
+        self.assertEqual(rook_reasons[0]["code"], "piece_defended")
+        self.assertIn("القلعة", rook_reasons[0]["text"])
+
+    def test_black_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
+        position = Position(
+            "7k/8/8/7K/8/8/p7/R7 b - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "a2a1q")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        promoted = [
+            item for item in reasons
+            if item["square"] == "a1" and item["piece"] == "q"
+        ]
+        self.assertTrue(promoted, reasons)
+        self.assertEqual(promoted[0]["code"], "piece_saved")
+        self.assertIn("ترقية البيدق", promoted[0]["text"])
+        self.assertIn("الوزير", promoted[0]["text"])
+
     def test_black_checkmate_and_mate_evaluation_are_explained(self):
         position = Position(
             "8/8/8/8/8/5k2/5q2/7K b - - 0 1",
