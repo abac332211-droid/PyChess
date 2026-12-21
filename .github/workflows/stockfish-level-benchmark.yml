@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: stockfish-level-benchmark-\${{ github.ref }}
+  group: stockfish-level-benchmark-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -53,14 +53,14 @@ jobs:
         run: |
           python tools/benchmark_stockfish_levels.py \
             --stockfish "$STOCKFISH_BIN" \
-            --pairs "\${{ inputs.pairs }}" \
-            --move-time "\${{ inputs.move_time }}" \
+            --pairs "${{ inputs.pairs }}" \
+            --move-time "${{ inputs.move_time }}" \
             --output artifacts/stockfish-level-benchmark.json
       - name: Upload JSON and PGN
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stockfish-level-benchmark-\${{ github.run_id }}
+          name: stockfish-level-benchmark-${{ github.run_id }}
           path: |
             artifacts/stockfish-level-benchmark.json
             artifacts/stockfish-level-benchmark.pgn
