@@ -202,15 +202,16 @@ class TestTTAndPVDeepIntegration(unittest.TestCase):
 
         pv = Searcher(root, tt).extract_pv(first_move=first, depth=4)
 
-        self.assertEqual(
-            pv,
-            [
-                first,
-                uci_to_move(Position("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"), "g1f3"),
-                uci_to_move(Position("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"), "g1f3"),
-                uci_to_move(Position("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"), "f1b5"),
-            ][:4],
-        )
+        expected = [first]
+        expected_position = clone_position(root)
+        expected_position.make_move(first)
+        for token in continuation[:3]:
+            expected_move = uci_to_move(expected_position, token)
+            self.assertIsNotNone(expected_move)
+            expected.append(expected_move)
+            expected_position.make_move(expected_move)
+
+        self.assertEqual(pv, expected)
         self.assertEqual(len(pv), 4)
         self.assertEqual(root.to_fen(), Position().to_fen())
 
