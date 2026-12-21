@@ -50,7 +50,7 @@ jobs:
           echo "9defc0d4e55d49c65a6d042f3e571a39fcea499ade6dbe741b53b8c65e03611f  /tmp/sf19.tar.gz" | sha256sum --check
           mkdir -p /tmp/sf19
           tar -xzf /tmp/sf19.tar.gz -C /tmp/sf19
-          BIN="$(find /tmp/sf19 -type f -name stockfish -perm -u+x | head -n 1)"
+          BIN="$(find /tmp/sf19 -type f -name 'stockfish*' -perm -u+x | head -n 1)"
           test -n "$BIN"
           chmod +x "$BIN"
           echo "STOCKFISH_BIN=$BIN" >> "$GITHUB_ENV"
