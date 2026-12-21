@@ -148,6 +148,50 @@ public final class MainActivitySmokeTest {
             assertNotNull("Initial WebView was not created after the embedded host became ready",
                 retainedWebView.get());
 
+            // A main-frame HTTP error may be followed by onPageFinished on some
+            // WebView versions. The failure UI must remain visible until a new
+            // navigation starts, then the normal app page must recover.
+            scenario.onActivity(currentActivity -> currentActivity.getGameWebView().loadUrl(
+                "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__"
+            ));
+            AtomicReference<Boolean> mainFrameFailureVisible = new AtomicReference<>(false);
+            long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < failureDeadline
+                    && !Boolean.TRUE.equals(mainFrameFailureVisible.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView failedView = currentActivity.getGameWebView();
+                    mainFrameFailureVisible.set(
+                        currentActivity.getPageLoadError() != null
+                        && failedView != null
+                        && failedView.getVisibility() == View.GONE
+                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                    );
+                });
+                if (!Boolean.TRUE.equals(mainFrameFailureVisible.get())) Thread.sleep(250);
+            }
+            assertTrue(
+                "Main-frame HTTP failure was hidden or cleared by a late page-finished callback",
+                Boolean.TRUE.equals(mainFrameFailureVisible.get())
+            );
+
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
+                failedView.setVisibility(View.VISIBLE);
+                failedView.loadUrl("http://127.0.0.1:" + MainActivity.SERVER_PORT + "/");
+            });
+            AtomicReference<Boolean> pageRestored = new AtomicReference<>(false);
+            long restoreDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (System.nanoTime() < restoreDeadline && !Boolean.TRUE.equals(pageRestored.get())) {
+                scenario.onActivity(currentActivity -> pageRestored.set(
+                    currentActivity.isPageLoaded() && currentActivity.getPageLoadError() == null
+                ));
+                if (!Boolean.TRUE.equals(pageRestored.get())) Thread.sleep(250);
+            }
+            assertTrue("The Arabic app page did not recover after the main-frame HTTP error",
+                Boolean.TRUE.equals(pageRestored.get()));
+            scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
+
             AtomicReference<String> result = new AtomicReference<>(null);
             activity.runOnUiThread(() -> {
                 WebView activeWebView = activity.getGameWebView();
