@@ -3,9 +3,12 @@
 import unittest
 from unittest.mock import patch
 
-from pychess_engine.position import Position, clone_position, uci_to_move
+from pychess_engine.position import (
+    Position, clone_position, repetition_context_reset,
+    repetition_context_step, uci_to_move,
+)
 from pychess_engine.search import SearchConfig, Searcher, transposition_key
-from pychess_engine.tt import TT_EXACT, TranspositionTable
+from pychess_engine.tt import TT_EXACT, TT_LOWER, TT_UPPER, TranspositionTable
 
 
 class RecordingSearcher(Searcher):
@@ -23,10 +26,28 @@ class AspirationRecordingSearcher(RecordingSearcher):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.aspiration_depths = []
+        self.active_aspiration_depth = None
+        self.lmr_reduced_calls = 0
 
     def _aspiration(self, depth):
         self.aspiration_depths.append(depth)
-        return super()._aspiration(depth)
+        previous_depth = self.active_aspiration_depth
+        self.active_aspiration_depth = depth
+        try:
+            return super()._aspiration(depth)
+        finally:
+            self.active_aspiration_depth = previous_depth
+
+    def negamax(self, depth, alpha, beta, ply, can_null=True):
+        # At root depth 4, a depth-3 child searched with PVS+LMR reaches
+        # depth 1 at ply 2 only when a quiet move receives the LMR reduction.
+        if (
+            self.active_aspiration_depth == 4
+            and ply == 2
+            and depth == 1
+        ):
+            self.lmr_reduced_calls += 1
+        return super().negamax(depth, alpha, beta, ply, can_null)
 
 
 class TestTTPVDeepIntegration(unittest.TestCase):
@@ -83,7 +104,7 @@ class TestTTPVDeepIntegration(unittest.TestCase):
             use_tt=True,
             use_quiesce=False,
             use_null_move=False,
-            use_lmr=False,
+            use_lmr=True,
             use_pvs=True,
             use_aspiration=True,
             use_killers_history=False,
@@ -98,6 +119,11 @@ class TestTTPVDeepIntegration(unittest.TestCase):
             4,
             searcher.aspiration_depths,
             "MultiPV's first line at depth 4 must pass through aspiration",
+        )
+        self.assertGreater(
+            searcher.lmr_reduced_calls,
+            0,
+            "The depth-4 aspiration search must execute at least one real LMR reduction",
         )
         depth_four = [
             lines for depth, lines in searcher.published_iterations
@@ -177,6 +203,97 @@ class TestTTPVDeepIntegration(unittest.TestCase):
         for _score, pv in completed_lines:
             self.assertTrue(pv)
             self.assertIn(pv[0], root.legal_moves())
+
+    def test_tt_bound_moves_are_ordering_hints_not_pv_provenance(self):
+        root = Position()
+        first = uci_to_move(root, "g1f3")
+        self.assertIsNotNone(first)
+        child = clone_position(root)
+        child.make_move(first)
+        continuation = child.legal_moves()[0]
+        key = transposition_key(child, 1)
+
+        for flag in (TT_EXACT, TT_LOWER, TT_UPPER):
+            with self.subTest(flag=flag):
+                tt = TranspositionTable(1)
+                tt.store(key, 1, 0, flag, continuation, 1)
+
+                # All three entries may retain a move for ordering. Only an
+                # exact entry may authorize that move as a PV continuation.
+                self.assertEqual(tt.get_move(key), continuation)
+                pv = Searcher(root, tt).extract_pv(
+                    first_move=first, depth=2
+                )
+                if flag == TT_EXACT:
+                    self.assertEqual(pv, [first, continuation])
+                else:
+                    self.assertEqual(
+                        pv,
+                        [first],
+                        "A LOWER/UPPER move must not leak into the trusted PV",
+                    )
+
+    def test_tt_pv_isolated_between_distinct_deep_repetition_contexts(self):
+        root_hash = Position().hash
+        first = Position()
+        second = Position()
+        first.halfmove = second.halfmove = 4
+
+        # Same current board and same multiset of prior hashes, but the prior
+        # occurrence of the current position is at a different reversible
+        # distance. The second history is a search repetition at ply 2.
+        first.history = [root_hash, 0x101, 0x202, 0x303, root_hash]
+        second.history = [0x101, 0x202, root_hash, 0x303, root_hash]
+
+        def set_context(position):
+            context = repetition_context_reset(position.history[0])
+            for position_hash in position.history[1:]:
+                context = repetition_context_step(context, position_hash)
+            position.rep_context = context
+
+        set_context(first)
+        set_context(second)
+        self.assertEqual(first.hash, second.hash)
+        self.assertEqual(first.halfmove, second.halfmove)
+        self.assertEqual(
+            sorted(first.history[:-1]), sorted(second.history[:-1])
+        )
+        self.assertFalse(first.is_search_repetition(2))
+        self.assertTrue(second.is_search_repetition(2))
+
+        first_move = uci_to_move(first, "g1f3")
+        second_move = uci_to_move(second, "g1f3")
+        self.assertIsNotNone(first_move)
+        self.assertEqual(first_move, second_move)
+
+        first_child = clone_position(first)
+        second_child = clone_position(second)
+        first_child.make_move(first_move)
+        second_child.make_move(second_move)
+        first_key = transposition_key(first_child, 1)
+        second_key = transposition_key(second_child, 1)
+        self.assertNotEqual(
+            first_key,
+            second_key,
+            "Different reversible-history contexts must not share a TT PV key",
+        )
+
+        continuation = first_child.legal_moves()[0]
+        tt = TranspositionTable(1)
+        tt.store(first_key, 1, 0, TT_EXACT, continuation, 1)
+
+        first_pv = Searcher(first, tt).extract_pv(
+            first_move=first_move, depth=2
+        )
+        second_pv = Searcher(second, tt).extract_pv(
+            first_move=second_move, depth=2
+        )
+        self.assertEqual(first_pv, [first_move, continuation])
+        self.assertEqual(
+            second_pv,
+            [second_move],
+            "A trusted PV from a different repetition history must not be reused",
+        )
 
 
 if __name__ == "__main__":
