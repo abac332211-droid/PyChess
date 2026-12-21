@@ -180,6 +180,14 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 currentPageUrl = url == null ? "" : url;
+                if (pageLoadError != null) {
+                    // Some WebView versions call onPageFinished after a main-frame
+                    // error. Do not let that late callback erase the visible failure.
+                    pageLoaded = false;
+                    Log.w(TAG, "webview:onPageFinished ignored after main-frame error url="
+                            + currentPageUrl + " error=" + pageLoadError);
+                    return;
+                }
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
                 Log.i(TAG, "webview:onPageFinished url=" + currentPageUrl
                         + " pageLoaded=" + pageLoaded + " progress=" + pageProgress);
@@ -201,6 +209,7 @@ public final class MainActivity extends Activity {
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
+                    pageLoaded = false;
                     cancelRendererRecoveryTimeout();
                     showWebViewFailure(pageLoadError);
                 }
@@ -216,6 +225,7 @@ public final class MainActivity extends Activity {
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
+                    pageLoaded = false;
                     cancelRendererRecoveryTimeout();
                     showWebViewFailure(pageLoadError);
                 }
@@ -362,6 +372,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showWebViewFailure(String message) {
+        pageLoaded = false;
         // A failed WebView can otherwise cover the diagnostic TextView because
         // it is added after the loading views. Hide it and explicitly raise the
         // failure UI above every remaining child in the root container.
