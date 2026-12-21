@@ -31,7 +31,10 @@ Automatic chess endings and valid claimable threefold/fifty-move draws are
 honored using the rules library's claim-draw adjudication; no synthetic result is
 assigned. The default 500-ply safety cap is censored, never scored as a draw;
 any incomplete opening pair blocks a strength verdict. Results include paired bootstrap 95%
-intervals, Wilson intervals, exact sign tests, UCI move lists, final FENs and PGN.
+intervals, Wilson intervals, exact sign tests, UCI move lists, final FENs and PGN. Schema v2
+also records per-move PyChess and Stockfish depth, nodes, NPS, elapsed search time,
+stop reason, and MultiPV completeness where the engine reports those fields. Weighted
+NPS is reported as a diagnostic only; it is not a cross-engine strength comparison.
 
 Stockfish documents that UCI_Elo only applies with UCI_LimitStrength enabled
 and takes precedence over Skill Level. These are Stockfish-internal engine
