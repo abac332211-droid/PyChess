@@ -56,6 +56,9 @@ public final class MainActivity extends Activity {
     private volatile boolean hostStarted = false;
     private volatile String startupError = null;
     private volatile String pageLoadError = null;
+    // Retain the URL of a failed main-frame navigation so a delayed
+    // onPageFinished callback cannot be mistaken for a later navigation.
+    private volatile String failedMainFrameUrl = "";
     private volatile String pageConsoleError = null;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
@@ -170,7 +173,9 @@ public final class MainActivity extends Activity {
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
-                pageLoadError = null;
+                if (!currentPageUrl.equals(failedMainFrameUrl)) {
+                    pageLoadError = null;
+                }
                 Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
             }
 
@@ -180,6 +185,12 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 currentPageUrl = url == null ? "" : url;
+                if (currentPageUrl.equals(failedMainFrameUrl)) {
+                    pageLoaded = false;
+                    Log.w(TAG, "webview:onPageFinished ignored for failed URL url="
+                            + currentPageUrl);
+                    return;
+                }
                 if (pageLoadError != null) {
                     // Some WebView versions call onPageFinished after a main-frame
                     // error. Do not let that late callback erase the visible failure.
@@ -206,6 +217,7 @@ public final class MainActivity extends Activity {
                     WebResourceError error
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
+                    failedMainFrameUrl = request.getUrl().toString();
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
@@ -222,6 +234,7 @@ public final class MainActivity extends Activity {
                     android.webkit.WebResourceResponse response
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
+                    failedMainFrameUrl = request.getUrl().toString();
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
