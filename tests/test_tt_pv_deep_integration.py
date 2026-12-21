@@ -459,7 +459,10 @@ class TestTTPVDeepIntegration(unittest.TestCase):
 
         # Depth 5 gives null-move pruning a depth-3 interior node while
         # retaining the explicit depth-4 LMR/aspiration coverage.
-        best, best_pv = searcher.search_with_pv(max_depth=5, silent=False)
+        # A fixed positive evaluation makes the narrow PVS window at an
+        # interior node deterministic enough to exercise null-move pruning.
+        with patch.object(Position, "evaluate", lambda _position: 100):
+            best, best_pv = searcher.search_with_pv(max_depth=5, silent=False)
 
         self.assertIn(4, searcher.aspiration_depths)
         self.assertGreater(
