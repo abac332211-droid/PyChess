@@ -15,8 +15,11 @@ Android performance, or release certification.
 
 ## Matrix and protocol
 Each PyChess level (1–5) plays six Stockfish anchors: UCI_Elo 1320, 1600, 1900,
-2200, 2500, and full strength. Limited anchors enable UCI_LimitStrength and set
-UCI_Elo; the full-strength anchor disables UCI_LimitStrength. Each configuration
+2200, 2500, and full strength. Limited anchors explicitly enable UCI_LimitStrength and set UCI_Elo; the
+full-strength anchor explicitly sends UCI_LimitStrength=false. The standard UCI
+protocol has no option read-back command: the harness sends the exact settings,
+waits for the engine's ready response, and records the requested configuration
+in each game record. Each configuration
 uses 20 distinct openings by default, each played twice with colors reversed:
 40 games per configuration, 30 configurations, 1,200 games total.
 
@@ -30,7 +33,9 @@ engine-speed test.
 Automatic chess endings and valid claimable threefold/fifty-move draws are
 honored using the rules library's claim-draw adjudication; no synthetic result is
 assigned. The default 500-ply safety cap is censored, never scored as a draw;
-any incomplete opening pair blocks a strength verdict. Results include paired bootstrap 95%
+any incomplete opening pair blocks a strength verdict. The CI smoke run also executes unit tests for checkmate winner/color mapping,
+draws, PGN result tags, illegal-move rejection, engine cleanup, and explicit
+Stockfish UCI configuration before launching games. Results include paired bootstrap 95%
 intervals, Wilson intervals, exact sign tests, UCI move lists, final FENs and PGN. Schema v2
 also records per-move PyChess and Stockfish depth, nodes, NPS, elapsed search time,
 stop reason, and MultiPV completeness where the engine reports those fields. Weighted
