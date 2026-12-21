@@ -713,10 +713,10 @@ class EducationalArrowsTests(unittest.TestCase):
 
     def test_black_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
         position = Position(
-            "7k/8/8/7K/8/8/p7/R7 b - - 0 1",
+            "8/R7/7K/8/7k/8/p1bN4/1R6 b - - 0 1",
             strict_fen=True,
         )
-        move = uci_to_move(position, "a2a1q")
+        move = uci_to_move(position, "a2b1q")
         self.assertIsNotNone(move)
         after = clone_position(position)
         after.make_move(move)
@@ -724,7 +724,7 @@ class EducationalArrowsTests(unittest.TestCase):
         reasons = _protection_reasons(position, move, after)
         promoted = [
             item for item in reasons
-            if item["square"] == "a1" and item["piece"] == "q"
+            if item["square"] == "b1" and item["piece"] == "q"
         ]
         self.assertTrue(promoted, reasons)
         self.assertEqual(promoted[0]["code"], "piece_saved")
