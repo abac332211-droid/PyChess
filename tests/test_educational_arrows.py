@@ -212,6 +212,25 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(args, (START, 3, None, 1, 7))
         self.assertEqual(kwargs, {"history": None, "start_fen": None})
 
+    def test_opponent_level_full_root_search_runs_against_real_uci_engine(self):
+        bridge = EngineBridge()
+        try:
+            result = bridge.best_move_analysis_for_level(START, level=3)
+        finally:
+            bridge.close()
+
+        legal = {
+            move_to_uci(move)
+            for move in Position(START, strict_fen=True).legal_moves()
+        }
+        self.assertIn(result["move"], legal)
+        self.assertIn(result["bestmove"], legal)
+        self.assertTrue(result["multipv_complete"], result)
+        self.assertEqual(result["depth"], 3)
+        self.assertGreater(result["nodes"], 0)
+        self.assertGreater(result["nps"], 0)
+        self.assertGreaterEqual(result["elapsedMs"], 0)
+
     def test_selected_piece_facts_keep_history_for_fivefold_draw_detection(self):
         history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3 + ["g1f3", "g8f6", "f3g1"]
         position = Position(START, strict_fen=True)
