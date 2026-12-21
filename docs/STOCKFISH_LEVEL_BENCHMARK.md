@@ -27,9 +27,10 @@ Stockfish is time-limited. Search times are recorded. Therefore this is
 cross-play against a controlled external opponent ladder, not a normalized
 engine-speed test.
 
-Automatic chess endings are honored. Claimable threefold/fifty-move draws are
-not claimed. The 300-ply cap is censored, never scored as a draw; any incomplete
-opening pair blocks a strength verdict. Results include paired bootstrap 95%
+Automatic chess endings and valid claimable threefold/fifty-move draws are
+honored using the rules library's claim-draw adjudication; no synthetic result is
+assigned. The default 500-ply safety cap is censored, never scored as a draw;
+any incomplete opening pair blocks a strength verdict. Results include paired bootstrap 95%
 intervals, Wilson intervals, exact sign tests, UCI move lists, final FENs and PGN.
 
 Stockfish documents that UCI_Elo only applies with UCI_LimitStrength enabled
