@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "tools/benchmark_stockfish_levels.py"
+      - "tests/test_stockfish_level_benchmark.py"
       - "docs/STOCKFISH_LEVEL_BENCHMARK.md"
       - ".github/workflows/stockfish-level-benchmark.yml"
   workflow_dispatch:
@@ -56,7 +57,9 @@ jobs:
           echo "STOCKFISH_BIN=$BIN" >> "$GITHUB_ENV"
           sha256sum "$BIN"
       - name: Compile
-        run: python -m compileall -q educational_arrows pychess_engine tools/benchmark_opponent_strength.py tools/benchmark_stockfish_levels.py
+        run: python -m compileall -q educational_arrows pychess_engine tools/benchmark_opponent_strength.py tools/benchmark_stockfish_levels.py tests/test_stockfish_level_benchmark.py
+      - name: Test benchmark adjudication and UCI configuration
+        run: python -m unittest discover -s tests -p 'test_stockfish_level_benchmark.py' -v
       - name: Run paired cross-play matrix
         run: |
           python tools/benchmark_stockfish_levels.py \
