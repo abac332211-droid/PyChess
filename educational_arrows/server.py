@@ -346,6 +346,8 @@ class EngineBridge:
         self.state_lock = threading.Lock()
         self.generation = 0
         self.busy = False
+        # Once set, shutdown is permanent for this bridge instance.
+        self.shutting_down = False
         self.reader_thread = None
         self._session_counter = 0
         self.session = None
@@ -482,39 +484,51 @@ class EngineBridge:
                 self.busy = False
 
     def _ensure_started(self):
-        session = self.session
-        if session is not None and session["process"].poll() is None and session.get("ready"):
-            return session
+        # search_lock serializes lifecycle operations. state_lock also makes
+        # the shutdown check and Popen call one atomic lifecycle decision.
+        with self.state_lock:
+            if self.shutting_down:
+                raise RuntimeError("UCI engine bridge is shutting down")
+            session = self.session
+            if session is not None and session["process"].poll() is None and session.get("ready"):
+                return session
+
         if session is not None:
             self._shutdown_session(session)
+
         try:
-            proc = subprocess.Popen(
-                [sys.executable, "-u", str(self.engine_path)],
-                cwd=str(ROOT),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                bufsize=1,
-            )
+            # Keep state_lock across Popen and session publication. close()
+            # cannot commit shutdown between this check and process creation.
+            with self.state_lock:
+                if self.shutting_down:
+                    raise RuntimeError("UCI engine bridge is shutting down")
+                proc = subprocess.Popen(
+                    [sys.executable, "-u", str(self.engine_path)],
+                    cwd=str(ROOT),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    bufsize=1,
+                )
+                self._session_counter += 1
+                process_id = self._session_counter
+                output_queue = queue.Queue()
+                session = {
+                    "process_id": process_id,
+                    "process": proc,
+                    "output_queue": output_queue,
+                    "ready": False,
+                    "reader_thread": None,
+                    "active_search_id": None,
+                }
+                self.session = session
+                self.process = proc
+                self.output_queue = output_queue
         except OSError as exc:
             raise RuntimeError("Failed to start UCI engine process") from exc
-        with self.state_lock:
-            self._session_counter += 1
-            process_id = self._session_counter
-            output_queue = queue.Queue()
-            session = {
-                "process_id": process_id,
-                "process": proc,
-                "output_queue": output_queue,
-                "ready": False,
-                "reader_thread": None,
-                "active_search_id": None,
-            }
-            self.session = session
-            self.process = proc
-            self.output_queue = output_queue
+
         reader = threading.Thread(
             target=self._pump_stdout,
             args=(proc, process_id, output_queue),
@@ -547,6 +561,7 @@ class EngineBridge:
                     or not self.busy
                     or self.active_search_id != search_id
                     or session["process"].poll() is not None
+                    or session["process"].stdin is None
                 ):
                     return False
                 proc = session["process"]
@@ -562,6 +577,8 @@ class EngineBridge:
     def invalidate(self, search_id: int | None = None) -> int:
         """Invalidate current work, or only the explicitly named pending/active search."""
         with self.state_lock:
+            if self.shutting_down:
+                return self.generation
             if search_id is not None:
                 # Generation is also assigned to searches waiting for search_lock
                 # or process startup. A stale ID can never invalidate a newer one.
@@ -587,6 +604,8 @@ class EngineBridge:
             raise ValueError("requestId must be a non-empty integer or string")
         key = (client_id, str(request_id))
         with self.state_lock:
+            if self.shutting_down:
+                raise RuntimeError("UCI engine bridge is shutting down")
             # Cancellation may arrive before the analysis HTTP handler is
             # scheduled. Consume the tombstone without touching a newer search.
             if key in self.cancelled_request_ids:
@@ -618,7 +637,15 @@ class EngineBridge:
         return {"cancelled": token != generation, "stale": token == generation, "generation": token}
 
     def _begin_request(self) -> int:
-        return self.invalidate()
+        with self.state_lock:
+            if self.shutting_down:
+                raise RuntimeError("UCI engine bridge is shutting down")
+            self.generation += 1
+            token = self.generation
+            target = self.active_search_id
+        if target is not None:
+            self._send_stop_if_active(target)
+        return token
 
     def token_is_current(self, token: int) -> bool:
         with self.state_lock:
@@ -1062,9 +1089,16 @@ class EngineBridge:
         return analysis.get("move")
 
     def close(self):
-        # Invalidate first; if a search owns the protocol, it alone consumes
-        # bestmove/readyok. Waiting for search_lock prevents a second reader.
-        self.invalidate()
+        # Publish terminal state before waiting for a search. Never hold
+        # state_lock while acquiring search_lock (documented lock order).
+        with self.state_lock:
+            self.shutting_down = True
+            self.generation += 1
+            target = self.active_search_id
+
+        if target is not None:
+            self._send_stop_if_active(target)
+
         with self.search_lock:
             with self.state_lock:
                 session = self.session

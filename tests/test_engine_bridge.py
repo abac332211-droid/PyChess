@@ -484,5 +484,122 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertIsNone(self.bridge.process)
 
 
+    def test_stop_with_missing_stdin_fails_safely_and_close_reaps_child(self):
+        session = self.bridge._ensure_started()
+        process = session["process"]
+        process.stdin.close()
+        process.stdin = None
+        with self.bridge.state_lock:
+            self.bridge.busy = True
+            self.bridge.active_search_id = 4242
+            session["active_search_id"] = 4242
+
+        self.assertFalse(self.bridge._send_stop_if_active(4242))
+        self.assertFalse(self.bridge.shutting_down)
+        self.bridge.close()
+        self.assertTrue(self.bridge.shutting_down)
+        self.assertIsNotNone(process.poll())
+        self.assertIsNone(self.bridge.session)
+        self.assertIsNone(self.bridge.process)
+
+    def test_close_linearizes_with_blocked_popen_and_prevents_late_spawn(self):
+        real_popen = __import__("subprocess").Popen
+        popen_entered, release_popen, close_called = (
+            threading.Event(), threading.Event(), threading.Event()
+        )
+        events, spawned, errors, output = [], [], [], []
+        token = self.bridge._begin_request()
+
+        def blocked_popen(*args, **kwargs):
+            events.append("popen-enter")
+            popen_entered.set()
+            if not release_popen.wait(timeout=3.0):
+                raise RuntimeError("test did not release Popen barrier")
+            process = real_popen(*args, **kwargs)
+            spawned.append(process)
+            events.append("popen-return")
+            return process
+
+        def run_close():
+            events.append("close-called")
+            close_called.set()
+            try:
+                self.bridge.close()
+            except Exception as exc:
+                errors.append(exc)
+            events.append("close-return")
+
+        with patch("educational_arrows.server.subprocess.Popen", side_effect=blocked_popen):
+            search = threading.Thread(target=self.run_search_thread, args=(token, output, errors), daemon=True)
+            search.start()
+            self.assertTrue(popen_entered.wait(timeout=2.0), "Popen barrier was not reached")
+            closer = threading.Thread(target=run_close, daemon=True)
+            closer.start()
+            self.assertTrue(close_called.wait(timeout=1.0))
+            time.sleep(0.03)
+            self.assertFalse(self.bridge.shutting_down)
+            release_popen.set()
+            closer.join(timeout=4.0)
+            search.join(timeout=4.0)
+
+        self.assertFalse(closer.is_alive(), "close() did not finish")
+        self.assertFalse(search.is_alive(), "search handler did not finish")
+        self.assertFalse(errors, errors)
+        self.assertEqual(len(spawned), 1)
+        self.assertLess(events.index("popen-return"), events.index("close-return"), events)
+        self.assertTrue(self.bridge.shutting_down)
+        self.assertIsNotNone(spawned[0].poll(), "child survived completed close()")
+        self.assertIsNone(self.bridge.session)
+        self.assertIsNone(self.bridge.process)
+        with self.assertRaises(RuntimeError):
+            self.bridge._begin_request()
+        with patch("educational_arrows.server.subprocess.Popen") as late_popen:
+            with self.assertRaises(RuntimeError):
+                self.bridge._ensure_started()
+            late_popen.assert_not_called()
+
+    def test_request_waiting_for_search_lock_cannot_spawn_after_shutdown(self):
+        self.bridge.search_lock.acquire()
+        token = self.bridge._begin_request()
+        output, errors, spawn_calls = [], [], []
+        try:
+            with patch(
+                "educational_arrows.server.subprocess.Popen",
+                side_effect=lambda *args, **kwargs: spawn_calls.append((args, kwargs)),
+            ):
+                search = threading.Thread(target=self.run_search_thread, args=(token, output, errors), daemon=True)
+                search.start()
+                closer = threading.Thread(target=self.bridge.close, daemon=True)
+                closer.start()
+                deadline = time.monotonic() + 1.0
+                while not self.bridge.shutting_down and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertTrue(self.bridge.shutting_down)
+                self.bridge.search_lock.release()
+                search.join(timeout=2.0)
+                closer.join(timeout=2.0)
+                self.assertFalse(search.is_alive())
+                self.assertFalse(closer.is_alive())
+                self.assertFalse(errors, errors)
+                self.assertEqual(spawn_calls, [])
+                self.assertEqual(output[0][2], "0000")
+        finally:
+            if self.bridge.search_lock.locked():
+                self.bridge.search_lock.release()
+
+    def test_shutdown_is_permanent_and_close_is_idempotent(self):
+        self.bridge.close()
+        self.bridge.close()
+        self.assertTrue(self.bridge.shutting_down)
+        with self.assertRaises(RuntimeError):
+            self.bridge._begin_request()
+        with self.assertRaises(RuntimeError):
+            self.bridge._begin_client_request("browser", "after-close")
+        with patch("educational_arrows.server.subprocess.Popen") as late_popen:
+            with self.assertRaises(RuntimeError):
+                self.bridge._ensure_started()
+            late_popen.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
