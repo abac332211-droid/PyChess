@@ -222,7 +222,12 @@ def stop_active_search(engine, superseded=False):
         raise SearchStopTimeout("search worker cannot synchronously join itself")
 
     deadline = time.monotonic() + UCI_STOP_TIMEOUT_SECONDS
-    if thread is not None:
+    if thread is None or thread.ident is None:
+        # A registered searcher without a started worker cannot signal its own
+        # completion. Never join an unstarted Thread: join() raises RuntimeError.
+        old.search_completed_event.set()
+        old.done_event.set()
+    else:
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
             old.request_stop(superseded=True)
@@ -304,7 +309,32 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
 
     t = threading.Thread(target=run, daemon=True)
     searcher.thread = t
-    t.start()
+    start_error = None
+    with engine.lock:
+        # Publish and start atomically with respect to stop_active_search() and
+        # ponderhit. No other command can observe an unstarted active worker.
+        engine.active_searcher = searcher
+        try:
+            t.start()
+        except Exception as exc:
+            if engine.active_searcher is searcher:
+                engine.active_searcher = None
+            searcher.request_stop(superseded=True)
+            searcher.search_completed_event.set()
+            searcher.done_event.set()
+            start_error = exc
+
+    if start_error is not None:
+        # A failed Thread.start() must complete the UCI request safely and leave
+        # the engine reusable; no worker exists to produce bestmove.
+        print(
+            f"info string search failed: {type(start_error).__name__}: {start_error}",
+            file=error_stream,
+        )
+        print("info string no evaluation is available", file=output_stream)
+        print("bestmove 0000", file=output_stream)
+        output_stream.flush()
+        return None
     return searcher
 
 

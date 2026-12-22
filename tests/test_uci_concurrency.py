@@ -496,3 +496,44 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertIn("clamping", errors.getvalue())
         with self.assertRaisesRegex(ValueError, "Move Overhead"):
             parse_go(Position(), "go movetime 1000".split(), move_overhead_ms=5001)
+
+    def test_thread_start_failure_rolls_back_search_and_allows_retry(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        failed_output, failed_errors = io.StringIO(), io.StringIO()
+
+        with patch(
+            "pychess_engine.uci.threading.Thread.start",
+            side_effect=RuntimeError("injected thread-start failure"),
+        ):
+            result = handle_go(
+                engine,
+                pos,
+                parse_go(pos, "go depth 1".split()),
+                output_stream=failed_output,
+                error_stream=failed_errors,
+            )
+
+        self.assertIsNone(result)
+        self.assertIsNone(engine.active_searcher)
+        self.assertIn("injected thread-start failure", failed_errors.getvalue())
+        self.assertIn("info string no evaluation is available", failed_output.getvalue())
+        self.assertIn("bestmove 0000", failed_output.getvalue())
+
+        # The failed request must not poison the engine or block a later go.
+        retry_output = io.StringIO()
+        retry = handle_go(
+            engine,
+            pos,
+            parse_go(pos, "go depth 1".split()),
+            output_stream=retry_output,
+            error_stream=io.StringIO(),
+        )
+        self.assertIsNotNone(retry)
+        self.assertTrue(retry.done_event.wait(timeout=3.0))
+        stop_active_search(engine, superseded=True)
+        self.assertFalse(retry.thread.is_alive())
+        self.assertIsNone(engine.active_searcher)
+        self.assertTrue(any(line.startswith("bestmove ") for line in retry_output.getvalue().splitlines()))
+

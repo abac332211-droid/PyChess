@@ -11,7 +11,17 @@ PERFT_SUITE = [
 ]
 
 
+def _validate_depth(depth, minimum):
+    if isinstance(depth, bool) or not isinstance(depth, int):
+        raise TypeError("depth must be an integer")
+    if depth < minimum:
+        if minimum == 0:
+            raise ValueError("depth must be a non-negative integer")
+        raise ValueError("depth must be an integer greater than or equal to 1")
+
+
 def perft(pos, depth):
+    _validate_depth(depth, minimum=0)
     if depth == 0:
         return 1
     moves = pos.legal_moves()
@@ -26,6 +36,7 @@ def perft(pos, depth):
 
 
 def perft_divide(pos, depth):
+    _validate_depth(depth, minimum=1)
     results, total = {}, 0
     for m in pos.legal_moves():
         undo = pos.make_move(m)
