@@ -108,17 +108,20 @@ class TestExtendedPerftAndMoveLegality(unittest.TestCase):
 
 
 class TestDeadPositionBoundaries(unittest.TestCase):
-    def test_same_colour_bishops_on_both_sides_are_dead(self):
+    def test_same_colour_bishop_only_position_is_recognized_as_dead(self):
         position = Position("7k/8/8/8/8/8/6b1/1B2K3 w - - 0 1")
         self.assertTrue(position.is_insufficient_material())
         self.assertEqual(position.automatic_draw_status(), "dead_position")
 
-    def test_opposite_colour_bishops_on_both_sides_are_not_dead(self):
+    def test_opposite_colour_bishops_are_not_classified_by_bounded_detector(self):
+        # False/None means "not recognized by this detector"; this test does
+        # not assert that the FIDE dead-position condition is impossible here.
         position = Position("7k/8/8/8/8/8/6b1/2B1K3 w - - 0 1")
         self.assertFalse(position.is_insufficient_material())
         self.assertIsNone(position.automatic_draw_status())
 
-    def test_bishop_and_knight_are_not_misclassified_as_dead(self):
+    def test_bishop_and_knight_combination_remains_unclassified(self):
+        # A negative detector result is not proof that mate is possible.
         position = Position("7k/8/8/8/8/8/8/1BN1K3 w - - 0 1")
         self.assertFalse(position.is_insufficient_material())
         self.assertIsNone(position.automatic_draw_status())

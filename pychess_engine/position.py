@@ -372,7 +372,15 @@ class Position:
         return not self.in_check() and not self.has_legal_move()
 
     def automatic_draw_status(self):
-        """Automatic result; checkmate takes precedence over the 75-move rule."""
+        """Return a terminal result using the engine's currently recognized rules.
+
+        The result "dead_position" is returned only when the bounded material
+        patterns in is_insufficient_material match. That recognizer is
+        deliberately incomplete: returning None does not prove that a FIDE
+        dead position is live or that checkmate is possible. FIDE Article 5.2.2
+        is broader and asks whether neither player can checkmate by any series
+        of legal moves. Checkmate still takes precedence over the 75-move rule.
+        """
         if self.is_checkmate():
             return "checkmate"
         if self.is_stalemate():
@@ -402,6 +410,17 @@ class Position:
         return False
 
     def is_insufficient_material(self):
+        """Recognize a bounded subset of dead positions from material alone.
+
+        Returns True for kings only, a single bishop or knight against a bare
+        king, and bishop-only positions where every bishop is confined to the
+        same square colour. These are the material patterns implemented here;
+        this is not a complete FIDE Article 5.2.2 dead-position solver.
+
+        False means only that none of these patterns matched. It does not
+        establish that a mating sequence exists, and must not be interpreted
+        as proof that the position is not dead.
+        """
         wn = bn = 0
         bishop_colors = []
         for i, piece in enumerate(self.board):
