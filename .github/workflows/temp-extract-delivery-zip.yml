@@ -24,7 +24,7 @@ jobs:
           import hashlib, pathlib, stat, zipfile
           archive = pathlib.Path("PyChess_Stockfish19_Local_Delivery.zip")
           raw = archive.read_bytes()
-          git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\\0" + raw).hexdigest()
+          git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + bytes([0]) + raw).hexdigest()
           sha256 = hashlib.sha256(raw).hexdigest()
           expected_blob = "dc818d989ea05168ce0d8619373b6af49109cb96"
           if git_blob != expected_blob:
