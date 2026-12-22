@@ -19,6 +19,19 @@ class TestEval(unittest.TestCase):
     def tearDown(self):
         reset_eval_defaults()
 
+    def test_passed_pawn_bonus_grows_with_advance_and_is_side_relative(self):
+        white_a4 = Position("7k/8/8/8/P7/8/8/7K w - - 0 1")
+        white_a6 = Position("7k/8/P7/8/8/8/8/7K w - - 0 1")
+        black_a5 = Position("7k/8/8/p7/8/8/8/7K w - - 0 1")
+
+        self.assertEqual(eval_mod._passed_pawn_bonus(white_a4.board), (8, 16))
+        self.assertEqual(eval_mod._passed_pawn_bonus(white_a6.board), (28, 55))
+        self.assertEqual(eval_mod._passed_pawn_bonus(black_a5.board), (-8, -16))
+
+    def test_enemy_pawn_on_adjacent_file_prevents_passed_pawn_bonus(self):
+        position = Position("7k/8/8/1p6/P7/8/8/7K w - - 0 1")
+        self.assertEqual(eval_mod._passed_pawn_bonus(position.board), (0, 0))
+
     @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
     def test_tapered_eval_matches_reference_across_18_fens(self):
         for fen in VERIFY_FENS:
@@ -121,6 +134,14 @@ class TestEval(unittest.TestCase):
             score = pos.evaluate()
             self.assertLessEqual(abs(score), eval_mod.MAX_STATIC_EVAL_CP)
             self.assertLess(abs(score), 99000)
+
+            # A deliberately adversarial board with 62 same-colour pawns makes
+            # every pawn a passed pawn under the file/rank definition. The new
+            # feature must still remain below the mate-score band.
+            pos.board = ["P"] * 62 + ["K", "k"]
+            passed_score = pos.evaluate()
+            self.assertLessEqual(abs(passed_score), eval_mod.MAX_STATIC_EVAL_CP)
+            self.assertLess(abs(passed_score), 99000)
         finally:
             (
                 eval_mod.CURRENT_VALUES_MG,
