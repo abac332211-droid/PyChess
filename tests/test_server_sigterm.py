@@ -263,9 +263,9 @@ class TestServerSigtermLifecycle(unittest.TestCase):
 
         active_thread = threading.Thread(target=post_active_search, daemon=True)
         partial_socket = None
-        active_thread.start()
         try:
             self.wait_until(self.get_health)
+            active_thread.start()
             self.wait_until(lambda: self.pid_path.exists())
             self.wait_until(
                 lambda: self.log_path.exists()
