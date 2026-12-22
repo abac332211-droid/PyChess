@@ -1,0 +1,107 @@
+name: Inspect local delivery ZIP (no code execution)
+
+on:
+  push:
+    branches:
+      - review/engineering-plan-v2
+    paths:
+      - '.github/workflows/inspect-local-delivery-zip.yml'
+      - 'PyChess_Stockfish19_Local_Delivery (2).zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inspect-local-delivery-zip-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository content only
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate and safely extract archive
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, pathlib, stat, zipfile
+          archive = pathlib.Path("PyChess_Stockfish19_Local_Delivery (2).zip")
+          if not archive.is_file():
+              raise SystemExit("BLOCKED: expected archive is missing")
+          out = pathlib.Path("inspection-output")
+          extracted = out / "extracted"
+          extracted.mkdir(parents=True, exist_ok=True)
+          max_members = 3000
+          max_total = 150 * 1024 * 1024
+          max_single = 40 * 1024 * 1024
+          manifest = []
+          total = 0
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"BLOCKED: CRC failure in {bad!r}")
+              infos = z.infolist()
+              if len(infos) > max_members:
+                  raise SystemExit(f"BLOCKED: too many members: {len(infos)}")
+              seen = set()
+              for info in infos:
+                  name = info.filename
+                  p = pathlib.PurePosixPath(name)
+                  mode = info.external_attr >> 16
+                  if (p.is_absolute() or not name or
+                      any(part in ("", ".", "..") for part in p.parts) or
+                      "\\" in name or ":" in name):
+                      raise SystemExit(f"BLOCKED: unsafe path: {name!r}")
+                  if name in seen:
+                      raise SystemExit(f"BLOCKED: duplicate path: {name!r}")
+                  seen.add(name)
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(f"BLOCKED: symlink entry: {name!r}")
+                  if info.flag_bits & 1:
+                      raise SystemExit(f"BLOCKED: encrypted entry: {name!r}")
+                  if info.file_size > max_single:
+                      raise SystemExit(f"BLOCKED: oversized member: {name!r}")
+                  total += info.file_size
+                  if total > max_total:
+                      raise SystemExit("BLOCKED: total uncompressed size exceeds limit")
+                  if info.is_dir():
+                      (extracted / pathlib.Path(*p.parts)).mkdir(parents=True, exist_ok=True)
+                      continue
+                  target = extracted.joinpath(*p.parts)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  h = hashlib.sha256()
+                  with z.open(info, "r") as src, target.open("xb") as dst:
+                      while True:
+                          chunk = src.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          h.update(chunk)
+                          dst.write(chunk)
+                  manifest.append({"path": name, "size": info.file_size, "sha256": h.hexdigest()})
+          report = {
+              "archive": archive.name,
+              "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+              "member_count": len(manifest),
+              "total_uncompressed_bytes": total,
+              "files": manifest,
+              "execution_policy": "No extracted file was executed; this workflow only validated and extracted bytes."
+          }
+          (out / "manifest.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          print(json.dumps({k:v for k,v in report.items() if k != "files"}, indent=2))
+          print("Extracted file list and SHA-256 values are in inspection-output/manifest.json")
+          PY
+
+      - name: Upload extracted files and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-local-delivery-inspection
+          path: inspection-output/
+          if-no-files-found: error
+          retention-days: 3
