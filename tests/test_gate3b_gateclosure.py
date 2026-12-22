@@ -313,6 +313,8 @@ class TestGate3BUCILoop(unittest.TestCase):
             yield "go depth 2\n"
             if not worker_finished.wait(timeout=4.0):
                 raise AssertionError("terminal-root search worker did not finish")
+            if not captured or not captured[0].done_event.wait(timeout=4.0):
+                raise AssertionError("terminal-root UCI worker did not publish and finish")
             yield "quit\n"
 
         with patch("pychess_engine.uci.Searcher.search_with_pv", new=observed_search):
@@ -351,6 +353,8 @@ class TestGate3BUCILoop(unittest.TestCase):
             yield "go depth 2\n"
             if not failure_seen.wait(timeout=4.0):
                 raise AssertionError("injected worker failure was not reached")
+            if not captured or not captured[0].done_event.wait(timeout=4.0):
+                raise AssertionError("failed UCI worker did not finish its error path")
             yield "quit\n"
 
         with patch("pychess_engine.uci.Searcher.search_with_pv", new=fail_search):
