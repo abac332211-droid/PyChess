@@ -321,6 +321,10 @@ class SearchInfoMap(dict):
         self.telemetry = telemetry or {}
 
 
+class EngineShuttingDownError(RuntimeError):
+    """Raised when a request or engine startup races with permanent shutdown."""
+
+
 class ProcessTerminationError(RuntimeError):
     """Raised when the UCI child process or stdout reader cannot be proven stopped."""
 
@@ -344,6 +348,9 @@ class EngineBridge:
         self.search_lock = threading.Lock()
         self.write_lock = threading.Lock()
         self.state_lock = threading.Lock()
+        # Serializes process creation/publication against final process cleanup.
+        # Never hold state_lock while Popen or process waits are in progress.
+        self.lifecycle_lock = threading.Lock()
         self.generation = 0
         self.busy = False
         # Once set, shutdown is permanent for this bridge instance.
@@ -484,24 +491,22 @@ class EngineBridge:
                 self.busy = False
 
     def _ensure_started(self):
-        # search_lock serializes lifecycle operations. state_lock also makes
-        # the shutdown check and Popen call one atomic lifecycle decision.
-        with self.state_lock:
-            if self.shutting_down:
-                raise RuntimeError("UCI engine bridge is shutting down")
-            session = self.session
-            if session is not None and session["process"].poll() is None and session.get("ready"):
-                return session
-
-        if session is not None:
-            self._shutdown_session(session)
-
-        try:
-            # Keep state_lock across Popen and session publication. close()
-            # cannot commit shutdown between this check and process creation.
+        # Caller normally owns search_lock. lifecycle_lock also protects direct
+        # lifecycle calls and serializes Popen/publication against close cleanup.
+        with self.lifecycle_lock:
             with self.state_lock:
                 if self.shutting_down:
-                    raise RuntimeError("UCI engine bridge is shutting down")
+                    raise EngineShuttingDownError("UCI engine bridge is shutting down")
+                session = self.session
+                if session is not None and session["process"].poll() is None and session.get("ready"):
+                    return session
+
+            if session is not None:
+                self._shutdown_session(session)
+
+            try:
+                # Popen may block; lifecycle_lock prevents concurrent cleanup,
+                # while state_lock remains available to publish terminal shutdown.
                 proc = subprocess.Popen(
                     [sys.executable, "-u", str(self.engine_path)],
                     cwd=str(ROOT),
@@ -512,47 +517,60 @@ class EngineBridge:
                     encoding="utf-8",
                     bufsize=1,
                 )
-                self._session_counter += 1
-                process_id = self._session_counter
-                output_queue = queue.Queue()
-                session = {
-                    "process_id": process_id,
-                    "process": proc,
-                    "output_queue": output_queue,
-                    "ready": False,
-                    "reader_thread": None,
-                    "active_search_id": None,
-                }
+            except OSError as exc:
+                raise RuntimeError("Failed to start UCI engine process") from exc
+
+            self._session_counter += 1
+            process_id = self._session_counter
+            output_queue = queue.Queue()
+            session = {
+                "process_id": process_id,
+                "process": proc,
+                "output_queue": output_queue,
+                "ready": False,
+                "reader_thread": None,
+                "active_search_id": None,
+            }
+            with self.state_lock:
+                # Publish even if shutdown won during Popen: close() will acquire
+                # lifecycle_lock next and reap this exact child. Never orphan it.
                 self.session = session
                 self.process = proc
                 self.output_queue = output_queue
-        except OSError as exc:
-            raise RuntimeError("Failed to start UCI engine process") from exc
+                shutting_down = self.shutting_down
 
-        reader = threading.Thread(
-            target=self._pump_stdout,
-            args=(proc, process_id, output_queue),
-            name=f"uci-stdout-{process_id}",
-            daemon=True,
-        )
-        session["reader_thread"] = reader
-        self.reader_thread = reader
-        reader.start()
-        try:
-            self._write("uci", session)
-            self._wait_for(session, "uciok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
-            self._write("setoption name OwnBook value false", session)
-            self._write("isready", session)
-            self._wait_for(session, "readyok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
-            session["ready"] = True
-            return session
-        except Exception:
-            self._shutdown_session(session)
-            raise
+            if shutting_down:
+                raise EngineShuttingDownError("UCI engine bridge is shutting down")
+
+            reader = threading.Thread(
+                target=self._pump_stdout,
+                args=(proc, process_id, output_queue),
+                name=f"uci-stdout-{process_id}",
+                daemon=True,
+            )
+            session["reader_thread"] = reader
+            self.reader_thread = reader
+            reader.start()
+            try:
+                self._write("uci", session)
+                self._wait_for(session, "uciok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
+                self._write("setoption name OwnBook value false", session)
+                self._write("isready", session)
+                self._wait_for(session, "readyok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
+                with self.state_lock:
+                    if self.shutting_down:
+                        raise EngineShuttingDownError("UCI engine bridge is shutting down")
+                    session["ready"] = True
+                return session
+            except Exception:
+                # Keep lifecycle_lock reentrant-free: cleanup is performed here
+                # while this startup owns the lifecycle gate.
+                self._shutdown_session(session)
+                raise
 
     def _send_stop_if_active(self, search_id: int) -> bool:
-        # Match the target while holding the same write/state lock order used
-        # when a search is installed. A delayed cancellation cannot stop B.
+        # Serialize pipe writes, but release state_lock before potentially
+        # blocking I/O. A delayed cancellation cannot stop a newer search.
         with self.write_lock:
             with self.state_lock:
                 session = self.session
@@ -565,14 +583,22 @@ class EngineBridge:
                 ):
                     return False
                 proc = session["process"]
-                try:
-                    proc.stdin.write("stop\n")
-                    proc.stdin.flush()
-                except (BrokenPipeError, OSError, ValueError):
+            try:
+                proc.stdin.write("stop\n")
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                return False
+            with self.state_lock:
+                if self.session is not session or self.active_search_id != search_id:
                     return False
                 session["active_search_id"] = search_id
                 self._cancel_deadlines[search_id] = time.monotonic() + self.STOP_TIMEOUT
                 return True
+
+    def assert_running(self):
+        with self.state_lock:
+            if self.shutting_down:
+                raise EngineShuttingDownError("PyChess server is shutting down")
 
     def invalidate(self, search_id: int | None = None) -> int:
         """Invalidate current work, or only the explicitly named pending/active search."""
@@ -1089,8 +1115,8 @@ class EngineBridge:
         return analysis.get("move")
 
     def close(self):
-        # Publish terminal state before waiting for a search. Never hold
-        # state_lock while acquiring search_lock (documented lock order).
+        # Commit the terminal state before waiting for search_lock. A search
+        # queued behind an active search must observe shutdown before Popen.
         with self.state_lock:
             if not self.shutting_down:
                 self.shutting_down = True
@@ -1101,17 +1127,18 @@ class EngineBridge:
             self._send_stop_if_active(target)
 
         with self.search_lock:
-            with self.state_lock:
-                session = self.session
-            if session is None:
-                return
-            if session["process"].poll() is None:
-                try:
-                    self._write("quit", session)
-                    session["process"].wait(timeout=2.0)
-                except Exception:
-                    pass
-            self._shutdown_session(session)
+            with self.lifecycle_lock:
+                with self.state_lock:
+                    session = self.session
+                if session is None:
+                    return
+                if session["process"].poll() is None:
+                    try:
+                        self._write("quit", session)
+                        session["process"].wait(timeout=2.0)
+                    except Exception:
+                        pass
+                self._shutdown_session(session)
 
 
 class StaleRequestError(Exception):
@@ -2339,6 +2366,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_headers_allowed():
             self._json(403, {"error": "Host or Origin is not permitted"})
             return
+        try:
+            ENGINE.assert_running()
+        except EngineShuttingDownError:
+            self.close_connection = True
+            self._json(503, {"error": "Server is shutting down"})
+            return
         static = {
             "/": ("index.html", "text/html; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -2391,6 +2424,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if len(raw_body) != length:
                 raise ValueError("Incomplete request body")
+            # Recheck after body reception: a request admitted before shutdown
+            # must not reach any API path after shutdown has been committed.
+            ENGINE.assert_running()
             payload = json.loads(raw_body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("JSON body must be an object")
@@ -2423,6 +2459,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, play_payload(payload))
                 except GameFinishedError as exc:
                     self._json(409, {"finished": True, "status": exc.status})
+        except EngineShuttingDownError:
+            self.close_connection = True
+            self._json(503, {"error": "Server is shutting down"})
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
         except StaleRequestError as exc:
@@ -2437,8 +2476,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
-    """Threaded HTTP server with a hard cap on concurrent handler threads."""
+    """Threaded HTTP server with bounded, joined handler threads."""
 
+    # server_close() must join handlers after ENGINE.close() commits shutdown.
+    daemon_threads = False
+    block_on_close = True
     MAX_ACTIVE_REQUESTS = MAX_ACTIVE_HTTP_REQUESTS
 
     def __init__(self, *args, **kwargs):
@@ -2503,8 +2545,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        httpd.server_close()
+        # First reject new work and stop the engine; then join every admitted
+        # HTTP handler so body readers observe shutdown and return 503.
         ENGINE.close()
+        httpd.server_close()
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 
