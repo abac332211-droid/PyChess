@@ -181,5 +181,32 @@ class TestShutdownRegressions(unittest.TestCase):
             self.assertFalse(thread.is_alive())
 
 
+    def test_get_after_shutdown_returns_503(self):
+        old_shutdown = app.ENGINE.shutting_down
+        httpd = app.BoundedThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        connection = None
+        try:
+            with app.ENGINE.state_lock:
+                app.ENGINE.shutting_down = True
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", httpd.server_address[1], timeout=3
+            )
+            connection.request("GET", "/api/health", headers={"Connection": "close"})
+            response = connection.getresponse()
+            payload = response.read()
+            self.assertEqual(response.status, 503, payload)
+            self.assertEqual(payload, b'{"error": "Server is shutting down"}')
+        finally:
+            with app.ENGINE.state_lock:
+                app.ENGINE.shutting_down = old_shutdown
+            if connection is not None:
+                connection.close()
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+
 if __name__ == "__main__":
     unittest.main()

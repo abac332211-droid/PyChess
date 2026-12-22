@@ -21,9 +21,28 @@ from pathlib import Path
 import educational_arrows.server as app
 
 app.ENGINE.engine_path = Path(os.environ["PCHESS_SIGTERM_MOCK_ENGINE"])
+
+class BlockingBodyReader:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def read(self, size=-1):
+        Path(os.environ["PCHESS_SIGTERM_BODY_READ"]).write_text("reading", encoding="ascii")
+        return self.stream.read(size)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+class BlockingBodyHandler(app.Handler):
+    def setup(self):
+        super().setup()
+        self.rfile = BlockingBodyReader(self.rfile)
+
+app.Handler = BlockingBodyHandler
 original_close = app.ENGINE.close
 
 def observed_close():
+    Path(os.environ["PCHESS_SIGTERM_CLOSING"]).write_text("closing", encoding="ascii")
     session = app.ENGINE.session
     original_close()
     if session is None:
@@ -113,6 +132,8 @@ class TestServerSigtermLifecycle(unittest.TestCase):
             "PCHESS_SIGTERM_UCI_PID": str(self.pid_path),
             "PCHESS_SIGTERM_UCI_LOG": str(self.log_path),
             "PCHESS_SIGTERM_PORT": str(self.port),
+            "PCHESS_SIGTERM_BODY_READ": str(self.root / "body-read"),
+            "PCHESS_SIGTERM_CLOSING": str(self.root / "closing"),
         })
         self.server = subprocess.Popen(
             [sys.executable, "-c", SERVER_WRAPPER],
@@ -204,6 +225,96 @@ class TestServerSigtermLifecycle(unittest.TestCase):
         if isinstance(response_result[0], tuple):
             self.assertIn(response_result[0][0], (200, 409))
 
+
+    def test_sigterm_during_partial_http_body_returns_503_and_joins_handler(self):
+        active_result = []
+
+        def post_active_search():
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
+            payload = json.dumps({
+                "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "from": "e2", "depth": 5,
+                "clientId": "sigterm-active", "requestId": 78,
+            })
+            try:
+                connection.request(
+                    "POST", "/api/analyze", payload,
+                    {"Content-Type": "application/json", "Connection": "close"}
+                )
+                response = connection.getresponse()
+                active_result.append((response.status, response.read()))
+            except Exception as exc:
+                active_result.append(exc)
+            finally:
+                connection.close()
+
+        active_thread = threading.Thread(target=post_active_search, daemon=True)
+        partial_socket = None
+        active_thread.start()
+        try:
+            self.wait_until(self.get_health)
+            self.wait_until(lambda: self.pid_path.exists())
+            self.wait_until(
+                lambda: self.log_path.exists()
+                and "CMD:go " in self.log_path.read_text(encoding="utf-8")
+            )
+
+            body = (
+                b'{"fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",'
+                b'"from":"e2"}'
+            )
+            partial_socket = socket.create_connection(
+                ("127.0.0.1", self.port), timeout=3
+            )
+            partial_socket.settimeout(5)
+            partial_socket.sendall((
+                "POST /api/legal HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.port}\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii") + body[:8])
+            self.wait_until(lambda: Path(self.env["PCHESS_SIGTERM_BODY_READ"]).exists())
+
+            self.server.send_signal(signal.SIGTERM)
+            self.wait_until(lambda: Path(self.env["PCHESS_SIGTERM_CLOSING"]).exists())
+            partial_socket.sendall(body[8:])
+
+            response = http.client.HTTPResponse(partial_socket)
+            response.begin()
+            partial_payload = response.read()
+            self.assertEqual(response.status, 503, partial_payload)
+            self.assertEqual(
+                json.loads(partial_payload),
+                {"error": "Server is shutting down"},
+            )
+
+            self.server.wait(timeout=8)
+            active_thread.join(timeout=5)
+            self.assertEqual(self.server.returncode, 0)
+            self.assertFalse(active_thread.is_alive())
+            self.assertTrue(active_result, "active search handler did not finish")
+            if isinstance(active_result[0], tuple):
+                self.assertIn(active_result[0][0], (200, 409))
+
+            self.assertTrue(self.record_path.exists())
+            record = json.loads(self.record_path.read_text(encoding="utf-8"))
+            self.assertTrue(record["session_was_present"], record)
+            self.assertIsNotNone(record["process_returncode"], record)
+            self.assertTrue(record["stdin_closed"], record)
+            self.assertTrue(record["stdout_closed"], record)
+            self.assertFalse(record["reader_alive"], record)
+            self.assertEqual(record["live_uci_reader_threads"], [], record)
+            uci_pid = int(self.pid_path.read_text(encoding="ascii"))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(uci_pid, 0)
+        finally:
+            if partial_socket is not None:
+                partial_socket.close()
+            if self.server.poll() is None:
+                self.server.kill()
+                self.server.wait(timeout=3)
+            active_thread.join(timeout=2)
 
 if __name__ == "__main__":
     unittest.main()
