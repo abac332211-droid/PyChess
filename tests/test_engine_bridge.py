@@ -417,6 +417,9 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertFalse(old_reader.is_alive())
         self.assertFalse(first_session["ready"])
 
+        # The short timeout above is the fault being injected. Restore the
+        # normal handshake budget before verifying a clean process restart.
+        self.bridge.HANDSHAKE_TIMEOUT = 0.4
         token2 = self.bridge._begin_request()
         result = self.bridge._run_search(
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
