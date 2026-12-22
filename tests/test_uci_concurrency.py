@@ -537,3 +537,69 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertIsNone(engine.active_searcher)
         self.assertTrue(any(line.startswith("bestmove ") for line in retry_output.getvalue().splitlines()))
 
+    def test_searcher_is_not_observable_until_worker_thread_has_started(self):
+        engine = EngineState()
+        engine.own_book = False
+        pos = Position()
+        start_entered = threading.Event()
+        observer_attempting_lock = threading.Event()
+        observer_done = threading.Event()
+        release_start = threading.Event()
+        observed = {}
+        original_start = threading.Thread.start
+
+        def observe_active_searcher():
+            if not start_entered.wait(timeout=3.0):
+                return
+            observer_attempting_lock.set()
+            with engine.lock:
+                observed["searcher"] = engine.active_searcher
+                active = engine.active_searcher
+                observed["thread_ident"] = (
+                    active.thread.ident if active is not None and active.thread is not None else None
+                )
+            observer_done.set()
+
+        def release_worker_start():
+            if not start_entered.wait(timeout=3.0):
+                return
+            if not observer_attempting_lock.wait(timeout=3.0):
+                return
+            # With atomic publication/start, the observer remains blocked on
+            # engine.lock until Thread.start() returns. Without it, the
+            # observer sees the registered searcher with ident=None.
+            observer_done.wait(timeout=0.1)
+            release_start.set()
+
+        observer = threading.Thread(target=observe_active_searcher, daemon=True)
+        releaser = threading.Thread(target=release_worker_start, daemon=True)
+        original_start(observer)
+        original_start(releaser)
+
+        def blocked_start(worker):
+            start_entered.set()
+            if not release_start.wait(timeout=3.0):
+                raise TimeoutError("test did not release the worker start gate")
+            return original_start(worker)
+
+        with patch("pychess_engine.uci.threading.Thread.start", side_effect=blocked_start):
+            searcher = handle_go(
+                engine,
+                pos,
+                parse_go(pos, "go depth 1".split()),
+                output_stream=io.StringIO(),
+                error_stream=io.StringIO(),
+            )
+
+        observer.join(timeout=3.0)
+        releaser.join(timeout=3.0)
+        self.assertFalse(observer.is_alive())
+        self.assertFalse(releaser.is_alive())
+        self.assertTrue(observer_done.is_set())
+        self.assertIs(observed.get("searcher"), searcher)
+        self.assertIsNotNone(observed.get("thread_ident"))
+
+        stop_active_search(engine, superseded=True)
+        self.assertFalse(searcher.thread.is_alive())
+        self.assertIsNone(engine.active_searcher)
+

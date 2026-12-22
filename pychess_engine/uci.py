@@ -277,9 +277,6 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
         real_budget=go_info["real_budget"] if is_ponder else None,
         output_stream=output_stream,
     )
-    with engine.lock:
-        engine.active_searcher = searcher
-
     def run():
         try:
             best, best_pv = searcher.search_with_pv(max_depth=go_info["depth"])
