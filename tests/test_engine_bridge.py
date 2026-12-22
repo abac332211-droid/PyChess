@@ -504,11 +504,32 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
 
     def test_close_linearizes_with_blocked_popen_and_prevents_late_spawn(self):
         real_popen = __import__("subprocess").Popen
-        popen_entered, release_popen, close_called = (
-            threading.Event(), threading.Event(), threading.Event()
+        popen_entered, release_popen, close_called, close_lock_attempt = (
+            threading.Event(), threading.Event(), threading.Event(), threading.Event()
         )
         events, spawned, errors, output = [], [], [], []
         token = self.bridge._begin_request()
+
+        class ObservedLock:
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def acquire(self, *args, **kwargs):
+                if threading.current_thread().name == "engine-close":
+                    close_lock_attempt.set()
+                return self.lock.acquire(*args, **kwargs)
+
+            def release(self):
+                return self.lock.release()
+
+            def __enter__(self):
+                self.acquire()
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                self.release()
+
+        self.bridge.state_lock = ObservedLock()
 
         def blocked_popen(*args, **kwargs):
             events.append("popen-enter")
@@ -533,10 +554,10 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             search = threading.Thread(target=self.run_search_thread, args=(token, output, errors), daemon=True)
             search.start()
             self.assertTrue(popen_entered.wait(timeout=2.0), "Popen barrier was not reached")
-            closer = threading.Thread(target=run_close, daemon=True)
+            closer = threading.Thread(target=run_close, name="engine-close", daemon=True)
             closer.start()
             self.assertTrue(close_called.wait(timeout=1.0))
-            time.sleep(0.03)
+            self.assertTrue(close_lock_attempt.wait(timeout=1.0), "close did not contend for state_lock")
             self.assertFalse(self.bridge.shutting_down)
             release_popen.set()
             closer.join(timeout=4.0)
@@ -589,7 +610,9 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
 
     def test_shutdown_is_permanent_and_close_is_idempotent(self):
         self.bridge.close()
+        generation = self.bridge.generation
         self.bridge.close()
+        self.assertEqual(self.bridge.generation, generation)
         self.assertTrue(self.bridge.shutting_down)
         with self.assertRaises(RuntimeError):
             self.bridge._begin_request()

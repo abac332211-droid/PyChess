@@ -1092,8 +1092,9 @@ class EngineBridge:
         # Publish terminal state before waiting for a search. Never hold
         # state_lock while acquiring search_lock (documented lock order).
         with self.state_lock:
-            self.shutting_down = True
-            self.generation += 1
+            if not self.shutting_down:
+                self.shutting_down = True
+                self.generation += 1
             target = self.active_search_id
 
         if target is not None:
