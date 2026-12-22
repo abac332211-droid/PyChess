@@ -18,6 +18,9 @@ from educational_arrows.android_host import _InProcessUCIProcess, _OUTPUT_END, _
 class TestAndroidEmbeddedHost(unittest.TestCase):
     def test_start_waits_until_concurrent_stop_finishes_engine_teardown(self):
         android_host.stop()
+        # stop() permanently closes the process-wide bridge; tests must not leak
+        # that terminal state into later unittest modules.
+        app.ENGINE = app.EngineBridge()
         close_entered = threading.Event()
         release_close = threading.Event()
         start_attempted = threading.Event()
@@ -90,7 +93,10 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                 self.assertFalse(start_errors, start_errors)
                 self.assertTrue(start_returned.is_set())
                 self.assertEqual(start_result, ["http://127.0.0.1:19001/"])
-                android_host.stop()
+                try:
+                    android_host.stop()
+                finally:
+                    app.ENGINE = app.EngineBridge()
 
     def test_queue_reader_close_unblocks_a_waiting_consumer(self):
         reader = _QueueReader(queue.Queue(), _OUTPUT_END)
