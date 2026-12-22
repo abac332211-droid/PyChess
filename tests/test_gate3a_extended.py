@@ -290,6 +290,54 @@ class TestIndependentLegalMoveDifferential(unittest.TestCase):
             with self.subTest(position=label):
                 self._assert_matches_python_chess(self, fen, label)
 
+
+    @staticmethod
+    def _python_chess_perft(board, depth):
+        if depth == 0:
+            return 1
+        total = 0
+        for move in list(board.legal_moves):
+            board.push(move)
+            total += TestIndependentLegalMoveDifferential._python_chess_perft(
+                board, depth - 1
+            )
+            board.pop()
+        return total
+
+    def test_reference_perft_counts_match_python_chess(self):
+        import chess
+        from pychess_engine.perft import PERFT_SUITE, perft
+
+        for name, fen, counts in PERFT_SUITE:
+            board = chess.Board(fen)
+            position = Position(fen, strict_fen=True)
+            for depth in range(1, min(3, len(counts)) + 1):
+                with self.subTest(position=name, depth=depth):
+                    self.assertEqual(
+                        perft(position, depth),
+                        self._python_chess_perft(board, depth),
+                    )
+
+    def test_special_position_perft_depth_two_matches_python_chess(self):
+        import chess
+        from pychess_engine.perft import perft
+
+        cases = (
+            ("clear castling", "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"),
+            ("attacked castling transit", "r3k2r/8/8/8/8/5r2/8/R3K2R w KQkq - 0 1"),
+            ("legal en passant", "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"),
+            ("vertical en passant pin", "8/8/8/2k5/2pP4/8/8/2R3K1 b - d3 0 1"),
+            ("horizontal en passant pin", "8/8/8/1K1pP2r/8/8/8/4k3 w - d6 0 1"),
+            ("promotion", "7k/P7/8/8/8/8/8/7K w - - 0 1"),
+            ("double check", "k3r3/8/8/8/1b6/8/8/3NK2R w - - 0 1"),
+        )
+        for label, fen in cases:
+            with self.subTest(position=label, depth=2):
+                self.assertEqual(
+                    perft(Position(fen, strict_fen=True), 2),
+                    self._python_chess_perft(chess.Board(fen), 2),
+                )
+
     def test_deterministic_legal_playouts_match_python_chess(self):
         import chess
         import random
