@@ -22,21 +22,13 @@ import educational_arrows.server as app
 
 app.ENGINE.engine_path = Path(os.environ["PCHESS_SIGTERM_MOCK_ENGINE"])
 
-class BlockingBodyReader:
-    def __init__(self, stream):
-        self.stream = stream
-
-    def read(self, size=-1):
-        Path(os.environ["PCHESS_SIGTERM_BODY_READ"]).write_text("reading", encoding="ascii")
-        return self.stream.read(size)
-
-    def __getattr__(self, name):
-        return getattr(self.stream, name)
-
 class BlockingBodyHandler(app.Handler):
-    def setup(self):
-        super().setup()
-        self.rfile = BlockingBodyReader(self.rfile)
+    def do_POST(self):
+        if self.path.split("?", 1)[0] == "/api/legal":
+            Path(os.environ["PCHESS_SIGTERM_BODY_READ"]).write_text(
+                "reading", encoding="ascii"
+            )
+        super().do_POST()
 
 app.Handler = BlockingBodyHandler
 original_close = app.ENGINE.close
