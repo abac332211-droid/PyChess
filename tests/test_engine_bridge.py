@@ -502,6 +502,69 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertIsNone(self.bridge.session)
         self.assertIsNone(self.bridge.process)
 
+    def test_failed_stop_write_still_enforces_cancellation_deadline(self):
+        self.set_mode("slow")
+        token = self.bridge._begin_request()
+        output, errors = [], []
+        search_thread = threading.Thread(
+            target=self.run_search_thread, args=(token, output, errors)
+        )
+        search_thread.start()
+        self.wait_for_log("CMD:go depth 1")
+        process = self.bridge.process
+        reader = self.bridge.reader_thread
+        process.stdin.close()
+        process.stdin = None
+
+        started_at = time.monotonic()
+        self.bridge.invalidate(token)
+        search_thread.join(timeout=1.5)
+
+        self.assertFalse(search_thread.is_alive(), "failed STOP left search blocked")
+        self.assertFalse(errors, errors)
+        self.assertEqual(len(output), 1)
+        self.assertEqual(output[0][2], "0000")
+        self.assertLess(time.monotonic() - started_at, 1.5)
+        self.assertIsNotNone(process.poll())
+        self.assertFalse(reader.is_alive())
+        self.assertIsNone(self.bridge.session)
+        self.assertIsNone(self.bridge.process)
+
+    def test_reader_thread_start_failure_reaps_child_and_allows_retry(self):
+        real_popen = __import__("subprocess").Popen
+        spawned = []
+
+        def observed_popen(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            spawned.append(process)
+            return process
+
+        real_start = threading.Thread.start
+
+        def fail_reader_start(thread):
+            if thread.name.startswith("uci-stdout-"):
+                raise RuntimeError("injected reader start failure")
+            return real_start(thread)
+
+        with patch("educational_arrows.server.subprocess.Popen", side_effect=observed_popen):
+            with patch.object(threading.Thread, "start", new=fail_reader_start):
+                with self.assertRaisesRegex(RuntimeError, "injected reader start failure"):
+                    self.bridge._ensure_started()
+
+        self.assertEqual(len(spawned), 1)
+        failed_process = spawned[0]
+        self.assertIsNotNone(failed_process.poll())
+        self.assertTrue(failed_process.stdin.closed)
+        self.assertTrue(failed_process.stdout.closed)
+        self.assertIsNone(self.bridge.session)
+        self.assertIsNone(self.bridge.process)
+        self.assertIsNone(self.bridge.reader_thread)
+
+        recovered = self.bridge._ensure_started()
+        self.assertIsNot(recovered["process"], failed_process)
+        self.assertTrue(recovered["ready"])
+        self.assertIsNone(recovered["process"].poll())
+
     def test_close_linearizes_with_blocked_popen_and_prevents_late_spawn(self):
         real_popen = __import__("subprocess").Popen
         popen_entered, release_popen, close_called, close_lock_attempt = (

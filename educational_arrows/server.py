@@ -459,7 +459,9 @@ class EngineBridge:
             raise ProcessTerminationError(
                 "UCI stdout reader cannot reap itself; retaining the session"
             )
-        if reader is not None:
+        # Thread.join() raises RuntimeError for a Thread whose start() failed.
+        # A missing ident means no native reader thread was successfully started.
+        if reader is not None and reader.ident is not None:
             reader.join(timeout=1.0)
             if reader.is_alive():
                 # Do not close TextIOWrapper.stdout from another thread here:
@@ -542,16 +544,16 @@ class EngineBridge:
             if shutting_down:
                 raise EngineShuttingDownError("UCI engine bridge is shutting down")
 
-            reader = threading.Thread(
-                target=self._pump_stdout,
-                args=(proc, process_id, output_queue),
-                name=f"uci-stdout-{process_id}",
-                daemon=True,
-            )
-            session["reader_thread"] = reader
-            self.reader_thread = reader
-            reader.start()
             try:
+                reader = threading.Thread(
+                    target=self._pump_stdout,
+                    args=(proc, process_id, output_queue),
+                    name=f"uci-stdout-{process_id}",
+                    daemon=True,
+                )
+                session["reader_thread"] = reader
+                self.reader_thread = reader
+                reader.start()
                 self._write("uci", session)
                 self._wait_for(session, "uciok", time.monotonic() + self.HANDSHAKE_TIMEOUT)
                 self._write("setoption name OwnBook value false", session)
@@ -567,6 +569,14 @@ class EngineBridge:
                 # while this startup owns the lifecycle gate.
                 self._shutdown_session(session)
                 raise
+
+    def _schedule_stop_deadline(self, search_id: int) -> None:
+        """Start the cancellation deadline before attempting a possibly failing STOP write."""
+        with self.state_lock:
+            if self.busy and self.active_search_id == search_id:
+                self._cancel_deadlines.setdefault(
+                    search_id, time.monotonic() + self.STOP_TIMEOUT
+                )
 
     def _send_stop_if_active(self, search_id: int) -> bool:
         # Serialize pipe writes, but release state_lock before potentially
@@ -592,7 +602,9 @@ class EngineBridge:
                 if self.session is not session or self.active_search_id != search_id:
                     return False
                 session["active_search_id"] = search_id
-                self._cancel_deadlines[search_id] = time.monotonic() + self.STOP_TIMEOUT
+                self._cancel_deadlines.setdefault(
+                    search_id, time.monotonic() + self.STOP_TIMEOUT
+                )
                 return True
 
     def assert_running(self):
@@ -618,6 +630,7 @@ class EngineBridge:
                 token = self.generation
                 target = self.active_search_id
         if target is not None:
+            self._schedule_stop_deadline(target)
             self._send_stop_if_active(target)
         return token
 
@@ -642,6 +655,7 @@ class EngineBridge:
             target = self.active_search_id
             self.request_search_ids[key] = token
         if target is not None:
+            self._schedule_stop_deadline(target)
             self._send_stop_if_active(target)
         return token, key, False
 
@@ -670,6 +684,7 @@ class EngineBridge:
             token = self.generation
             target = self.active_search_id
         if target is not None:
+            self._schedule_stop_deadline(target)
             self._send_stop_if_active(target)
         return token
 
@@ -1124,6 +1139,7 @@ class EngineBridge:
             target = self.active_search_id
 
         if target is not None:
+            self._schedule_stop_deadline(target)
             self._send_stop_if_active(target)
 
         with self.search_lock:
@@ -2547,9 +2563,13 @@ def main():
     finally:
         # First reject new work and stop the engine; then join every admitted
         # HTTP handler so body readers observe shutdown and return 503.
-        ENGINE.close()
-        httpd.server_close()
-        signal.signal(signal.SIGTERM, previous_sigterm)
+        try:
+            ENGINE.close()
+        finally:
+            try:
+                httpd.server_close()
+            finally:
+                signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 if __name__ == "__main__":

@@ -35,3 +35,9 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_http_handler.py' -v
           python -m unittest discover -s tests -p 'test_server_sigterm.py' -v
+      - name: Run UCI concurrency and process recovery tests
+        run: |
+          python -m unittest discover -s tests -p 'test_uci_concurrency.py' -v
+          python -m unittest discover -s tests -p 'test_uci_process_recovery.py' -v
+      - name: Run complete test suite
+        run: python -m unittest discover -s tests -v
