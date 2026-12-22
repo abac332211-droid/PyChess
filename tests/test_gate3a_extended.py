@@ -258,5 +258,58 @@ class TestEngineBridgeProtocolEdges(unittest.TestCase):
         self._run_with_mock("exit_before_bestmove", action)
 
 
+class TestIndependentLegalMoveDifferential(unittest.TestCase):
+    @staticmethod
+    def _assert_matches_python_chess(test_case, fen, label):
+        import chess
+
+        reference = chess.Board(fen)
+        candidate = Position(fen, strict_fen=True)
+        expected = {move.uci() for move in reference.legal_moves}
+        actual = {move_to_uci(move) for move in candidate.legal_moves()}
+        test_case.assertEqual(
+            actual,
+            expected,
+            f"{label}: legal-move disagreement for FEN {fen}",
+        )
+
+    def test_reference_positions_match_python_chess(self):
+        from pychess_engine.perft import PERFT_SUITE
+
+        cases = [(name, fen) for name, fen, _counts in PERFT_SUITE]
+        cases.extend((
+            ("clear castling", "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"),
+            ("attacked castling transit", "r3k2r/8/8/8/8/5r2/8/R3K2R w KQkq - 0 1"),
+            ("legal en passant", "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"),
+            ("vertical en passant pin", "8/8/8/2k5/2pP4/8/8/2R3K1 b - d3 0 1"),
+            ("horizontal en passant pin", "8/8/8/1K1pP2r/8/8/8/4k3 w - d6 0 1"),
+            ("promotion", "7k/P7/8/8/8/8/8/7K w - - 0 1"),
+            ("double check", "k3r3/8/8/8/1b6/8/8/3NK2R w - - 0 1"),
+        ))
+        for label, fen in cases:
+            with self.subTest(position=label):
+                self._assert_matches_python_chess(self, fen, label)
+
+    def test_deterministic_legal_playouts_match_python_chess(self):
+        import chess
+        import random
+
+        rng = random.Random(20261222)
+        for game_index in range(4):
+            reference = chess.Board()
+            for ply in range(60):
+                fen = reference.fen()
+                with self.subTest(game=game_index, ply=ply):
+                    self._assert_matches_python_chess(
+                        self, fen, f"seed=20261222 game={game_index} ply={ply}"
+                    )
+                legal = list(reference.legal_moves)
+                if not legal:
+                    break
+                reference.push(rng.choice(legal))
+
+
+
+
 if __name__ == "__main__":
     unittest.main()
