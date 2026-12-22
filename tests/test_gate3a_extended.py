@@ -158,6 +158,8 @@ for raw in sys.stdin:
         emit_fragments(["info dep", "th 1 score cp 17 pv e2", "e4\n"])
         if mode == "fragmented":
             emit_fragments(["best", "move e2", "e4\n"])
+        elif mode == "malformed_bestmove":
+            emit_fragments(["bestmove", " ", "\n"])
         elif mode == "exit_before_bestmove":
             sys.exit(0)
         # missing_bestmove deliberately stays alive and ignores stop.
@@ -222,6 +224,22 @@ class TestEngineBridgeProtocolEdges(unittest.TestCase):
             self.assertFalse(bridge.busy)
 
         self._run_with_mock("missing_bestmove", action)
+
+    def test_malformed_bestmove_without_move_token_is_rejected_and_reaped(self):
+        def action(bridge):
+            session = bridge._ensure_started()
+            process = session["process"]
+            reader = session["reader_thread"]
+            with self.assertRaisesRegex(RuntimeError, "malformed bestmove"):
+                self._search(bridge)
+            self.assertIsNotNone(process.poll())
+            self.assertTrue(process.stdin.closed)
+            self.assertTrue(process.stdout.closed)
+            self.assertFalse(reader.is_alive())
+            self.assertIsNone(bridge.session)
+            self.assertIsNone(bridge.process)
+
+        self._run_with_mock("malformed_bestmove", action)
 
     def test_child_exit_before_bestmove_reaps_session_without_leaking_reader(self):
         def action(bridge):

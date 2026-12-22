@@ -798,9 +798,13 @@ class EngineBridge:
                             if set(depth_lines) == required and parsed["depth"] > best_completed_depth:
                                 best_completed_depth = parsed["depth"]
                                 last_completed_best = dict(depth_lines)
-                    elif line.startswith("bestmove "):
+                    elif line == "bestmove" or line.startswith("bestmove "):
                         parts = line.split()
-                        bestmove = parts[1] if len(parts) > 1 else "0000"
+                        if len(parts) < 2 or parts[1] == "ponder":
+                            raise RuntimeError(
+                                "UCI engine returned malformed bestmove without a move token"
+                            )
+                        bestmove = parts[1]
                         bestmove_received_at = time.monotonic()
 
                 # UCI readyok is not proof that an earlier search has stopped.
