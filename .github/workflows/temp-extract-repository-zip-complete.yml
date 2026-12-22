@@ -1,0 +1,80 @@
+name: TEMP Extract Repository ZIP Complete (read-only)
+on:
+  push:
+    branches:
+      - review/engineering-plan-v2
+    paths:
+      - .github/workflows/temp-extract-repository-zip-complete.yml
+permissions:
+  contents: read
+jobs:
+  extract-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact pushed revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact repository ZIP and safely extract
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, stat, zipfile
+          archive = pathlib.Path("PyChess_Stockfish19_Local_Delivery.zip")
+          raw = archive.read_bytes()
+          git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + bytes([0]) + raw).hexdigest()
+          expected_blob = "dc818d989ea05168ce0d8619373b6af49109cb96"
+          if git_blob != expected_blob:
+              raise SystemExit(f"Git blob mismatch: {git_blob}")
+          out = pathlib.Path("repository_zip_extracted")
+          out.mkdir()
+          manifest = []
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad is not None:
+                  raise SystemExit(f"CRC failure: {bad}")
+              infos = z.infolist()
+              seen = set()
+              for info in infos:
+                  name = info.filename
+                  p = pathlib.PurePosixPath(name)
+                  if not name or p.is_absolute() or any(part in ("", ".", "..") for part in p.parts) or "\\" in name or ":" in name:
+                      raise SystemExit(f"Unsafe path: {name!r}")
+                  if name in seen:
+                      raise SystemExit(f"Duplicate path: {name!r}")
+                  seen.add(name)
+                  mode = info.external_attr >> 16
+                  if stat.S_ISLNK(mode) or (info.flag_bits & 1):
+                      raise SystemExit(f"Rejected symlink/encrypted entry: {name!r}")
+              z.extractall(out)
+              for info in infos:
+                  if not info.is_dir():
+                      data = (out / pathlib.Path(*pathlib.PurePosixPath(info.filename).parts)).read_bytes()
+                      manifest.append({"path":info.filename,"size":len(data),"sha256":hashlib.sha256(data).hexdigest()})
+              (out / "EXTRACTION_MANIFEST.json").write_text(json.dumps({
+                  "source_git_blob_sha1":git_blob,
+                  "source_archive_sha256":hashlib.sha256(raw).hexdigest(),
+                  "source_archive_bytes":len(raw),
+                  "entries":len(infos),
+                  "files":len(manifest),
+                  "zip_crc":"PASS",
+                  "execution":"No extracted file was executed.",
+                  "files_manifest":manifest
+              },indent=2),encoding="utf-8")
+              print(f"git_blob_sha1={git_blob}")
+              print(f"archive_sha256={hashlib.sha256(raw).hexdigest()}")
+              print(f"archive_bytes={len(raw)}")
+              print(f"entries={len(infos)}")
+              print(f"files={len(manifest)}")
+              print("zip_crc=PASS")
+          PY
+      - name: Upload complete extracted files including hidden files
+        uses: actions/upload-artifact@v4
+        with:
+          name: PyChess-Repository-Delivery-ZIP-Complete
+          path: repository_zip_extracted/
+          if-no-files-found: error
+          retention-days: 3
+          include-hidden-files: true
