@@ -412,8 +412,21 @@ class Searcher:
             if ply > 0 and tt_score is not None and self.pos.halfmove < 90 and not claim_available:
                 return tt_score
 
+        # At clock 98, a null pass fabricates a child at 99 where the
+        # opponent may announce a quiet move and claim the 50-move draw.
+        # A real pawn move or capture at this node would reset the clock, so
+        # do not let that synthetic claim trigger a Null Move cutoff.
+        null_move_98_has_zeroing_reply = (
+            self.pos.halfmove == 98
+            and any(
+                self.pos.board[frm].upper() == "P"
+                or self.pos.board[to] != "."
+                for frm, to, _promotion in moves
+            )
+        )
         if (self.config.use_null_move and can_null and not in_check and depth >= 3 and ply > 0
                 and abs(beta) < MATE_THRESHOLD and self.pos.halfmove < 99
+                and not null_move_98_has_zeroing_reply
                 and self.pos.has_null_move_material(self.pos.turn == "w")
                 and self.pos.evaluate() >= beta):
             saved_t, saved_ep, saved_h = self.pos.turn, self.pos.ep, self.pos.hash
