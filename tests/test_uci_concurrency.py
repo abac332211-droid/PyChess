@@ -555,6 +555,7 @@ class TestUCIConcurrency(unittest.TestCase):
 
         with patch(
             "pychess_engine.uci.threading.Thread.start",
+            autospec=True,
             side_effect=inspect_start_lock,
         ) as start:
             searcher = handle_go(
