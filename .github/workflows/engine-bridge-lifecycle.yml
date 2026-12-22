@@ -28,4 +28,4 @@ jobs:
       - name: Install pinned test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run complete EngineBridge test modules
-        run: python -m unittest -v tests.test_engine_bridge tests.test_engine_bridge_shutdown
+        run: python -m unittest discover -s tests -p 'test_engine_bridge*.py' -v

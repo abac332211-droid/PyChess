@@ -528,6 +528,11 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
 
             def __exit__(self, exc_type, exc_value, traceback):
                 self.release()
+                if (
+                    threading.current_thread().name == "engine-close"
+                    and "shutdown-commit" not in events
+                ):
+                    events.append("shutdown-commit")
 
         self.bridge.state_lock = ObservedLock()
 
@@ -567,7 +572,8 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertFalse(search.is_alive(), "search handler did not finish")
         self.assertFalse(errors, errors)
         self.assertEqual(len(spawned), 1)
-        self.assertLess(events.index("popen-return"), events.index("close-return"), events)
+        self.assertLess(events.index("popen-return"), events.index("shutdown-commit"), events)
+        self.assertLess(events.index("shutdown-commit"), events.index("close-return"), events)
         self.assertTrue(self.bridge.shutting_down)
         self.assertIsNotNone(spawned[0].poll(), "child survived completed close()")
         self.assertIsNone(self.bridge.session)
