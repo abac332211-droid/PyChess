@@ -214,6 +214,67 @@ class TestGate3BRepetitionHistoryAndSearch(unittest.TestCase):
         self.assertEqual(position_state(exceptional_position), exceptional_before)
 
 
+    def test_null_move_at_98_does_not_fabricate_claim_when_zeroing_move_exists(self):
+        fixtures = (
+            (
+                "capture",
+                "4k3/8/8/8/8/3N4/3r4/K7 b - - 98 50",
+                "d2d3",
+            ),
+            (
+                "pawn",
+                "4k3/8/8/8/3p4/8/3r4/K7 b - - 98 50",
+                "d4d3",
+            ),
+        )
+
+        class NullMoveRecordingSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.null_probe_seen = False
+                self.original_board = tuple(self.pos.board)
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if (
+                    ply == 2
+                    and not can_null
+                    and self.pos.halfmove == 99
+                    and tuple(self.pos.board) == self.original_board
+                ):
+                    self.null_probe_seen = True
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        config = SearchConfig(
+            use_tt=False,
+            use_quiesce=False,
+            use_null_move=True,
+            use_lmr=False,
+            use_pvs=False,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+
+        for label, fen, zeroing_uci in fixtures:
+            with self.subTest(zeroing_move=label):
+                position = Position(fen)
+                position.evaluate = lambda: 0
+                zeroing_move = uci_to_move(position, zeroing_uci)
+                self.assertIsNotNone(zeroing_move)
+                self.assertIn(zeroing_move, position.legal_moves())
+                before = position_state(position)
+
+                searcher = NullMoveRecordingSearcher(
+                    position, TranspositionTable(1), config=config
+                )
+                searcher.negamax(3, -10, -1, 1)
+
+                self.assertFalse(
+                    searcher.null_probe_seen,
+                    "A synthetic 98-to-99 pass must not hide a legal clock-reset move",
+                )
+                self.assertEqual(position_state(position), before)
+
+
 @unittest.skipUnless(SYZYGY_AVAILABLE, "python-chess not installed")
 class TestGate3BSyzygyTransitions(unittest.TestCase):
     class RecordingReader:
