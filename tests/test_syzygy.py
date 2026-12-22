@@ -290,6 +290,62 @@ class TestRealSyzygyFixtures(unittest.TestCase):
         pos = Position("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
         self.assertIsInstance(self.manager.probe_wdl_leaf(pos), int)
 
+    def test_real_root_dtz_matches_direct_python_chess_reference(self):
+        # Independently enumerate the legal root moves with python-chess and
+        # score each child from the actual RTBZ reader. This checks PyChess'
+        # root move selection and its 50-move claim adjustment against the
+        # reference library, rather than comparing the manager with itself.
+        fixtures = (
+            "8/8/8/8/8/4k3/8/4KQ2 w - - 12 1",
+            "8/8/8/8/8/4k3/8/4KQ2 w - - 98 50",
+        )
+
+        for fen in fixtures:
+            with self.subTest(halfmove=fen.split()[4]):
+                reference_board = chess.Board(fen)
+                best_reference_move = None
+                best_reference_score = -(10 ** 9)
+
+                for candidate in list(reference_board.legal_moves):
+                    reference_board.push(candidate)
+                    try:
+                        if reference_board.is_checkmate():
+                            candidate_score = MATE - 1
+                        elif reference_board.is_stalemate():
+                            candidate_score = 0
+                        else:
+                            dtz = self.manager.reader.probe_dtz(reference_board)
+                            distance = abs(int(dtz))
+                            if (
+                                dtz == 0
+                                or distance > 100
+                                or reference_board.halfmove_clock + distance > 100
+                            ):
+                                candidate_score = 0
+                            elif dtz < 0:
+                                candidate_score = TABLEBASE_WIN_SCORE - distance
+                            else:
+                                candidate_score = -(TABLEBASE_WIN_SCORE - distance)
+
+                            # python-chess independently checks whether the
+                            # child can claim the fifty-move draw now or by
+                            # announcing a legal next move.
+                            if reference_board.can_claim_fifty_moves():
+                                candidate_score = min(candidate_score, 0)
+                    finally:
+                        reference_board.pop()
+
+                    if candidate_score > best_reference_score:
+                        best_reference_score = candidate_score
+                        best_reference_move = candidate
+
+                engine_position = Position(fen)
+                engine_move, engine_score = self.manager.probe_root(engine_position)
+                self.assertIsNotNone(best_reference_move)
+                self.assertIsNotNone(engine_move)
+                self.assertEqual(move_to_uci(engine_move), best_reference_move.uci())
+                self.assertEqual(engine_score, best_reference_score)
+
 
     def test_missing_dtz_never_fabricates_a_mate_distance(self):
         mgr = SyzygyManager()
