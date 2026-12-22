@@ -631,7 +631,7 @@ class EngineBridge:
         key = (client_id, str(request_id))
         with self.state_lock:
             if self.shutting_down:
-                raise RuntimeError("UCI engine bridge is shutting down")
+                raise EngineShuttingDownError("UCI engine bridge is shutting down")
             # Cancellation may arrive before the analysis HTTP handler is
             # scheduled. Consume the tombstone without touching a newer search.
             if key in self.cancelled_request_ids:
@@ -665,7 +665,7 @@ class EngineBridge:
     def _begin_request(self) -> int:
         with self.state_lock:
             if self.shutting_down:
-                raise RuntimeError("UCI engine bridge is shutting down")
+                raise EngineShuttingDownError("UCI engine bridge is shutting down")
             self.generation += 1
             token = self.generation
             target = self.active_search_id
