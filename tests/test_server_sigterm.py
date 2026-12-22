@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 import educational_arrows.server as app
 
@@ -34,9 +35,29 @@ app.Handler = BlockingBodyHandler
 original_close = app.ENGINE.close
 
 def observed_close():
-    Path(os.environ["PCHESS_SIGTERM_CLOSING"]).write_text("closing", encoding="ascii")
     session = app.ENGINE.session
-    original_close()
+    close_errors = []
+
+    def close_engine():
+        try:
+            original_close()
+        except BaseException as exc:
+            close_errors.append(exc)
+
+    closer = threading.Thread(target=close_engine, name="observed-engine-close")
+    closer.start()
+    while True:
+        with app.ENGINE.state_lock:
+            committed = app.ENGINE.shutting_down
+        if committed:
+            break
+        time.sleep(0.001)
+    Path(os.environ["PCHESS_SIGTERM_CLOSING"]).write_text("closing", encoding="ascii")
+    closer.join(timeout=8)
+    if closer.is_alive():
+        raise RuntimeError("Engine close did not finish")
+    if close_errors:
+        raise close_errors[0]
     if session is None:
         record = {"session_was_present": False}
     else:
