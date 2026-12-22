@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from educational_arrows.server import EngineBridge
-from pychess_engine.perft import perft
+from pychess_engine.perft import PERFT_SUITE, perft
 from pychess_engine.position import Position, move_to_uci
 
 
@@ -35,6 +35,13 @@ class TestExtendedPerftAndMoveLegality(unittest.TestCase):
     def test_start_position_reference_perft_depth_four(self):
         # Canonical initial-position count; depth 4 is 197281 nodes.
         self.assertEqual(perft(Position(), 4), 197281)
+
+    def test_other_reference_positions_with_depth_four_counts(self):
+        for name, fen, counts in PERFT_SUITE:
+            if name == "Start" or len(counts) < 4:
+                continue
+            with self.subTest(position=name, depth=4):
+                self.assertEqual(perft(Position(fen), 4), counts[3])
 
     def test_both_castles_are_legal_when_path_is_clear_and_safe(self):
         position = Position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
