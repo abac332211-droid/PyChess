@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from educational_arrows.server import EngineBridge
+from educational_arrows.server import EngineBridge, EngineShuttingDownError
 
 
 MOCK_ENGINE = r'''
@@ -562,18 +562,23 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             closer = threading.Thread(target=run_close, name="engine-close", daemon=True)
             closer.start()
             self.assertTrue(close_called.wait(timeout=1.0))
-            self.assertTrue(close_lock_attempt.wait(timeout=1.0), "close did not contend for state_lock")
-            self.assertFalse(self.bridge.shutting_down)
+            self.assertTrue(close_lock_attempt.wait(timeout=1.0), "close did not acquire state_lock")
+            self.assertTrue(self.bridge.shutting_down, "shutdown must commit while Popen is blocked")
+            state_acquired = self.bridge.state_lock.acquire(timeout=0.5)
+            self.assertTrue(state_acquired, "state_lock remained held during blocked Popen")
+            if state_acquired:
+                self.bridge.state_lock.release()
             release_popen.set()
             closer.join(timeout=4.0)
             search.join(timeout=4.0)
 
         self.assertFalse(closer.is_alive(), "close() did not finish")
         self.assertFalse(search.is_alive(), "search handler did not finish")
-        self.assertFalse(errors, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], EngineShuttingDownError, errors)
         self.assertEqual(len(spawned), 1)
-        self.assertLess(events.index("popen-return"), events.index("shutdown-commit"), events)
-        self.assertLess(events.index("shutdown-commit"), events.index("close-return"), events)
+        self.assertLess(events.index("shutdown-commit"), events.index("popen-return"), events)
+        self.assertLess(events.index("popen-return"), events.index("close-return"), events)
         self.assertTrue(self.bridge.shutting_down)
         self.assertIsNotNone(spawned[0].poll(), "child survived completed close()")
         self.assertIsNone(self.bridge.session)
