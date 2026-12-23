@@ -73,6 +73,7 @@ jobs:
       - name: Compile all Python sources
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
       - name: TT history benchmark (baseline or post-fix)
+        if: false # Performance measurement is not part of automatic PR/Push validation.
         env:
           PYCHESS_EVENT_SHA: ${{ github.sha }}
           PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
@@ -90,6 +91,7 @@ jobs:
       - name: Run unittest suite
         run: python -m unittest discover -v
       - name: SEE capture-ordering benchmark (Python 3.12 only)
+        if: false # Performance measurement is not part of automatic PR/Push validation.
         if: matrix.python-version == '3.12'
         env:
           GITHUB_SHA: ${{ github.sha }}

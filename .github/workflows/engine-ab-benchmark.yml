@@ -1,9 +1,6 @@
 name: engine-ab-benchmark
 
 on:
-  push:
-    branches:
-      - research/engine-ab-baseline-2026-12-14
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -50,6 +47,7 @@ permissions:
 
 jobs:
   benchmark:
+    if: false # Fail-closed until GitHub Environment protection is independently verified.
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest
     timeout-minutes: 360

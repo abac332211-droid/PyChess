@@ -81,6 +81,7 @@ jobs:
         run: python engine.py perft
 
   quiescence-microbenchmark:
+    if: false # Performance measurements remain locked pending protected manual approval.
     name: Quiescence-only Legacy versus Reused
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -138,6 +139,7 @@ jobs:
           retention-days: 30
 
   quiescence-generation-ab:
+    if: false # Performance measurements remain locked pending protected manual approval.
     name: Quiescence generation Legacy versus Selective
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -173,6 +175,7 @@ jobs:
           retention-days: 30
 
   full-search:
+    if: false # Performance measurements remain locked pending protected manual approval.
     name: Full-search A/B depth ${{ matrix.depth }}
     runs-on: ubuntu-latest
     # Deep Kiwipete iterations need a larger engine budget; retain three paired trials.
