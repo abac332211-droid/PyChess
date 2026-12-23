@@ -43,6 +43,7 @@ jobs:
           python -m unittest tests.test_search_depth_options tests.test_search_depth_benchmark -v
 
       - name: Run controlled desktop UCI depth benchmark
+        if: false # Blocked pending explicit authorization.
         id: measure
         shell: bash
         run: |
