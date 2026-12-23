@@ -626,6 +626,63 @@ class TestGate3BSyzygyTransitions(unittest.TestCase):
                     ))
 
 
+    def test_search_falls_back_to_normal_search_when_root_dtz_read_fails(self):
+        class FailingReader:
+            def __init__(self):
+                self.dtz_calls = 0
+
+            def probe_dtz(self, board):
+                self.dtz_calls += 1
+                raise OSError("injected DTZ read failure")
+
+            def probe_wdl(self, board):
+                raise OSError("injected WDL read failure")
+
+            def close(self):
+                pass
+
+        manager = SyzygyManager(max_pieces=5)
+        reader = FailingReader()
+        manager.reader = reader
+        position = Position("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1")
+        before = position_state(position)
+
+        class FallbackRecordingSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.normal_search_calls = 0
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                self.normal_search_calls += 1
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        config = SearchConfig(
+            use_tt=False,
+            use_quiesce=False,
+            use_null_move=False,
+            use_lmr=False,
+            use_pvs=False,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = FallbackRecordingSearcher(
+            position,
+            TranspositionTable(1),
+            syzygy=manager,
+            config=config,
+            movetime=10.0,
+        )
+        best, pv = searcher.search_with_pv(max_depth=2, silent=True)
+
+        self.assertGreater(reader.dtz_calls, 0, "root DTZ failure path was not exercised")
+        self.assertGreater(searcher.normal_search_calls, 0, "ordinary search did not resume after DTZ failure")
+        self.assertIsNotNone(best)
+        self.assertIn(best, position.legal_moves())
+        self.assertTrue(pv)
+        self.assertEqual(pv[0], best)
+        self.assertEqual(position_state(position), before)
+
+
 class TestGate3BUCILoop(unittest.TestCase):
     def test_terminal_root_uses_only_the_supplied_output_and_joins_worker(self):
         engine = EngineState()
