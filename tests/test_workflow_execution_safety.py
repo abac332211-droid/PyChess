@@ -26,6 +26,20 @@ RISK_PATTERNS = (
 )
 
 
+def event_block(source):
+    lines = source.splitlines()
+    start = next((i for i, line in enumerate(lines) if line == "on:"), None)
+    if start is None:
+        raise AssertionError("Could not locate top-level workflow event block")
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if line and not line[0].isspace() and not line.startswith("#"):
+            break
+        end += 1
+    return "\n".join(lines[start + 1:end])
+
+
 def step_blocks(job_source):
     marks = list(re.finditer(r"(?m)^      - ", job_source))
     for index, mark in enumerate(marks):
@@ -67,6 +81,28 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
                                 is_step_locked(step),
                                 f"{path.name}:{job_name} contains a sensitive command in an unlocked step",
                             )
+
+    def test_real_match_workflows_do_not_run_from_push(self):
+        for name in (
+            "engine-ab-benchmark.yml",
+            "opponent-strength-calibration.yml",
+            "opponent-strength-tuning.yml",
+        ):
+            path = WORKFLOWS / name
+            if path.exists():
+                with self.subTest(workflow=name):
+                    self.assertNotRegex(event_block(path.read_text(encoding="utf-8")), r"(?m)^  push:")
+
+    def test_sensitive_workflows_are_not_manually_dispatchable(self):
+        for path in sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml")):
+            source = path.read_text(encoding="utf-8")
+            if any(re.search(pattern, source, re.IGNORECASE) for pattern in RISK_PATTERNS):
+                with self.subTest(workflow=path.name):
+                    self.assertNotRegex(
+                        event_block(source),
+                        r"(?m)^  workflow_dispatch:",
+                        "Sensitive workflow must not be manually dispatchable before protected-environment approval.",
+                    )
 
     def test_search_depth_functional_validation_remains_enabled(self):
         path = WORKFLOWS / "search-depth-benchmark.yml"

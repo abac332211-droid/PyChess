@@ -7,21 +7,6 @@ on:
       - "tests/test_stockfish_level_benchmark.py"
       - "docs/STOCKFISH_LEVEL_BENCHMARK.md"
       - ".github/workflows/stockfish-level-benchmark.yml"
-  workflow_dispatch:
-    inputs:
-      pairs:
-        description: "Opening pairs per configuration (2=smoke, 20=baseline)"
-        required: true
-        default: "20"
-        type: choice
-        options: ["2", "5", "10", "20"]
-      move_time:
-        description: "Stockfish seconds per move"
-        required: true
-        default: "0.25"
-        type: choice
-        options: ["0.10", "0.25", "0.50", "1.00"]
-
 permissions:
   contents: read
 
@@ -30,8 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  benchmark:
-    if: false # Stockfish download and real cross-play require separate explicit approval.
+  validation:
     runs-on: ubuntu-24.04
     env:
       BENCHMARK_PAIRS: ${{ github.event_name == 'pull_request' && '2' || inputs.pairs }}
