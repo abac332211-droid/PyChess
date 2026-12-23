@@ -151,3 +151,34 @@
 ## 8. حدود التنفيذ
 
 هذا التدقيق ساكن وتوثيقي. لم يتم تعديل `main` أو فروع العمل، ولم تتغير إعدادات الحماية أو Workflows، ولم يدمج أي PR أو يشغّل أي Workflow يطلق Benchmark. لم يتم تنزيل أو تشغيل Stockfish أو Fastchess، ولم تُجرَ أي مباراة أو تجربة قياس أو معايرة قوة. لا يُستنتج من وجود أمر في YAML أنه نُفذ بالفعل، كما لا يُستنتج من `if: false` وحده أنه لا توجد أي وسيلة تشغيل إدارية خارج الملف.
+
+
+## 9. توضيح جوهري: اختلاف نسخة اختبار الأمان بين PR #71 وفرع المراجعة
+
+بعد جلب ملف الاختبار نفسه من الرأسين، اتضح أن عقد الاختبار ليس متطابقاً:
+
+### نسخة PR #71
+
+- الرأس: `f42019f33a9a65de545441750fdc92725609ba2c`.
+- Blob الاختبار: `5461a39fade059e6c71881ff6d698d7f7560ca16`.
+- تتضمن `test_real_match_workflows_do_not_run_from_push`.
+- تتضمن `test_sensitive_workflows_are_not_manually_dispatchable`، وتمنع `workflow_dispatch` لأي Workflow يحتوي نمطاً من `RISK_PATTERNS` حتى إن كانت خطوة القياس مقفلة.
+- هذا هو الاختبار الذي فشل في PR #71 على Workflow التعليمي، وفق تشغيلات CI المسجلة سابقاً.
+
+### نسخة فرع المراجعة الحالية
+
+- الرأس السابق لهذا الملحق: `fa66c2bc89cb470c06c43de25e8544b9ef84e844`، ورأس الملحق الحالي موثق في سجل Git.
+- Blob الاختبار: `648fa1bf665267fe0d28a80c67e3437101ae72b6`.
+- تحتوي `test_all_sensitive_workflow_steps_fail_closed`، أي أنها تتحقق من قفل كل خطوة حساسة بـ`if: false` أو قفل الـJob.
+- تحتوي `test_no_unreviewed_reusable_workflow_or_event_dispatch_surface`، لكنها تمنع `workflow_call` و`workflow_run` و`repository_dispatch` والاستدعاءات القابلة لإعادة الاستخدام؛ **ولا تمنع `workflow_dispatch`**.
+- لا تظهر فيها أيضاً دالة `test_real_match_workflows_do_not_run_from_push`.
+
+### أثر هذا الاختلاف
+
+ملفات Workflows الخمسة على فرع المراجعة (`educational-arrows-mvp.yml` و`engine-ab-benchmark.yml` و`opponent-strength-calibration.yml` و`opponent-strength-tuning.yml` و`search-depth-benchmark.yml`) تحتوي `workflow_dispatch` مع أن خطوات القياس فيها مقفلة بـ`if: false`.
+
+- وفق اختبار PR #71 الأشد، ستفشل هذه الملفات في فحص منع dispatch.
+- وفق نسخة اختبار فرع المراجعة الحالية، لا يمثل وجود `workflow_dispatch` وحده فشلاً؛ وقد تجتاز فحص قفل الخطوات إذا بقيت كل أوامر المخاطر مقفلة.
+- لا يوجد دليل CI على أن نسخة اختبار فرع المراجعة الحالية نُفذت على رأس الفرع؛ تشغيل `engine-bridge-lifecycle` ليس دليلاً على ذلك.
+
+**الحكم:** هناك اختلاف فعلي في تغطية سياسة التشغيل اليدوي بين نسختي الاختبار. لا أسميه نجاحاً في منع dispatch، لأن النسخة الحالية لا تتحقق منه. يجب اتخاذ قرار صريح بشأن السياسة المطلوبة وإعادة تضمين اختبار مناسب إذا كان منع التشغيل اليدوي شرطاً من شروط Gate A3.
