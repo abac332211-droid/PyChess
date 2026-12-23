@@ -1,10 +1,6 @@
 name: TT-01 isolated A/B benchmark (5 repeats)
 
 on:
-  push:
-    branches:
-      - tt01-ab-benchmark-20261220
-
 permissions:
   contents: read
 
@@ -55,6 +51,7 @@ jobs:
           lscpu || true
 
       - name: Run paired TT-01 benchmark
+        if: false # Blocked pending explicit authorization.
         env:
           PYCHESS_WORKSPACE_ROOT: ${{ github.workspace }}
           TT01_POSITION: ${{ matrix.position }}
