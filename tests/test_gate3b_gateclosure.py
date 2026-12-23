@@ -274,9 +274,13 @@ class TestGate3BRepetitionHistoryAndSearch(unittest.TestCase):
 
         # Both searches must establish the same fail-high fact. The reference
         # score is the exact draw value, which is above this narrow beta bound.
-        self.assertGreaterEqual(reference_score, -1)
-        self.assertEqual(enabled_score, disabled_score)
-        self.assertGreaterEqual(enabled_score, -1)
+        beta = -1
+        enabled_fail_high = enabled_score >= beta
+        disabled_fail_high = disabled_score >= beta
+        reference_fail_high = reference_score >= beta
+        self.assertTrue(reference_fail_high)
+        self.assertEqual(enabled_fail_high, disabled_fail_high)
+        self.assertEqual(enabled_fail_high, reference_fail_high)
         self.assertEqual(position_state(enabled_position), position_state(Position(fen)))
         self.assertEqual(position_state(disabled_position), position_state(Position(fen)))
 
