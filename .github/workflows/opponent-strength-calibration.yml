@@ -1,10 +1,6 @@
 name: opponent-strength-calibration
 
 on:
-  push:
-    branches:
-      - feat/opponent-levels-undo-2026-12-11
-      - ops/strength-calibration-dispatch-2026-12-15
   workflow_dispatch:
     inputs:
       pair:
@@ -93,6 +89,7 @@ jobs:
           echo "pairs=$pairs" >> "$GITHUB_OUTPUT"
           echo "max_plies=$max_plies" >> "$GITHUB_OUTPUT"
       - name: Run isolated, color-swapped real-engine matches
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_strength.py \
             --pair "${{ steps.parameters.outputs.pair }}" \
