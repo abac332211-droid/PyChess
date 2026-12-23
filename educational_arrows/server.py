@@ -1001,7 +1001,7 @@ class EngineBridge:
             raise StaleRequestError("Request was cancelled before it started")
         try:
             search_token, infos, bestmove = self._run_search(
-                fen, profile["depth"], legal_uci, requested, token,
+                fen, profile["depth"], None, requested, token,
                 history=history, start_fen=start_fen,
             )
         finally:

@@ -122,7 +122,16 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
     before = _capture_profiles(position, enemy_turn)
     after_profiles = _capture_profiles(after, after.turn)
 
-    frm, to, _promotion = move
+    frm, to, promotion = move
+    moving_piece = position.board[frm]
+    castling_rook = None
+    if moving_piece.upper() == "K" and abs(to - frm) == 2:
+        rank_start = 56 if moving_piece.isupper() else 0
+        if to > frm:
+            castling_rook = (rank_start + 7, rank_start + 5)
+        else:
+            castling_rook = (rank_start, rank_start + 3)
+
     reasons = []
     seen = set()
 
@@ -137,12 +146,24 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
         if not before_options or not any(not option["recapturable"] for option in before_options):
             continue
 
-        # Track the selected piece to its destination; all other pieces stay
-        # on their original square. The rook moved by castling is handled by
-        # the ordinary unchanged-square pass only when it remains in place.
-        result_square = square_name(to) if origin == frm else origin_square
+        # Follow the selected piece, including its promoted identity, and the
+        # rook that changes squares during castling. Other friendly pieces
+        # remain on their original squares.
         expected_piece = piece
-        if after.board[(8 - int(result_square[1])) * 8 + ord(result_square[0]) - ord("a")] != expected_piece:
+        is_moved_piece = origin == frm or (
+            castling_rook is not None and origin == castling_rook[0]
+        )
+        if origin == frm:
+            result_square = square_name(to)
+            if promotion:
+                expected_piece = promotion
+        elif castling_rook is not None and origin == castling_rook[0]:
+            result_square = square_name(castling_rook[1])
+        else:
+            result_square = origin_square
+
+        result_index = (8 - int(result_square[1])) * 8 + ord(result_square[0]) - ord("a")
+        if after.board[result_index] != expected_piece:
             continue
         if result_square in seen:
             continue
@@ -151,8 +172,19 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
         if any(not option["recapturable"] for option in after_options):
             continue
 
-        name = PIECE_NAMES[piece]
-        if origin == frm:
+        name = PIECE_NAMES[expected_piece]
+        if origin == frm and promotion:
+            lead = (
+                f"تُبعد القطعة الناتجة عن ترقية البيدق إلى {name} عن أخذ مباشر "
+                f"كان متاحاً للخصم من دون رد قانوني مباشر؛ "
+                f"ظهرت على {result_square} بعد الترقية."
+            )
+        elif castling_rook is not None and origin == castling_rook[0]:
+            lead = (
+                f"تُبعد {name} عن أخذ مباشر كان متاحاً للخصم من دون رد قانوني مباشر؛ "
+                f"نُقلت بالتبييت من {origin_square} إلى {result_square}."
+            )
+        elif origin == frm:
             lead = (
                 f"تُبعد {name} عن أخذ مباشر كان متاحاً للخصم من دون رد قانوني مباشر؛ "
                 f"نُقلت من {origin_square} إلى {result_square}."
@@ -177,9 +209,9 @@ def _protection_reasons(position: Position, move: tuple, after: Position) -> lis
             )
 
         reasons.append({
-            "code": "piece_saved" if origin == frm else "piece_defended",
+            "code": "piece_saved" if is_moved_piece else "piece_defended",
             "text": lead + " " + detail,
-            "piece": piece,
+            "piece": expected_piece,
             "square": result_square,
         })
         seen.add(result_square)

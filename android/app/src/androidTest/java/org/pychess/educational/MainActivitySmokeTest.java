@@ -9,6 +9,9 @@ import static org.junit.Assert.assertTrue;
 
 import android.os.Build;
 import android.security.NetworkSecurityPolicy;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import android.webkit.WebView;
 import android.webkit.WebViewRenderProcess;
 
@@ -144,6 +147,88 @@ public final class MainActivitySmokeTest {
             scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
             assertNotNull("Initial WebView was not created after the embedded host became ready",
                 retainedWebView.get());
+
+            // A main-frame HTTP error may be followed by onPageFinished on some
+            // WebView versions. The failure UI must remain visible until a new
+            // navigation starts, then the normal app page must recover.
+            scenario.onActivity(currentActivity -> currentActivity.getGameWebView().loadUrl(
+                "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__"
+            ));
+            AtomicReference<Boolean> mainFrameFailureVisible = new AtomicReference<>(false);
+            long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < failureDeadline
+                    && !Boolean.TRUE.equals(mainFrameFailureVisible.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView failedView = currentActivity.getGameWebView();
+                    mainFrameFailureVisible.set(
+                        currentActivity.getPageLoadError() != null
+                        && failedView != null
+                        && failedView.getVisibility() == View.GONE
+                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                    );
+                });
+                if (!Boolean.TRUE.equals(mainFrameFailureVisible.get())) Thread.sleep(250);
+            }
+            // Allow any delayed onPageFinished callback to arrive before
+            // asserting the failure state is still visible.
+            Thread.sleep(500);
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                mainFrameFailureVisible.set(
+                    currentActivity.getPageLoadError() != null
+                    && failedView != null
+                    && failedView.getVisibility() == View.GONE
+                    && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                );
+            });
+            assertTrue(
+                "Main-frame HTTP failure was hidden or cleared by a late page-finished callback",
+                Boolean.TRUE.equals(mainFrameFailureVisible.get())
+            );
+
+            // Retry the exact same failed URL. A new onPageStarted must
+            // clear the previous attempt's marker, and this second HTTP 404
+            // must produce a fresh visible failure rather than being ignored.
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
+                failedView.setVisibility(View.VISIBLE);
+                failedView.loadUrl("http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__");
+            });
+            AtomicReference<Boolean> retryFailureVisible = new AtomicReference<>(false);
+            long retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < retryDeadline && !Boolean.TRUE.equals(retryFailureVisible.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView failedView = currentActivity.getGameWebView();
+                    retryFailureVisible.set(
+                        currentActivity.getPageLoadError() != null
+                        && failedView != null
+                        && failedView.getVisibility() == View.GONE
+                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                    );
+                });
+                if (!Boolean.TRUE.equals(retryFailureVisible.get())) Thread.sleep(250);
+            }
+            assertTrue("Retrying the same failed URL did not report a fresh visible failure",
+                Boolean.TRUE.equals(retryFailureVisible.get()));
+
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
+                failedView.setVisibility(View.VISIBLE);
+                failedView.loadUrl("http://127.0.0.1:" + MainActivity.SERVER_PORT + "/");
+            });
+            AtomicReference<Boolean> pageRestored = new AtomicReference<>(false);
+            long restoreDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (System.nanoTime() < restoreDeadline && !Boolean.TRUE.equals(pageRestored.get())) {
+                scenario.onActivity(currentActivity -> pageRestored.set(
+                    currentActivity.isPageLoaded() && currentActivity.getPageLoadError() == null
+                ));
+                if (!Boolean.TRUE.equals(pageRestored.get())) Thread.sleep(250);
+            }
+            assertTrue("The Arabic app page did not recover after the main-frame HTTP error",
+                Boolean.TRUE.equals(pageRestored.get()));
+            scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
 
             AtomicReference<String> result = new AtomicReference<>(null);
             activity.runOnUiThread(() -> {
@@ -501,6 +586,24 @@ public final class MainActivitySmokeTest {
         return false;
     }
 
+    private static boolean hasVisibleFailureMessage(View view) {
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (view.getVisibility() == View.VISIBLE
+                    && text != null
+                    && text.toString().startsWith("تعذّر تحميل واجهة الشطرنج.")) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                if (hasVisibleFailureMessage(group.getChildAt(index))) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean awaitRendererFailure(
             ActivityScenario<MainActivity> scenario,
             long timeout,
@@ -513,6 +616,7 @@ public final class MainActivitySmokeTest {
                 activity.getRendererRestartCount() == 1
                 && activity.getGameWebView() == null
                 && activity.getPageLoadError() != null
+                && hasVisibleFailureMessage(activity.getWindow().getDecorView())
             ));
             if (Boolean.TRUE.equals(failed.get())) return true;
             Thread.sleep(250);

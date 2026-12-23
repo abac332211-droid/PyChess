@@ -56,6 +56,9 @@ public final class MainActivity extends Activity {
     private volatile boolean hostStarted = false;
     private volatile String startupError = null;
     private volatile String pageLoadError = null;
+    // Retain the URL of a failed main-frame navigation so a delayed
+    // onPageFinished callback cannot be mistaken for a later navigation.
+    private volatile String failedMainFrameUrl = "";
     private volatile String pageConsoleError = null;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
@@ -170,6 +173,11 @@ public final class MainActivity extends Activity {
                 }
                 currentPageUrl = url == null ? "" : url;
                 pageLoaded = false;
+                // onPageStarted denotes a new navigation attempt, even when
+                // the URL is identical to the URL that failed previously.
+                // Clear the previous attempt's failure so an explicit retry
+                // can recover; onPageFinished remains guarded by any new error.
+                failedMainFrameUrl = "";
                 pageLoadError = null;
                 Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
             }
@@ -180,6 +188,20 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 currentPageUrl = url == null ? "" : url;
+                if (currentPageUrl.equals(failedMainFrameUrl)) {
+                    pageLoaded = false;
+                    Log.w(TAG, "webview:onPageFinished ignored for failed URL url="
+                            + currentPageUrl);
+                    return;
+                }
+                if (pageLoadError != null) {
+                    // Some WebView versions call onPageFinished after a main-frame
+                    // error. Do not let that late callback erase the visible failure.
+                    pageLoaded = false;
+                    Log.w(TAG, "webview:onPageFinished ignored after main-frame error url="
+                            + currentPageUrl + " error=" + pageLoadError);
+                    return;
+                }
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
                 Log.i(TAG, "webview:onPageFinished url=" + currentPageUrl
                         + " pageLoaded=" + pageLoaded + " progress=" + pageProgress);
@@ -198,9 +220,11 @@ public final class MainActivity extends Activity {
                     WebResourceError error
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
+                    failedMainFrameUrl = request.getUrl().toString();
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
+                    pageLoaded = false;
                     cancelRendererRecoveryTimeout();
                     showWebViewFailure(pageLoadError);
                 }
@@ -213,9 +237,11 @@ public final class MainActivity extends Activity {
                     android.webkit.WebResourceResponse response
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
+                    failedMainFrameUrl = request.getUrl().toString();
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
+                    pageLoaded = false;
                     cancelRendererRecoveryTimeout();
                     showWebViewFailure(pageLoadError);
                 }
@@ -348,21 +374,33 @@ public final class MainActivity extends Activity {
     }
 
     private void showRendererRestarting() {
-        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
+        if (webView != null) webView.setVisibility(View.GONE);
+        if (progressBar != null) {
+            progressBar.setVisibility(View.VISIBLE);
+            progressBar.bringToFront();
+        }
         if (statusText != null) {
             statusText.setText("تعطّل عارض الواجهة؛ جارٍ إعادة تشغيله...");
             statusText.setTextColor(Color.DKGRAY);
             statusText.setVisibility(View.VISIBLE);
+            statusText.bringToFront();
         }
     }
 
     private void showWebViewFailure(String message) {
+        pageLoaded = false;
+        // A failed WebView can otherwise cover the diagnostic TextView because
+        // it is added after the loading views. Hide it and explicitly raise the
+        // failure UI above every remaining child in the root container.
+        if (webView != null) webView.setVisibility(View.GONE);
         if (progressBar != null) progressBar.setVisibility(View.GONE);
         if (statusText != null) {
             statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد فتح التطبيق.\n" + message);
             statusText.setTextColor(Color.RED);
             statusText.setVisibility(View.VISIBLE);
+            statusText.bringToFront();
         }
+        if (rootView != null) rootView.invalidate();
     }
 
     private void stopEmbeddedHostAsync() {

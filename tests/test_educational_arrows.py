@@ -192,6 +192,45 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(args, (START, 2, None, 1, 1))
         self.assertEqual(kwargs, {"history": None, "start_fen": None})
 
+    def test_opponent_level_full_root_search_does_not_restrict_all_legal_moves(self):
+        bridge = EngineBridge()
+        info = {
+            "depth": 3, "multipv": 1,
+            "score": {"kind": "cp", "value": 24},
+            "pv": ["e2e4"],
+        }
+        with patch.object(bridge, "_begin_client_request", return_value=(7, None, False)):
+            with patch.object(bridge, "token_is_current", return_value=True):
+                with patch.object(
+                    bridge, "_run_search", return_value=(7, {1: info}, "e2e4")
+                ) as run:
+                    result = bridge.best_move_analysis_for_level(START, level=3)
+
+        self.assertEqual(result["move"], "e2e4")
+        self.assertTrue(result["multipv_complete"])
+        args, kwargs = run.call_args
+        self.assertEqual(args, (START, 3, None, 1, 7))
+        self.assertEqual(kwargs, {"history": None, "start_fen": None})
+
+    def test_opponent_level_full_root_search_runs_against_real_uci_engine(self):
+        bridge = EngineBridge()
+        try:
+            result = bridge.best_move_analysis_for_level(START, level=3)
+        finally:
+            bridge.close()
+
+        legal = {
+            move_to_uci(move)
+            for move in Position(START, strict_fen=True).legal_moves()
+        }
+        self.assertIn(result["move"], legal)
+        self.assertIn(result["bestmove"], legal)
+        self.assertTrue(result["multipv_complete"], result)
+        self.assertEqual(result["depth"], 3)
+        self.assertGreater(result["nodes"], 0)
+        self.assertGreater(result["nps"], 0)
+        self.assertGreaterEqual(result["elapsedMs"], 0)
+
     def test_selected_piece_facts_keep_history_for_fivefold_draw_detection(self):
         history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3 + ["g1f3", "g8f6", "f3g1"]
         position = Position(START, strict_fen=True)
@@ -630,6 +669,86 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertTrue(any(
             item["code"] == "promotion" for item in explanation["reasons"]
         ))
+
+    def test_castling_tracks_the_rook_moved_from_h_file_to_f_file(self):
+        position = Position(
+            "4k2r/8/8/8/8/8/8/4K2R w K - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e1g1")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        rook_reasons = [
+            item for item in reasons
+            if item["square"] == "f1" and item["piece"] == "R"
+        ]
+        self.assertTrue(rook_reasons, reasons)
+        self.assertEqual(rook_reasons[0]["code"], "piece_saved")
+        self.assertIn("التبييت", rook_reasons[0]["text"])
+        self.assertIn("القلعة", rook_reasons[0]["text"])
+
+    def test_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
+        position = Position(
+            "8/PB6/8/8/7k/8/r7/7K w - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "a7a8q")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        promoted = [
+            item for item in reasons
+            if item["square"] == "a8" and item["piece"] == "Q"
+        ]
+        self.assertTrue(promoted, reasons)
+        self.assertEqual(promoted[0]["code"], "piece_saved")
+        self.assertIn("ترقية البيدق", promoted[0]["text"])
+        self.assertIn("الوزير", promoted[0]["text"])
+
+    def test_black_castling_tracks_the_rook_moved_from_h8_to_f8(self):
+        position = Position(
+            "4k2r/8/8/8/8/8/8/4K2R b k - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e8g8")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        rook_reasons = [
+            item for item in reasons
+            if item["square"] == "f8" and item["piece"] == "r"
+        ]
+        self.assertTrue(rook_reasons, reasons)
+        self.assertEqual(rook_reasons[0]["code"], "piece_saved")
+        self.assertIn("التبييت", rook_reasons[0]["text"])
+        self.assertIn("القلعة", rook_reasons[0]["text"])
+
+    def test_black_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
+        position = Position(
+            "7k/R7/8/8/7K/8/p7/1R6 b - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "a2b1q")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        promoted = [
+            item for item in reasons
+            if item["square"] == "b1" and item["piece"] == "q"
+        ]
+        self.assertTrue(promoted, reasons)
+        self.assertEqual(promoted[0]["code"], "piece_saved")
+        self.assertIn("ترقية البيدق", promoted[0]["text"])
+        self.assertIn("الوزير", promoted[0]["text"])
 
     def test_black_checkmate_and_mate_evaluation_are_explained(self):
         position = Position(
