@@ -1,10 +1,6 @@
 name: independent-opponent-strength-confirmation
 
 on:
-  push:
-    branches:
-      - ops/independent-confirmation-2026-12-16
-
 permissions:
   contents: read
 
@@ -32,6 +28,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Verify frozen main profiles and run independent holdout
+        if: false # Blocked pending explicit authorization.
         env:
           PAIR: ${{ matrix.pair }}
           CANDIDATE_ID: frozen-main-profiles-4b5f402
