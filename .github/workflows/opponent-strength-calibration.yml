@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   calibration:
-    if: false # Fail-closed until GitHub Environment protection is independently verified.
+    if: false # Real matches blocked pending separate authorization.
     # Keep this legacy bounded comparison on its original branch only.
     # The integration branch runs the separate unbounded full-matrix job below.
     name: Paired-opening engine match
@@ -90,7 +90,7 @@ jobs:
           retention-days: 30
 
   full-matrix:
-    if: false # Fail-closed until GitHub Environment protection is independently verified.
+    if: false # Real matches blocked pending separate authorization.
     name: Full calibration ${{ matrix.pair }}
     strategy:
       fail-fast: false

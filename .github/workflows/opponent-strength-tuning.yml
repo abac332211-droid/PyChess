@@ -44,7 +44,7 @@ permissions:
 
 jobs:
   level-2-exploration:
-    if: false # Fail-closed until GitHub Environment protection is independently verified.
+    if: false # Real matches blocked pending separate authorization.
     name: Level 2 candidate loss window ${{ matrix.max_loss_cp }} cp
     strategy:
       fail-fast: false
@@ -74,7 +74,7 @@ jobs:
           retention-days: 30
 
   manual-exploration:
-    if: false # Fail-closed until GitHub Environment protection is independently verified.
+    if: false # Real matches blocked pending separate authorization.
     name: Manual ${{ inputs.stage }} candidate
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -106,7 +106,7 @@ jobs:
           retention-days: 30
 
   independent-confirmation:
-    if: false # Fail-closed until GitHub Environment protection is independently verified.
+    if: false # Real matches blocked pending separate authorization.
     name: Independent confirmation ${{ matrix.pair }}
     strategy:
       fail-fast: false

@@ -47,7 +47,7 @@ permissions:
 
 jobs:
   benchmark:
-    if: false # Fail-closed until GitHub Environment protection is independently verified.
+    if: false # Real matches blocked pending separate authorization.
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest
     timeout-minutes: 360

@@ -73,7 +73,7 @@ jobs:
       - name: Compile all Python sources
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
       - name: TT history benchmark (baseline or post-fix)
-        if: false # Performance measurement is not part of automatic PR/Push validation.
+        if: false # Performance measurements are not automatic PR/Push validation.
         env:
           PYCHESS_EVENT_SHA: ${{ github.sha }}
           PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
@@ -91,7 +91,7 @@ jobs:
       - name: Run unittest suite
         run: python -m unittest discover -v
       - name: SEE capture-ordering benchmark (Python 3.12 only)
-        if: false # Performance measurement is not part of automatic PR/Push validation.
+        if: false # Performance measurements are not automatic PR/Push validation.
         env:
           GITHUB_SHA: ${{ github.sha }}
         run: python tools/benchmark_see_ordering.py
@@ -103,6 +103,7 @@ jobs:
         run: python engine.py perft
 
   browser-evidence:
+    if: false # Real UCI browser run is not Fake UCI; disabled pending separate approval.
     name: Browser integration and evidence (Python 3.12)
     needs: validate
     runs-on: ubuntu-latest
