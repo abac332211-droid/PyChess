@@ -42,7 +42,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python tools/ci_pr_provenance.py
       - name: Android release gate (fail closed)
-        if: matrix.python-version == '3.12'
         shell: bash
         run: |
           wrapper=$(find . -maxdepth 6 -type f -name gradlew -print -quit)

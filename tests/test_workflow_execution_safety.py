@@ -16,16 +16,16 @@ def read_workflow(name: str) -> str:
 
 
 def job_block(source: str, job_name: str) -> str:
-    match = re.search(rf"(?m)^  {re.escape(job_name)}:\\n", source)
+    match = re.search(rf"(?m)^  {re.escape(job_name)}:\n", source)
     if match is None:
         raise AssertionError(f"Missing workflow job: {job_name}")
     tail = source[match.end():]
-    end = re.search(r"(?m)^  [A-Za-z0-9_-]+:\\n", tail)
+    end = re.search(r"(?m)^  [A-Za-z0-9_-]+:\n", tail)
     return tail[:end.start()] if end else tail
 
 
 def top_level_events(source: str) -> str:
-    match = re.search(r"(?ms)^on:\\n(.*?)(?=^[A-Za-z][A-Za-z0-9_-]*:\\s*$)", source)
+    match = re.search(r"(?ms)^on:\n(.*?)(?=^[A-Za-z][A-Za-z0-9_-]*:\s*$)", source)
     if match is None:
         raise AssertionError("Could not locate top-level workflow event block")
     return match.group(1)
@@ -34,7 +34,7 @@ def top_level_events(source: str) -> str:
 class WorkflowExecutionSafetyTests(unittest.TestCase):
     def assert_job_locked(self, workflow: str, job: str) -> None:
         block = job_block(read_workflow(workflow), job)
-        self.assertRegex(block, r"(?m)^    if:\\s*false\\b")
+        self.assertRegex(block, r"(?m)^    if:\s*false\b")
 
     def test_real_match_workflows_have_no_push_trigger(self):
         for workflow in (
@@ -55,7 +55,7 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
     def test_search_depth_functional_job_remains_active_and_benchmarks_are_locked(self):
         source = read_workflow("search-depth-benchmark.yml")
         functional = job_block(source, "functional")
-        self.assertNotRegex(functional, r"(?m)^    if:\\s*false\\b")
+        self.assertNotRegex(functional, r"(?m)^    if:\s*false\b")
         self.assertIn("python -m unittest discover -v", functional)
         for job in ("quiescence-microbenchmark", "quiescence-generation-ab", "full-search"):
             self.assert_job_locked("search-depth-benchmark.yml", job)
@@ -68,8 +68,9 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
             "      - name: SEE capture-ordering benchmark (Python 3.12 only)",
         ):
             start = source.index(marker)
-            tail = source[start:source.find("\\n      - name:", start + len(marker))]
-            self.assertRegex(tail, r"(?m)^        if:\\s*false\\b")
+            next_step = source.find("\n      - name:", start + len(marker))
+            tail = source[start:next_step if next_step >= 0 else len(source)]
+            self.assertRegex(tail, r"(?m)^        if:\s*false\b")
 
     def test_mock_uci_lifecycle_coverage_is_retained(self):
         workflow = read_workflow("engine-bridge-lifecycle.yml")
