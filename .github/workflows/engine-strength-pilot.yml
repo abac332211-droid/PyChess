@@ -1,14 +1,6 @@
 name: engine-strength-pilot
 
 on:
-  push:
-    branches:
-      - engine/development-review-v5.4.5-2026-12-09
-    paths:
-      - ".github/workflows/engine-strength-pilot.yml"
-      - "tools/run_engine_match_baseline.py"
-      - "engine.py"
-      - "pychess_engine/**"
   workflow_dispatch:
 
 permissions:
@@ -53,6 +45,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/PyChess-baseline" rev-parse HEAD)" = "$BASELINE_SHA"
 
       - name: Download and verify pinned Fastchess binary
+        if: false # Blocked by repository execution-safety policy pending separate authorization.
         shell: bash
         run: |
           set -euo pipefail
@@ -69,6 +62,7 @@ jobs:
           echo "FASTCHESS_BIN=$binary" >> "$GITHUB_ENV"
 
       - name: Run 20-opening colour-paired pilot
+        if: false # Blocked by repository execution-safety policy pending separate authorization.
         shell: bash
         run: |
           set -euo pipefail
