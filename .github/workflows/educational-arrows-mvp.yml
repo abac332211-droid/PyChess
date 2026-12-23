@@ -103,7 +103,6 @@ jobs:
         run: python engine.py perft
 
   browser-evidence:
-    if: false # Real UCI browser run is not Fake UCI; disabled pending separate approval.
     name: Browser integration and evidence (Python 3.12)
     needs: validate
     runs-on: ubuntu-latest
