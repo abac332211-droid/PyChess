@@ -1,9 +1,6 @@
 name: engine-ab-benchmark
 
 on:
-  push:
-    branches:
-      - research/engine-ab-baseline-2026-12-14
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -86,6 +83,7 @@ jobs:
           git cat-file -e "$BASELINE_SHA^{commit}"
 
       - name: Download pinned Fastchess release
+        if: false # Blocked pending explicit authorization.
         shell: bash
         run: |
           set -euo pipefail
@@ -108,6 +106,7 @@ jobs:
         run: python -m unittest tests.test_engine_ab_benchmark -v
 
       - name: Run fixed-nodes and fixed-time SPRT tournaments
+        if: false # Blocked pending explicit authorization.
         env:
           BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
