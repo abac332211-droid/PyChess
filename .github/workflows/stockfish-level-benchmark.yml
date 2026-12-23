@@ -1,12 +1,6 @@
 name: PyChess vs Stockfish 19 level benchmark
 
 on:
-  pull_request:
-    paths:
-      - "tools/benchmark_stockfish_levels.py"
-      - "tests/test_stockfish_level_benchmark.py"
-      - "docs/STOCKFISH_LEVEL_BENCHMARK.md"
-      - ".github/workflows/stockfish-level-benchmark.yml"
   workflow_dispatch:
     inputs:
       pairs:
@@ -31,6 +25,7 @@ concurrency:
 
 jobs:
   benchmark:
+    if: false # Stockfish download and real cross-play require separate explicit approval.
     runs-on: ubuntu-24.04
     env:
       BENCHMARK_PAIRS: ${{ github.event_name == 'pull_request' && '2' || inputs.pairs }}

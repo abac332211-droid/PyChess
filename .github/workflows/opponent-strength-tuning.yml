@@ -1,10 +1,6 @@
 name: opponent-strength-tuning
 
 on:
-  push:
-    branches:
-      - ops/opponent-level-tuning-protocol-2026-12-16
-      - integration/search-depth-opponent-calibration-2026-12-16
   workflow_dispatch:
     inputs:
       stage:
@@ -48,7 +44,7 @@ permissions:
 
 jobs:
   level-2-exploration:
-    if: github.event_name == 'push' || inputs.stage == 'explore-l2'
+    if: false # Real matches blocked pending separate authorization.
     name: Level 2 candidate loss window ${{ matrix.max_loss_cp }} cp
     strategy:
       fail-fast: false
@@ -78,7 +74,7 @@ jobs:
           retention-days: 30
 
   manual-exploration:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage != 'explore-l2' && inputs.stage != 'confirm'
+    if: false # Real matches blocked pending separate authorization.
     name: Manual ${{ inputs.stage }} candidate
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -110,7 +106,7 @@ jobs:
           retention-days: 30
 
   independent-confirmation:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'confirm'
+    if: false # Real matches blocked pending separate authorization.
     name: Independent confirmation ${{ matrix.pair }}
     strategy:
       fail-fast: false
