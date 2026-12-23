@@ -291,27 +291,68 @@ class TestRealSyzygyFixtures(unittest.TestCase):
         self.assertIsInstance(self.manager.probe_wdl_leaf(pos), int)
 
     def test_real_root_dtz_matches_direct_python_chess_reference(self):
-        # Independently enumerate the legal root moves with python-chess and
-        # score each child from the actual RTBZ reader. This checks PyChess'
-        # root move selection and its 50-move claim adjustment against the
-        # reference library, rather than comparing the manager with itself.
+        # Independently enumerate legal root moves with python-chess and score
+        # each child using the genuine RTBZ reader. This cross-checks PyChess'
+        # move mapping, root selection and rule-50 adjustment against a separate
+        # legal-move implementation, not against SyzygyManager itself.
+        #
+        # The bundled genuine tables cover KPvK and KQvK. They therefore allow
+        # real root checks for a pawn move and a capture to kings-only. Promotion
+        # and en-passant conversion remain covered by the synthetic transition
+        # reader below because the fixture set lacks the required KRvK/KBvK/
+        # KNvK and KPPvK tables for a complete independent probe of those moves.
         fixtures = (
-            "8/8/8/8/8/4k3/8/4KQ2 w - - 12 1",
-            "8/8/8/8/8/4k3/8/4KQ2 w - - 98 50",
+            (
+                "queen_quiet",
+                "8/8/8/8/8/4k3/8/4KQ2 w - - 12 1",
+                None,
+            ),
+            (
+                "queen_near_rule50",
+                "8/8/8/8/8/4k3/8/4KQ2 w - - 98 50",
+                None,
+            ),
+            (
+                "pawn_move",
+                "4k3/8/8/8/8/8/4P3/4K3 w - - 12 1",
+                "pawn",
+            ),
+            (
+                "capture_to_kings_only",
+                "K7/8/8/4k3/3Q4/8/8/8 b - - 0 1",
+                "capture",
+            ),
         )
 
-        for fen in fixtures:
-            with self.subTest(halfmove=fen.split()[4]):
+        for label, fen, transition in fixtures:
+            with self.subTest(case=label):
                 reference_board = chess.Board(fen)
                 best_reference_move = None
                 best_reference_score = -(10 ** 9)
+                transition_seen = False
 
                 for candidate in list(reference_board.legal_moves):
+                    is_capture = reference_board.is_capture(candidate)
+                    is_pawn_move = (
+                        reference_board.piece_at(candidate.from_square) is not None
+                        and reference_board.piece_at(candidate.from_square).piece_type == chess.PAWN
+                    )
+                    is_promotion = candidate.promotion is not None
                     reference_board.push(candidate)
                     try:
+                        if transition == "capture" and is_capture and reference_board.is_insufficient_material():
+                            transition_seen = True
+                        elif transition == "pawn" and is_pawn_move and not is_promotion:
+                            transition_seen = (
+                                reference_board.piece_at(candidate.to_square)
+                                == chess.Piece(chess.PAWN, chess.WHITE)
+                            )
+
                         if reference_board.is_checkmate():
                             candidate_score = MATE - 1
-                        elif reference_board.is_stalemate():
+                        elif reference_board.is_stalemate() or reference_board.is_insufficient_material():
+                            # Includes the capture transition to K vs K, which
+                            # is a dead position and needs no tablebase file.
                             candidate_score = 0
                         else:
                             dtz = self.manager.reader.probe_dtz(reference_board)
@@ -327,9 +368,8 @@ class TestRealSyzygyFixtures(unittest.TestCase):
                             else:
                                 candidate_score = -(TABLEBASE_WIN_SCORE - distance)
 
-                            # python-chess independently checks whether the
-                            # child can claim the fifty-move draw now or by
-                            # announcing a legal next move.
+                            # python-chess independently checks current and
+                            # announced-move 50-move claims for the child.
                             if reference_board.can_claim_fifty_moves():
                                 candidate_score = min(candidate_score, 0)
                     finally:
@@ -338,6 +378,9 @@ class TestRealSyzygyFixtures(unittest.TestCase):
                     if candidate_score > best_reference_score:
                         best_reference_score = candidate_score
                         best_reference_move = candidate
+
+                if transition is not None:
+                    self.assertTrue(transition_seen, f"{label} fixture did not exercise its intended transition")
 
                 engine_position = Position(fen)
                 engine_move, engine_score = self.manager.probe_root(engine_position)
