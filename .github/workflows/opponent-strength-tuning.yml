@@ -1,9 +1,6 @@
 name: opponent-strength-tuning
 
 on:
-  push:
-    branches:
-      - ops/opponent-level-tuning-protocol-2026-12-16
   workflow_dispatch:
     inputs:
       stage:
@@ -65,6 +62,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 2 exploratory candidate against frozen level 3
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_tuning.py \
             --stage explore-l2 \
@@ -98,6 +96,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 1 or level 5 candidate
+        if: false # Blocked pending explicit authorization.
         env:
           STAGE: ${{ inputs.stage }}
           PAIR: ${{ inputs.pair }}
@@ -137,6 +136,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run frozen profiles on independent holdout openings
+        if: false # Blocked pending explicit authorization.
         env:
           PAIR: ${{ matrix.pair }}
           OVERRIDES: ${{ inputs.overrides_json }}
