@@ -215,6 +215,72 @@ class TestGate3BRepetitionHistoryAndSearch(unittest.TestCase):
         self.assertEqual(position_state(exceptional_position), exceptional_before)
 
 
+    def test_null_move_at_98_matches_disabled_search_and_minimax_claim_reference(self):
+        # This no-pawn/no-capture position permits a real null probe at clock
+        # 98. The synthetic 99 child can see an announced-move claim; compare
+        # the fail-high bound with an otherwise identical search with Null
+        # Move disabled, and with the unpruned reference value.
+        fen = "4k3/8/8/8/8/8/3r4/4K3 b - - 98 50"
+        reference_position = Position(fen)
+        reference_position.evaluate = lambda: 0
+        reference_score = minimax_reference(reference_position, 3, ply=1)
+        self.assertEqual(reference_score, 0)
+
+        config_base = dict(
+            use_tt=False,
+            use_quiesce=False,
+            use_lmr=False,
+            use_pvs=False,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+
+        class ClaimObservingSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.null_probe_seen = False
+                self.synthetic_claim_seen = False
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if ply == 2 and not can_null and self.pos.halfmove == 99:
+                    self.null_probe_seen = True
+                    self.synthetic_claim_seen = self.pos.has_draw_claim_option(
+                        assume_nonterminal=True
+                    )
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        enabled_position = Position(fen)
+        enabled_position.evaluate = lambda: 0
+        enabled = ClaimObservingSearcher(
+            enabled_position,
+            TranspositionTable(1),
+            config=SearchConfig(use_null_move=True, **config_base),
+        )
+        enabled_score = enabled.negamax(3, -10, -1, 1)
+        self.assertTrue(enabled.null_probe_seen, "clock-98 null probe was not exercised")
+        self.assertTrue(
+            enabled.synthetic_claim_seen,
+            "fixture must expose the announced 50-move claim in the synthetic 99 child",
+        )
+
+        disabled_position = Position(fen)
+        disabled_position.evaluate = lambda: 0
+        disabled = Searcher(
+            disabled_position,
+            TranspositionTable(1),
+            config=SearchConfig(use_null_move=False, **config_base),
+        )
+        disabled_score = disabled.negamax(3, -10, -1, 1)
+
+        # Both searches must establish the same fail-high fact. The reference
+        # score is the exact draw value, which is above this narrow beta bound.
+        self.assertGreaterEqual(reference_score, -1)
+        self.assertEqual(enabled_score, disabled_score)
+        self.assertGreaterEqual(enabled_score, -1)
+        self.assertEqual(position_state(enabled_position), position_state(Position(fen)))
+        self.assertEqual(position_state(disabled_position), position_state(Position(fen)))
+
+
     def test_null_move_at_98_does_not_fabricate_claim_when_zeroing_move_exists(self):
         fixtures = (
             (
