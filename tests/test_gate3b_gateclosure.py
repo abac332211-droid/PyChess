@@ -6,8 +6,9 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from pychess_engine.position import Position, clone_position, uci_to_move
-from pychess_engine.search import SearchConfig, Searcher, transposition_key
+from pychess_engine.constants import INF
+from pychess_engine.position import Position, clone_position, move_to_uci, uci_to_move
+from pychess_engine.search import SearchConfig, Searcher, minimax_reference, transposition_key
 from pychess_engine.syzygy import SYZYGY_AVAILABLE, SyzygyManager
 from pychess_engine.tt import TT_EXACT, TranspositionTable
 from pychess_engine.uci import EngineState, uci_loop
@@ -273,6 +274,278 @@ class TestGate3BRepetitionHistoryAndSearch(unittest.TestCase):
                     "A synthetic 98-to-99 pass must not hide a legal clock-reset move",
                 )
                 self.assertEqual(position_state(position), before)
+
+
+class TestGate3BGHIInteractionRegressions(unittest.TestCase):
+    """Search-level GHI evidence using legal, reproducible history fixtures."""
+
+    START_FEN = "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+    def _same_board_different_search_history(self):
+        # Both four-ply sequences return to the same board and rule-50 clock.
+        # Only the first sequence contains the position reached by g1f3.
+        first_parent = Position(self.START_FEN)
+        play(first_parent, ("g1f3", "g8f6", "f3g1", "f6g8"))
+
+        second_parent = Position(self.START_FEN)
+        play(second_parent, ("b1c3", "b8c6", "c3b1", "c6b8"))
+
+        self.assertEqual(first_parent.board, second_parent.board)
+        self.assertEqual(first_parent.hash, second_parent.hash)
+        self.assertEqual(first_parent.halfmove, second_parent.halfmove)
+
+        first_child = clone_position(first_parent)
+        second_child = clone_position(second_parent)
+        first_move = uci_to_move(first_child, "g1f3")
+        second_move = uci_to_move(second_child, "g1f3")
+        self.assertIsNotNone(first_move)
+        self.assertIsNotNone(second_move)
+        first_child.make_move(first_move)
+        second_child.make_move(second_move)
+
+        self.assertEqual(first_child.board, second_child.board)
+        self.assertEqual(first_child.hash, second_child.hash)
+        self.assertEqual(first_child.halfmove, second_child.halfmove)
+        return first_child, second_child
+
+    def test_distinct_history_changes_search_result_and_blocks_foreign_tt_cutoff(self):
+        repeated_path, ordinary_path = self._same_board_different_search_history()
+
+        # The current board occurred once four plies earlier only in the first
+        # history. At search ply 4 that is a path repetition; the second history
+        # has the identical board and clock but no such occurrence.
+        self.assertTrue(repeated_path.is_search_repetition(4))
+        self.assertFalse(ordinary_path.is_search_repetition(4))
+        self.assertFalse(repeated_path.is_threefold())
+        self.assertFalse(ordinary_path.is_threefold())
+        self.assertFalse(repeated_path.has_draw_claim_option(assume_nonterminal=True))
+        self.assertFalse(ordinary_path.has_draw_claim_option(assume_nonterminal=True))
+
+        reference_repeated = minimax_reference(repeated_path, 3, ply=4)
+        reference_ordinary = minimax_reference(ordinary_path, 3, ply=4)
+        self.assertEqual(reference_repeated, 0)
+        self.assertLess(reference_ordinary, 0)
+
+        exact_config = SearchConfig(
+            use_tt=False,
+            use_quiesce=False,
+            use_null_move=False,
+            use_lmr=False,
+            use_pvs=False,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+        exact_repeated = Searcher(
+            clone_position(repeated_path), TranspositionTable(1), config=exact_config
+        ).negamax(3, -INF, INF, 4)
+        exact_ordinary = Searcher(
+            clone_position(ordinary_path), TranspositionTable(1), config=exact_config
+        ).negamax(3, -INF, INF, 4)
+        self.assertEqual(exact_repeated, reference_repeated)
+        self.assertEqual(exact_ordinary, reference_ordinary)
+        self.assertNotEqual(exact_repeated, exact_ordinary)
+
+        # Seed an exact score for the other history. The real search must not
+        # consume it when board, side and halfmove clock match but GHI differs.
+        foreign_tt = TranspositionTable(1)
+        foreign_tt.store(
+            transposition_key(repeated_path, 4),
+            3,
+            123456,
+            TT_EXACT,
+            None,
+            4,
+        )
+        self.assertNotEqual(
+            transposition_key(repeated_path, 4),
+            transposition_key(ordinary_path, 4),
+        )
+        tt_config = SearchConfig(
+            use_tt=True,
+            use_quiesce=False,
+            use_null_move=False,
+            use_lmr=False,
+            use_pvs=False,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+        isolated_score = Searcher(
+            clone_position(ordinary_path), foreign_tt, config=tt_config
+        ).negamax(3, -INF, INF, 4)
+        self.assertEqual(isolated_score, reference_ordinary)
+        self.assertNotEqual(isolated_score, 123456)
+
+    def test_pvs_and_lmr_preserve_reference_score_in_history_sensitive_node(self):
+        _repeated_path, ordinary_path = self._same_board_different_search_history()
+        reference = minimax_reference(ordinary_path, 3, ply=4)
+
+        class FeatureRecordingSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.call_stack = []
+                self.pvs_narrow_calls = 0
+                self.lmr_reduced_calls = 0
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                parent = self.call_stack[-1] if self.call_stack else None
+                if parent == (3, 4) and ply == 5:
+                    if beta - alpha == 1:
+                        self.pvs_narrow_calls += 1
+                    if depth == 1:
+                        self.lmr_reduced_calls += 1
+                self.call_stack.append((depth, ply))
+                try:
+                    return super().negamax(depth, alpha, beta, ply, can_null)
+                finally:
+                    self.call_stack.pop()
+
+        config = SearchConfig(
+            use_tt=False,
+            use_quiesce=False,
+            use_null_move=False,
+            use_lmr=True,
+            use_pvs=True,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+        searcher = FeatureRecordingSearcher(
+            clone_position(ordinary_path), TranspositionTable(1),
+            config=config, movetime=30.0,
+        )
+        score = searcher.negamax(3, -INF, INF, 4)
+        self.assertEqual(score, reference)
+        self.assertGreater(searcher.pvs_narrow_calls, 0, "PVS null-window search was not exercised")
+        self.assertGreater(searcher.lmr_reduced_calls, 0, "LMR reduced-depth search was not exercised")
+
+    def test_null_move_interacts_with_history_without_a_false_fail_high(self):
+        repeated_path, ordinary_path = self._same_board_different_search_history()
+        beta = -2000
+        alpha = beta - 1
+        reference = minimax_reference(ordinary_path, 3, ply=4)
+        self.assertGreater(reference, beta, "fixture must be a genuine fail-high for the chosen window")
+
+        class NullProbeRecordingSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.null_probe_calls = 0
+
+            def negamax(self, depth, alpha, beta, ply, can_null=True):
+                if not can_null:
+                    self.null_probe_calls += 1
+                return super().negamax(depth, alpha, beta, ply, can_null)
+
+        config = SearchConfig(
+            use_tt=False,
+            use_quiesce=False,
+            use_null_move=True,
+            use_lmr=False,
+            use_pvs=False,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+        repeated_searcher = NullProbeRecordingSearcher(
+            clone_position(repeated_path), TranspositionTable(1),
+            config=config, movetime=30.0,
+        )
+        repeated_score = repeated_searcher.negamax(3, alpha, beta, 4)
+        self.assertEqual(repeated_score, 0)
+        self.assertEqual(
+            repeated_searcher.null_probe_calls, 0,
+            "a path repetition must be resolved before a synthetic null probe",
+        )
+
+        ordinary_searcher = NullProbeRecordingSearcher(
+            clone_position(ordinary_path), TranspositionTable(1),
+            config=config, movetime=30.0,
+        )
+        ordinary_score = ordinary_searcher.negamax(3, alpha, beta, 4)
+        self.assertGreater(ordinary_searcher.null_probe_calls, 0)
+        self.assertGreaterEqual(ordinary_score, beta)
+        self.assertGreater(reference, beta)
+
+
+class TestGate3BMultiPVHistoryIsolation(unittest.TestCase):
+    def test_multipv_scores_and_lines_do_not_leak_between_history_contexts(self):
+        repeated = Position()
+        play(repeated, ("g1f3", "g8f6", "f3g1", "f6g8") * 2)
+
+        ordinary = Position()
+        play(
+            ordinary,
+            (
+                "g1f3", "g8f6", "b1c3", "b8c6",
+                "f3g1", "f6g8", "c3b1", "c6b8",
+            ),
+        )
+        repeated_child = clone_position(repeated)
+        ordinary_child = clone_position(ordinary)
+        repeated_child.make_move(uci_to_move(repeated_child, "g1f3"))
+        ordinary_child.make_move(uci_to_move(ordinary_child, "g1f3"))
+
+        self.assertEqual(repeated_child.board, ordinary_child.board)
+        self.assertEqual(repeated_child.hash, ordinary_child.hash)
+        self.assertEqual(repeated_child.halfmove, ordinary_child.halfmove)
+        self.assertTrue(repeated_child.is_threefold())
+        self.assertFalse(ordinary_child.is_threefold())
+        self.assertNotEqual(
+            transposition_key(repeated_child, 0),
+            transposition_key(ordinary_child, 0),
+        )
+
+        class RecordingMultiPVSearcher(Searcher):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.completed_lines = []
+
+            def _print_info(self, depth, pvs):
+                self.completed_lines.append((depth, pvs))
+
+        config = SearchConfig(
+            use_tt=True,
+            use_quiesce=False,
+            use_null_move=False,
+            use_lmr=True,
+            use_pvs=True,
+            use_aspiration=False,
+            use_killers_history=False,
+        )
+
+        def run(position, table):
+            before = position_state(position)
+            searcher = RecordingMultiPVSearcher(
+                clone_position(position),
+                table,
+                multipv=2,
+                config=config,
+                movetime=30.0,
+            )
+            best, pv = searcher.search_with_pv(max_depth=3, silent=False)
+            self.assertIsNotNone(best)
+            self.assertTrue(pv)
+            self.assertTrue(searcher.completed_lines)
+            depth, lines = searcher.completed_lines[-1]
+            self.assertEqual(depth, 3)
+            self.assertEqual(len(lines), 2)
+            normalized = tuple(
+                (score, tuple(move_to_uci(move) for move in line))
+                for score, line in lines
+            )
+            self.assertNotEqual(normalized[0][1][0], normalized[1][1][0])
+            for _score, line in lines:
+                probe = clone_position(position)
+                for move in line:
+                    self.assertIn(move, probe.legal_moves())
+                    probe.make_move(move)
+            self.assertEqual(position_state(position), before)
+            return normalized
+
+        shared_table = TranspositionTable(4)
+        run(repeated_child, shared_table)
+        shared_ordinary = run(ordinary_child, shared_table)
+        fresh_ordinary = run(ordinary_child, TranspositionTable(4))
+        self.assertEqual(shared_ordinary, fresh_ordinary)
+
+
 
 
 @unittest.skipUnless(SYZYGY_AVAILABLE, "python-chess not installed")
