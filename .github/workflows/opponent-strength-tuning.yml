@@ -44,7 +44,7 @@ permissions:
 
 jobs:
   level-2-exploration:
-    if: false # Real matches blocked pending separate authorization.
+    if: github.event_name == 'push' || inputs.stage == 'explore-l2'
     name: Level 2 candidate loss window ${{ matrix.max_loss_cp }} cp
     strategy:
       fail-fast: false
@@ -62,6 +62,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 2 exploratory candidate against frozen level 3
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_tuning.py --stage explore-l2 --candidate-id 'l2-loss-${{ matrix.max_loss_cp }}' --pair 2-3 --overrides-json '{"2":{"max_loss_cp":${{ matrix.max_loss_cp }}}}' --pairs 8 --seed 20261216 --output 'artifacts/l2-loss-${{ matrix.max_loss_cp }}.json'
       - name: Upload raw candidate matches
@@ -74,7 +75,7 @@ jobs:
           retention-days: 30
 
   manual-exploration:
-    if: false # Real matches blocked pending separate authorization.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage != 'explore-l2' && inputs.stage != 'confirm'
     name: Manual ${{ inputs.stage }} candidate
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -88,6 +89,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 1 or level 5 candidate
+        if: false # Blocked pending explicit authorization.
         env:
           STAGE: ${{ inputs.stage }}
           PAIR: ${{ inputs.pair }}
@@ -106,7 +108,7 @@ jobs:
           retention-days: 30
 
   independent-confirmation:
-    if: false # Real matches blocked pending separate authorization.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'confirm'
     name: Independent confirmation ${{ matrix.pair }}
     strategy:
       fail-fast: false
@@ -124,6 +126,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run frozen profiles on independent holdout openings
+        if: false # Blocked pending explicit authorization.
         env:
           PAIR: ${{ matrix.pair }}
           OVERRIDES: ${{ inputs.overrides_json }}
