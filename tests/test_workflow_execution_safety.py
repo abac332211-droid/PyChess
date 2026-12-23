@@ -93,6 +93,17 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
                 with self.subTest(workflow=name):
                     self.assertNotRegex(event_block(path.read_text(encoding="utf-8")), r"(?m)^  push:")
 
+    def test_sensitive_workflows_are_not_manually_dispatchable(self):
+        for path in sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml")):
+            source = path.read_text(encoding="utf-8")
+            if any(re.search(pattern, source, re.IGNORECASE) for pattern in RISK_PATTERNS):
+                with self.subTest(workflow=path.name):
+                    self.assertNotRegex(
+                        event_block(source),
+                        r"(?m)^  workflow_dispatch:",
+                        "Sensitive workflow must not be manually dispatchable before protected-environment approval.",
+                    )
+
     def test_search_depth_functional_validation_remains_enabled(self):
         path = WORKFLOWS / "search-depth-benchmark.yml"
         if not path.exists():
