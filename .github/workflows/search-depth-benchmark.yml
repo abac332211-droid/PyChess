@@ -98,6 +98,7 @@ jobs:
       - name: Compile benchmark and engine
         run: python -m compileall -q engine.py pychess_engine tests tools
       - name: Run fair Quiescence microbenchmark
+        if: false # Blocked pending explicit authorization.
         run: |
           mkdir -p artifacts
           python tools/benchmark_quiescence_ab.py --repetitions 7 --output artifacts/quiescence-ab-benchmark.json
@@ -168,6 +169,7 @@ jobs:
       - name: Compile benchmark and engine
         run: python -m compileall -q engine.py pychess_engine tools
       - name: Run paired single-PV Legacy versus Reused trials
+        if: false # Blocked pending explicit authorization.
         run: |
           mkdir -p artifacts
           python tools/benchmark_quiescence_full_search_ab.py \
