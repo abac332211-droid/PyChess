@@ -1,6 +1,12 @@
 name: PyChess vs Stockfish 19 level benchmark
 
 on:
+  pull_request:
+    paths:
+      - "tools/benchmark_stockfish_levels.py"
+      - "tests/test_stockfish_level_benchmark.py"
+      - "docs/STOCKFISH_LEVEL_BENCHMARK.md"
+      - ".github/workflows/stockfish-level-benchmark.yml"
   workflow_dispatch:
     inputs:
       pairs:
@@ -39,6 +45,7 @@ jobs:
       - name: Install pinned Python chess dependency
         run: python -m pip install "python-chess==1.999" "chess==1.11.2"
       - name: Download and verify Stockfish 19
+        if: false # Blocked pending explicit authorization.
         shell: bash
         run: |
           set -euo pipefail
@@ -56,6 +63,7 @@ jobs:
       - name: Test benchmark adjudication and UCI configuration
         run: python -m unittest discover -s tests -p 'test_stockfish_level_benchmark.py' -v
       - name: Run paired cross-play matrix
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_stockfish_levels.py \
             --stockfish "$STOCKFISH_BIN" \
