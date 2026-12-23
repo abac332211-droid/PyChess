@@ -26,6 +26,17 @@ RISK_PATTERNS = (
 )
 
 
+def event_block(source):
+    match = re.search(
+        r"^on:\n(.*?)(?=^[A-Za-z][A-Za-z0-9_-]*:\s*$)",
+        source,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if match is None:
+        raise AssertionError("Could not locate top-level workflow event block")
+    return match.group(1)
+
+
 def step_blocks(job_source):
     marks = list(re.finditer(r"(?m)^      - ", job_source))
     for index, mark in enumerate(marks):
@@ -67,6 +78,18 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
                                 is_step_locked(step),
                                 f"{path.name}:{job_name} contains a sensitive command in an unlocked step",
                             )
+
+    def test_prohibited_default_workflows_are_not_manually_dispatchable(self):
+        for name in (
+            "engine-ab-benchmark.yml",
+            "opponent-strength-calibration.yml",
+            "opponent-strength-tuning.yml",
+            "search-depth-benchmark.yml",
+        ):
+            path = WORKFLOWS / name
+            if path.exists():
+                with self.subTest(workflow=name):
+                    self.assertNotRegex(event_block(path.read_text(encoding="utf-8")), r"(?m)^  workflow_dispatch:")
 
     def test_search_depth_functional_validation_remains_enabled(self):
         path = WORKFLOWS / "search-depth-benchmark.yml"

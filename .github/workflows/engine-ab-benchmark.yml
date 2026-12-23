@@ -1,51 +1,6 @@
 name: engine-ab-benchmark
 
 on:
-  workflow_dispatch:
-    inputs:
-      baseline_sha:
-        description: Full baseline SHA (defaults to PR #23 head)
-        required: true
-        type: string
-        default: 42e99cab2a90f3207ee4165577f9624491db5a9a
-      candidate_sha:
-        description: Candidate SHA (defaults to the workflow checkout)
-        required: false
-        type: string
-      rounds:
-        description: Maximum paired opening rounds (2-320)
-        required: true
-        type: number
-        default: 100
-      nodes_per_move:
-        description: Equal node budget per move
-        required: true
-        type: number
-        default: 100000
-      time_control:
-        description: Equal UCI time control; use 10+1 or slower for Python engine
-        required: true
-        type: string
-        default: 10+1
-      opening_seed:
-        description: Reproducible decimal seed for opening generation and order
-        required: true
-        type: string
-        default: "20261214"
-      elo1:
-        description: Upper SPRT hypothesis in Elo (candidate is H1)
-        required: true
-        type: number
-        default: 2
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
-
-jobs:
   benchmark:
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest

@@ -20,16 +20,6 @@ on:
       - "pychess_engine/**"
       - "engine.py"
       - ".github/workflows/search-depth-benchmark.yml"
-  workflow_dispatch:
-
-concurrency:
-  group: pychess-quiescence-validation-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
-
-jobs:
   functional:
     name: Functional tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
