@@ -1,6 +1,48 @@
 name: opponent-strength-tuning
 
 on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Run the independent holdout confirmation (or choose an exploratory stage)
+        required: true
+        type: choice
+        options:
+          - explore-l2
+          - explore-l1
+          - explore-l5
+          - confirm
+        default: confirm
+      pair:
+        description: Pair for exploratory stages; confirmation runs all four pairs
+        required: false
+        type: choice
+        options:
+          - 1-2
+          - 2-3
+          - 3-4
+          - 4-5
+        default: 2-3
+      candidate_id:
+        description: Immutable label for this frozen profile snapshot
+        required: false
+        type: string
+        default: frozen-main-profiles-4b5f402
+      overrides_json:
+        description: Complete frozen snapshot of all five profiles; do not edit for this confirmation
+        required: true
+        type: string
+        default: '{"1":{"depth":2,"multipv":5,"max_loss_cp":300,"mate_slack":4},"2":{"depth":3,"multipv":4,"max_loss_cp":160,"mate_slack":3},"3":{"depth":3,"multipv":1,"max_loss_cp":0,"mate_slack":0},"4":{"depth":4,"multipv":2,"max_loss_cp":30,"mate_slack":1},"5":{"depth":5,"multipv":1,"max_loss_cp":0,"mate_slack":0}}'
+      pairs:
+        description: Pair count for exploration; confirmation is fixed at 20
+        required: false
+        type: number
+        default: 8
+
+permissions:
+  contents: read
+
+jobs:
   level-2-exploration:
     if: github.event_name == 'push' || inputs.stage == 'explore-l2'
     name: Level 2 candidate loss window ${{ matrix.max_loss_cp }} cp

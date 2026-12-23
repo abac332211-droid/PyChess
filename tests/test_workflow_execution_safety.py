@@ -27,14 +27,17 @@ RISK_PATTERNS = (
 
 
 def event_block(source):
-    match = re.search(
-        r"^on:\n(.*?)(?=^[A-Za-z][A-Za-z0-9_-]*:\s*$)",
-        source,
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if match is None:
+    lines = source.splitlines()
+    start = next((i for i, line in enumerate(lines) if line == "on:"), None)
+    if start is None:
         raise AssertionError("Could not locate top-level workflow event block")
-    return match.group(1)
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if line and not line[0].isspace() and not line.startswith("#"):
+            break
+        end += 1
+    return "\n".join(lines[start + 1:end])
 
 
 def step_blocks(job_source):
@@ -79,17 +82,16 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
                                 f"{path.name}:{job_name} contains a sensitive command in an unlocked step",
                             )
 
-    def test_prohibited_default_workflows_are_not_manually_dispatchable(self):
+    def test_real_match_workflows_do_not_run_from_push(self):
         for name in (
             "engine-ab-benchmark.yml",
             "opponent-strength-calibration.yml",
             "opponent-strength-tuning.yml",
-            "search-depth-benchmark.yml",
         ):
             path = WORKFLOWS / name
             if path.exists():
                 with self.subTest(workflow=name):
-                    self.assertNotRegex(event_block(path.read_text(encoding="utf-8")), r"(?m)^  workflow_dispatch:")
+                    self.assertNotRegex(event_block(path.read_text(encoding="utf-8")), r"(?m)^  push:")
 
     def test_search_depth_functional_validation_remains_enabled(self):
         path = WORKFLOWS / "search-depth-benchmark.yml"

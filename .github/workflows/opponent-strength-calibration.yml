@@ -1,6 +1,33 @@
 name: opponent-strength-calibration
 
 on:
+  workflow_dispatch:
+    inputs:
+      pair:
+        description: Adjacent difficulty levels to compare
+        required: true
+        type: choice
+        options:
+          - 1-2
+          - 2-3
+          - 3-4
+          - 4-5
+        default: 1-2
+      pairs:
+        description: Number of unique paired openings (2-20)
+        required: true
+        type: number
+        default: 20
+      max_plies:
+        description: Maximum total plies per game; capped games invalidate the conclusion
+        required: true
+        type: number
+        default: 300
+
+permissions:
+  contents: read
+
+jobs:
   calibration:
     # Keep this legacy bounded comparison on its original branch only.
     # The integration branch runs the separate unbounded full-matrix job below.
