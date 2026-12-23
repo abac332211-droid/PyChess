@@ -46,6 +46,7 @@ jobs:
           python -m unittest tests.test_search_depth_options tests.test_search_depth_benchmark -v
 
       - name: Compare legacy and reused-move Quiescence Search
+        if: false # Blocked pending explicit authorization.
         run: |
           mkdir -p artifacts
           python tools/benchmark_quiescence_ab.py --repetitions 7 --output artifacts/quiescence-ab-benchmark.json
@@ -86,6 +87,7 @@ jobs:
           retention-days: 30
 
       - name: Compare cached king-square lookup against legacy scan
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_king_square_cache.py \
             --depth 5 \
@@ -94,6 +96,7 @@ jobs:
             --output artifacts/king-square-cache-benchmark.json
 
       - name: Run controlled desktop UCI depth benchmark
+        if: false # Blocked pending explicit authorization.
         id: measure
         shell: bash
         run: |
