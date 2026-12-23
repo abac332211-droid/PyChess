@@ -55,8 +55,15 @@ OPENINGS = (
 )
 
 
-def validate_openings() -> None:
-    for name, line in OPENINGS:
+def validate_openings(
+    openings: tuple[tuple[str, tuple[str, ...]], ...] = OPENINGS,
+) -> None:
+    if not isinstance(openings, tuple) or len(openings) < 2:
+        raise ValueError("At least two immutable opening lines are required")
+    names = [name for name, _ in openings]
+    if len(set(names)) != len(names):
+        raise ValueError("Opening names must be unique within a dataset")
+    for name, line in openings:
         position = Position(START_FEN, strict_fen=True)
         for ply, token in enumerate(line, start=1):
             move = uci_to_move(position, token)
@@ -233,6 +240,33 @@ def elo_from_score(score: float) -> float | None:
     return 400.0 * math.log10(score / (1.0 - score))
 
 
+def wilson_interval(successes: int, trials: int, confidence_z: float = 1.959963984540054):
+    """Wilson score interval for an opening-pair win proportion."""
+    if trials <= 0:
+        return None
+    if not 0 <= successes <= trials:
+        raise ValueError("successes must be between zero and trials")
+    p = successes / trials
+    z2 = confidence_z * confidence_z
+    denominator = 1.0 + z2 / trials
+    center = (p + z2 / (2.0 * trials)) / denominator
+    radius = (
+        confidence_z
+        * math.sqrt(p * (1.0 - p) / trials + z2 / (4.0 * trials * trials))
+        / denominator
+    )
+    return [max(0.0, center - radius), min(1.0, center + radius)]
+
+
+def exact_paired_sign_test(wins: int, losses: int) -> float | None:
+    """Two-sided exact sign-test p-value; tied opening pairs are excluded."""
+    trials = wins + losses
+    if trials == 0:
+        return None
+    tail = sum(math.comb(trials, k) for k in range(min(wins, losses) + 1))
+    return min(1.0, 2.0 * tail / (2 ** trials))
+
+
 def summarize_pairs(pair_results: list[dict], seed: int, min_pairs: int = 20) -> dict:
     complete = [
         item for item in pair_results
@@ -246,6 +280,13 @@ def summarize_pairs(pair_results: list[dict], seed: int, min_pairs: int = 20) ->
             "incomplete_opening_pairs": incomplete,
             "higher_level_score": None,
             "score_95_ci": None,
+            "bootstrap_degenerate": None,
+            "higher_level_pair_wins": None,
+            "lower_level_pair_wins": None,
+            "tied_pairs": None,
+            "higher_level_pair_win_rate": None,
+            "higher_level_pair_win_rate_95_wilson": None,
+            "paired_sign_test_p_two_sided": None,
             "elo_difference": None,
             "elo_95_ci": None,
             "verdict": "INCOMPLETE",
@@ -262,11 +303,19 @@ def summarize_pairs(pair_results: list[dict], seed: int, min_pairs: int = 20) ->
     elo_low = elo_from_score(low)
     elo_high = elo_from_score(high)
 
+    pair_wins = sum(score > 0.5 for score in cluster_scores)
+    pair_losses = sum(score < 0.5 for score in cluster_scores)
+    tied_pairs = len(cluster_scores) - pair_wins - pair_losses
+    decisive_pairs = pair_wins + pair_losses
+    sign_interval = wilson_interval(pair_wins, decisive_pairs)
+    sign_p = exact_paired_sign_test(pair_wins, pair_losses)
+    bootstrap_degenerate = low == high
+
     if len(complete) < min_pairs:
         verdict = "INSUFFICIENT_SAMPLE"
-    elif low > 0.5:
+    elif low > 0.5 and sign_interval is not None and sign_interval[0] > 0.5:
         verdict = "EVIDENCE_HIGHER_LEVEL_STRONGER"
-    elif high < 0.5:
+    elif high < 0.5 and sign_interval is not None and sign_interval[1] < 0.5:
         verdict = "EVIDENCE_ORDERING_REVERSED"
     else:
         verdict = "INCONCLUSIVE"
@@ -276,12 +325,24 @@ def summarize_pairs(pair_results: list[dict], seed: int, min_pairs: int = 20) ->
         "incomplete_opening_pairs": incomplete,
         "higher_level_score": mean_score,
         "score_95_ci": [low, high],
+        "bootstrap_degenerate": bootstrap_degenerate,
+        "higher_level_pair_wins": pair_wins,
+        "lower_level_pair_wins": pair_losses,
+        "tied_pairs": tied_pairs,
+        "higher_level_pair_win_rate": (
+            pair_wins / decisive_pairs if decisive_pairs else None
+        ),
+        "higher_level_pair_win_rate_95_wilson": sign_interval,
+        "paired_sign_test_p_two_sided": sign_p,
         "elo_difference": elo,
         "elo_95_ci": [elo_low, elo_high],
         "verdict": verdict,
         "interpretation": (
-            "The Elo figure is a sample estimate against the adjacent configured "
-            "policy, not a human rating and not a certification."
+            "The Elo figure is a sample estimate between two configured PyChess "
+            "policies, not human Elo or a release certification. Percentile "
+            "bootstrap is over opening-pair clusters; a degenerate bootstrap "
+            "interval is reported as such and is cross-checked with a paired "
+            "opening-level sign test (ties excluded from that sign test)."
         ),
     }
 
@@ -302,29 +363,35 @@ def run_calibration(
     seed: int,
     max_plies: int | None,
     checkpoint_path: Path | None = None,
+    opening_set: tuple[tuple[str, tuple[str, ...]], ...] | None = None,
+    experiment: dict | None = None,
 ) -> dict:
     if higher_level != lower_level + 1:
         raise ValueError("Only adjacent levels may be compared (for example 2-3)")
     if lower_level not in OPPONENT_PROFILES or higher_level not in OPPONENT_PROFILES:
         raise ValueError("Levels must be in the range 1..5")
-    if not 2 <= pairs <= len(OPENINGS):
-        raise ValueError(f"pairs must be between 2 and {len(OPENINGS)}")
+    selected_set = OPENINGS if opening_set is None else opening_set
+    if not 2 <= pairs <= len(selected_set):
+        raise ValueError(f"pairs must be between 2 and {len(selected_set)}")
     if max_plies is not None and (
         not 1 <= max_plies <= 500
-        or max_plies <= max(len(line) for _, line in OPENINGS)
+        or max_plies <= max(len(line) for _, line in selected_set)
     ):
         raise ValueError("max_plies must be None or between the longest opening and 500")
-    validate_openings()
+    validate_openings(selected_set)
 
-    ordered_openings = list(OPENINGS)
+    started_at = datetime.now(timezone.utc).isoformat()
+    ordered_openings = list(selected_set)
     random.Random(seed).shuffle(ordered_openings)
     selected_openings = ordered_openings[:pairs]
     results = []
     summary_seed = seed + lower_level * 100 + higher_level
     payload = {
-        "schema_version": 2,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "schema_version": 3,
+        "started_at_utc": started_at,
+        "completed_at_utc": None,
         "repository_commit": os.environ.get("GITHUB_SHA") or _git_head(),
+        "experiment": experiment or {"stage": "baseline", "opening_set_id": "legacy-openings-v1"},
         "environment": {
             "python": platform.python_version(),
             "platform": platform.platform(),
@@ -411,6 +478,7 @@ def run_calibration(
                 flush=True,
             )
 
+    payload["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
     checkpoint()
     return payload
 
