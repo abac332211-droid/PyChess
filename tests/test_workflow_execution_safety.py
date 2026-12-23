@@ -61,7 +61,7 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
         )
         for workflow, jobs in cases:
             with self.subTest(workflow=workflow):
-                self.assertNotRegex(top_level_events(read_workflow(workflow)), r"(?m)^  push:")
+                self.assertNotRegex(top_level_events(read_workflow(workflow)), r"(?m)^  (push|pull_request):")
                 for job in jobs:
                     assert_job_locked(self, workflow, job)
 
