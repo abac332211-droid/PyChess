@@ -66,6 +66,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 2 exploratory candidate against frozen level 3
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_tuning.py --stage explore-l2 --candidate-id 'l2-loss-${{ matrix.max_loss_cp }}' --pair 2-3 --overrides-json '{"2":{"max_loss_cp":${{ matrix.max_loss_cp }}}}' --pairs 8 --seed 20261216 --output 'artifacts/l2-loss-${{ matrix.max_loss_cp }}.json'
       - name: Upload raw candidate matches
@@ -92,6 +93,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 1 or level 5 candidate
+        if: false # Blocked pending explicit authorization.
         env:
           STAGE: ${{ inputs.stage }}
           PAIR: ${{ inputs.pair }}
@@ -128,6 +130,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run frozen profiles on independent holdout openings
+        if: false # Blocked pending explicit authorization.
         env:
           PAIR: ${{ matrix.pair }}
           OVERRIDES: ${{ inputs.overrides_json }}
