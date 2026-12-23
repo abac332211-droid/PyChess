@@ -72,6 +72,7 @@ jobs:
       - name: Validate calibration datasets and protocol tests
         run: python -m unittest -v tests.test_opponent_calibration
       - name: Run preselected level-2 candidate on the fresh final holdout
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_tuning.py \
             --stage confirm-final \
