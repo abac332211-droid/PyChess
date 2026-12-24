@@ -179,6 +179,9 @@ function restoreGameState() {
     state.restoreNotice = typeof savedV2.restoreNotice === "string" ? savedV2.restoreNotice : null;
     if (state.playHistoryUnavailable) {
       state.mode = "teach";
+      // An untrusted game history must not resume play, but the preserved
+      // position must remain available for study analysis.
+      state.studyAnalysisEnabled = true;
       state.restoreNotice = state.restoreNotice ||
         "حُفظت الوضعية، لكن سجل النقلات غير مكتمل أو غير متوفر؛ استُعيدت للدراسة ولا يمكن متابعة المباراة السابقة بأمان.";
     }
@@ -223,6 +226,10 @@ function restoreGameState() {
   state.mode = replayable && legacy.mode === "play" ? "play" : "teach";
   state.history = replayable ? moves.slice() : null;
   state.playHistoryUnavailable = !replayable;
+  // Legacy position-only saves are study-only; keep their preserved FEN
+  // analyzable even though no verified game history is available.
+  state.studyAnalysisEnabled = state.mode === "teach";
+  state.playAnalysisEnabled = false;
   state.restoreNotice = replayable
     ? "تم ترحيل المباراة القديمة مع سجل نقلاتها؛ احتُفظ بنسخة v1 الأصلية للاسترداد."
     : "استُعيدت الوضعية القديمة للدراسة فقط؛ سجل النقلات أو نقطة بدايته غير صالحين أو غير مكتملين، ولذلك لم تُستكمل المباراة.";
@@ -800,7 +807,8 @@ function updateUndoButton() {
   const button = $("undo-move");
   if (!button) return;
   const hasKnownHistory = Array.isArray(state.history) && state.history.length > 0;
-  button.disabled = state.mode !== "play" || (state.busy && !state.analysisBusy) || state.undoBusy ||
+  button.disabled = state.mode !== "play" ||
+    (state.busy && !state.analysisBusy && !state.bestMoveBusy) || state.undoBusy ||
     state.playHistoryUnavailable || !hasKnownHistory;
   button.textContent = state.undoBusy ? "يجري التراجع..." : "↶ تراجع عن آخر دور";
 }
@@ -1183,8 +1191,8 @@ async function selectPlayPiece(square) {
   }
 }
 async function onSquareClick(square) {
-  if (state.busy && !state.analysisBusy) return;
-  if (state.analysisBusy) cancelActiveRequest();
+  if (state.busy && !state.analysisBusy && !state.bestMoveBusy) return;
+  if (state.analysisBusy || state.bestMoveBusy) cancelActiveRequest();
   if (state.mode === "play" &&
       (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
   if (state.mode === "teach") {
@@ -1276,11 +1284,12 @@ async function playMove(uci) {
 
 
 async function undoLastTurn() {
-  if (state.mode !== "play" || (state.busy && !state.analysisBusy) || state.undoBusy ||
+  if (state.mode !== "play" ||
+      (state.busy && !state.analysisBusy && !state.bestMoveBusy) || state.undoBusy ||
       state.playHistoryUnavailable || !Array.isArray(state.history) ||
       state.history.length === 0) return;
 
-  if (state.analysisBusy) cancelActiveRequest();
+  if (state.analysisBusy || state.bestMoveBusy) cancelActiveRequest();
   state.statusRequestId += 1;
   clearBestMove();
   const request = ++state.requestId;
@@ -1479,13 +1488,14 @@ async function claimDraw() {
     !picker ||
     !picker.value ||
     state.mode !== "play" ||
-    state.busy ||
+    (state.busy && !state.analysisBusy && !state.bestMoveBusy) ||
     state.undoBusy ||
     state.gameStatus !== null ||
     state.playHistoryUnavailable ||
     !Array.isArray(state.history)
   ) return;
 
+  if (state.analysisBusy || state.bestMoveBusy) cancelActiveRequest();
   const [claim, move] = picker.value.split("|");
   const request = ++state.statusRequestId;
   const fenAtStart = state.fen;
