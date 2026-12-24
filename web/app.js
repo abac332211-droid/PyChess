@@ -184,6 +184,11 @@ function restoreGameState() {
       state.studyAnalysisEnabled = true;
       state.restoreNotice = state.restoreNotice ||
         "حُفظت الوضعية، لكن سجل النقلات غير مكتمل أو غير متوفر؛ استُعيدت للدراسة ولا يمكن متابعة المباراة السابقة بأمان.";
+    } else if (validMode && Array.isArray(state.history)) {
+      // Old versions used "teach" as a mode that stopped gameplay. In the
+      // independent-toggle model, a verified history always restores live play;
+      // the saved study-analysis preference remains enabled independently.
+      state.mode = "play";
     }
     state.gameClaim = normalizeSavedClaim(savedV2.gameClaim);
     state.gameStatus = typeof savedV2.gameStatus === "string" ? savedV2.gameStatus : null;
@@ -223,12 +228,12 @@ function restoreGameState() {
 
   state.fen = legacy.fen;
   state.gameStartFen = startFen;
-  state.mode = replayable && legacy.mode === "play" ? "play" : "teach";
+  state.mode = replayable ? "play" : "teach";
   state.history = replayable ? moves.slice() : null;
   state.playHistoryUnavailable = !replayable;
-  // Legacy position-only saves are study-only; keep their preserved FEN
-  // analyzable even though no verified game history is available.
-  state.studyAnalysisEnabled = state.mode === "teach";
+  // Keep the old study preference, but never let a replayable legacy game
+  // remain trapped in the former non-playing teaching mode.
+  state.studyAnalysisEnabled = legacy.mode === "teach" || !replayable;
   state.playAnalysisEnabled = false;
   state.restoreNotice = replayable
     ? "تم ترحيل المباراة القديمة مع سجل نقلاتها؛ احتُفظ بنسخة v1 الأصلية للاسترداد."

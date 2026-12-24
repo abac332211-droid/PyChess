@@ -423,6 +423,45 @@ def main():
             }
             v2_context.close()
 
+            # A legacy V2 save that used the old teaching mode but contains a
+            # complete verified game history must restore live play, while
+            # preserving its independent study-analysis preference.
+            v2_study_context = browser.new_context()
+            v2_study_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2',
+                mode: 'teach',
+                studyAnalysisEnabled: true,
+                playAnalysisEnabled: false,
+                startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                history: ['e2e4', 'e7e5'],
+                gameStatus: null,
+                gameClaim: null
+              }));
+              localStorage.removeItem('pychess.game.v1');
+            })();""")
+            v2_study_page = v2_study_context.new_page()
+            v2_study_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            v2_study_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.mode === 'play' && !s.playHistoryUnavailable && " +
+                "s.history.length === 2 && s.studyAnalysisEnabled; }",
+                timeout=15000,
+            )
+            v2_study_snapshot = v2_study_page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert v2_study_snapshot["fen"] == (
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"
+            ), v2_study_snapshot
+            assert v2_study_snapshot["playAnalysisEnabled"] is False, v2_study_snapshot
+            evidence["v2_verified_study_save_restores_live_play"] = {
+                "mode_restored_to_play": True,
+                "history_preserved": True,
+                "study_analysis_preference_preserved": True,
+            }
+            v2_study_context.close()
+
             # Full-position recommendation must work with no selected piece,
             # return a matching legal PV, and draw its own distinct arrow.
             page.locator("#depth").select_option("2")
