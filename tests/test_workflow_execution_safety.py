@@ -93,6 +93,28 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
                 with self.subTest(workflow=name):
                     self.assertNotRegex(event_block(path.read_text(encoding="utf-8")), r"(?m)^  push:")
 
+    def test_disabled_match_workflows_are_noop_pull_request_checks(self):
+        for name in (
+            "engine-ab-benchmark.yml",
+            "opponent-strength-calibration.yml",
+            "opponent-strength-tuning.yml",
+        ):
+            path = WORKFLOWS / name
+            if not path.exists():
+                continue
+            source = path.read_text(encoding="utf-8")
+            with self.subTest(workflow=name):
+                events = event_block(source)
+                self.assertRegex(events, r"(?m)^  pull_request:")
+                self.assertNotRegex(events, r"(?m)^  (push|workflow_dispatch):")
+                jobs = list(job_blocks(source) or ())
+                self.assertTrue(jobs, "Disabled benchmark workflow must retain an explicit job definition")
+                for job_name, job in jobs:
+                    self.assertTrue(
+                        is_job_locked(job),
+                        f"{name}:{job_name} must remain disabled at job level",
+                    )
+
     def test_sensitive_workflows_are_not_manually_dispatchable(self):
         for path in sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml")):
             source = path.read_text(encoding="utf-8")
