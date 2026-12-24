@@ -1,120 +1,207 @@
-# إعادة تدقيق عميقة — Gate A3
-**التاريخ:** 2026-12-24 (Asia/Aden, UTC+03:00)
-**المستودع:** abac332211-droid/PyChess
-**فرع التوثيق:** review/engineering-plan-v2
-**رأس فرع التوثيق قبل الإضافة:** 828725e67a732a6442653d7c3ba4b2c1b33d2b1c
-**رأس main أثناء الفحص:** 93b708047d84b58118b005876bbdef5f407c919a
+# إعادة تدقيق Gate A3 — الأدلة والحالة المحدثة
+**التاريخ:** 2026-12-24 (Asia/Aden, UTC+03:00)  
+**المستودع:** `abac332211-droid/PyChess`  
+**فرع التقرير:** `review/engineering-plan-v2`  
+**HEAD قبل هذا التحديث:** `2a967d6f44d34841b4da2cc3db7e24d2060be8a2`  
+**SHA ملف التقرير قبل التحديث:** `e01bbb1e83df985a889f663ace9e4a305375ead5`  
+**رأس main أثناء الفحص:** `93b708047d84b58118b005876bbdef5f407c919a`
 
-## 1. خلاصة القرار
+## 1. القرار التنفيذي
 
-**Gate A3 = FAIL / HOLD.** لا تُغلق البوابة ولا تبدأ Gate B. أُعيد التحقق من PRs والفروع وملفات Workflow وسجلات الفشل. أبرز الموانع الحالية: بقاء مسارات Benchmark يدوية/تلقائية في main، بقاء workflow_dispatch في Workflow حساس على رأس PR #71، وفشل الاختبارات الوظيفية في PR #71 على Python 3.11 و3.12، وفشل Android instrumentation عند تثبيت التطبيق.
+**Gate A3 = FAIL / HOLD. لا تُغلق البوابة ولا تبدأ Gate B.**
 
-لم يتم تعديل main أو أي فرع عمل، ولم يُدمج أي PR، ولم تتغير الحماية، ولم يُشغّل Workflow يدوياً أو Stockfish أو Fastchess أو Benchmark أو مباراة.
+الموانع المثبتة لا تزال قائمة:
+1. خمسة Workflows حساسة في `main` تحتوي مسارات Push أو Dispatch وأوامر Benchmark/معايرة/مباريات غير مقفلة.
+2. بيانات GitHub تُظهر `protected=false` لكل الفروع الـ92 المسترجعة، و`main` يعيد `protection.enabled=false` مع تعطيل enforcement لفحوص الحالة.
+3. PR #71 يفشل في اختبار سياسة التشغيل اليدوي على Python 3.11 و3.12، ويفشل Android instrumentation.
+4. سياسة الاختبار على PR #71 أشد من اختبار الحماية الموجود حالياً على فرع المراجعة؛ هذا التباين غير محسوم.
+5. اكتمل جرد أشجار Git للفروع الـ92، لكن فحص المحتوى لكل نسخة YAML فريدة وكل سلسلة استدعاء خارجية/غير مباشرة لم يكتمل بعد.
 
-## 2. رؤوس الفروع وحالة الفروع المستهدفة
+لا يوجد دليل يبرر إغلاق Gate A3. نجاح تشغيل واحد على فرع المراجعة لا يعالج مخاطر `main` أو الحماية أو النواقص الأخرى.
 
-تمت مطابقة أسماء الفروع القديمة الواردة في التدقيق السابق مع أسمائها الحالية المؤرخة. الفروع الأحد عشر موجودة؛ حالات 404 السابقة كانت بسبب اختلاف الاسم، لا دليلاً على حذفها. أظهر حقل GitHub protected=false لكل فرع من الفروع التالية:
+## 2. الرؤوس وحالة PRs
 
-| الفرع الحالي | رأس الفرع | Workflow مفحوص | نتيجة trigger |
-|---|---|---|---|
-| research/engine-ab-baseline-2026-12-14 | 1b37cdb5c5a1214463dcb4fa4a7f0adefc451197 | engine-ab-benchmark.yml | workflow_dispatch موجود |
-| feat/opponent-levels-undo-2026-12-11 | f1c57b52310ef905b9360e4c8563ad53266a8650 | opponent-strength-calibration.yml | workflow_dispatch موجود |
-| ops/calibration-unbounded-auto-draw-2026-12-15 | 7e252cf82db0eb6bdf8ff12f79d75ca0eb2b69a4 | opponent-strength-calibration.yml | workflow_dispatch موجود |
-| integration/search-depth-opponent-calibration-2026-12-16 | 4a499439f19ea1f98608a6a4d014ac6f57d957e2 | opponent-strength-calibration.yml | workflow_dispatch موجود |
-| ops/opponent-level-tuning-protocol-2026-12-16 | 478bc2950940789c4524836e56d2d9888adede63 | opponent-strength-tuning.yml | workflow_dispatch موجود |
-| feature/search-depth-8-2026-12-14 | 56ad33af0ac20b127bf6926c33337157242b691e | search-depth-benchmark.yml | workflow_dispatch موجود |
-| fix/quiescence-benchmark-validation | 11606e5464ac072c812c59e0aa89a764c7a493ba | search-depth-benchmark.yml | workflow_dispatch موجود |
-| feature/educational-arrows-mvp | ff615faceba1838371b34ced52c6be6bcabbdddc | educational-arrows-mvp.yml | workflow_dispatch موجود |
-| fix/engineering-remediation | e6f9c0e3d87876da35f809b892d47216ce836dc8 | educational-arrows-mvp.yml | workflow_dispatch موجود |
-| hardening/tt-uci-atomic-2026-12-08 | bb671548debe0c51e1d450dc872378a567eee392 | educational-arrows-mvp.yml | workflow_dispatch موجود |
-| hardening/release-acceptance-gates-2026-12-08 | 62f762df07082872f97361a0f6ea107127c4ab9e | educational-arrows-mvp.yml | workflow_dispatch موجود |
-
-**حدود النتيجة:** إثبات workflow_dispatch في الملفات المذكورة لا يثبت أنه تم تشغيلها. أوامر benchmark صريحة ظهرت في ملفات engine-ab / calibration / tuning / search-depth وعلى فرع release-acceptance؛ أما الملفات التعليمية في ثلاثة من الفروع المذكورة فلم يظهر فيها نمط benchmark الذي بحثت عنه في الفحص النصي المحدد. يظل حسم المشغّل وفق سياسة البوابة مطلوباً، ولا يجوز تعميم وجود أوامر قياس على كل فرع دون فحص كل وظيفة وسياقها.
-
-## 3. main — مسارات Benchmark ما زالت غير مؤمّنة
-
-رأس main الحالي لم يتغير عن 93b708047d84b58118b005876bbdef5f407c919a. وقراءة الملفات مباشرة من main أكدت:
-
-- engine-ab-benchmark.yml: يحتوي push وworkflow_dispatch، وتنزيل Fastchess، وأمر tools/benchmark_engine_ab.py.
-- opponent-strength-calibration.yml: يحتوي push وworkflow_dispatch وأوامر tools/benchmark_opponent_strength.py.
-- opponent-strength-tuning.yml: يحتوي push وworkflow_dispatch واستدعاءات tools/benchmark_opponent_tuning.py وrun_experiment.
-- search-depth-benchmark.yml: يحتوي push وpull_request وworkflow_dispatch، وأوامر Quiescence وFull-search benchmark.
-- educational-arrows-mvp.yml: يحتوي push وpull_request وworkflow_dispatch وأمري TT-history وSEE benchmark.
-
-هذه نتائج فحص ساكن للملفات الحالية في main. وجود الأوامر والمشغلات مثبت؛ لم يتم إطلاقها في هذه المهمة. لم تُظهر استعلامات تشغيل push وpull_request للرأس 93b7080 سجلات مرتبطة به في النتائج المسترجعة؛ لذلك لا أستنتج من ذلك غياب كل أنواع التشغيل الممكنة.
-
-## 4. PR #71 — سبب فشل الاختبارات محدد
-
-PR #71 ما زال مفتوحاً وDraft، والرأس الحالي الذي أعاده GitHub هو f42019f33a9a65de545441750fdc92725609ba2c. لا يوجد دمج.
-
-### 4.1 Python 3.11 و3.12
-
-التشغيل 51280921640 فشل في وظيفتي Validate Python 3.11 وValidate Python 3.12. سجل كل وظيفة يبين أن مجموعة الاختبارات وصلت إلى 495 اختباراً، ثم فشل الاختبار:
-tests.test_workflow_execution_safety.WorkflowExecutionSafetyTests.test_sensitive_workflows_are_not_manually_dispatchable
-
-الدليل المباشر: الاختبار عثر على workflow_dispatch في .github/workflows/educational-arrows-mvp.yml. الملف على رأس PR #71 ما زال يحتوي المشغّل عند السطر 20. لذلك فشل PR #71 هنا محدد ومثبت، وليس مجرد وصف عام لفشل CI.
-
-روابط:
-- https://github.com/abac332211-droid/PyChess/actions/runs/51280921640
-- https://github.com/abac332211-droid/PyChess/blob/f42019f33a9a65de545441750fdc92725609ba2c/.github/workflows/educational-arrows-mvp.yml
-- https://github.com/abac332211-droid/PyChess/blob/f42019f33a9a65de545441750fdc92725609ba2c/tests/test_workflow_execution_safety.py
-
-### 4.2 تفسير وظائف Search/Quiescence
-
-في التشغيل 51280921672، انتهت بعض وظائف Search/Quiescence بنتيجة success، لكن سجلات الوظائف تثبت أن خطوات تنفيذ القياس الفعلية كانت skipped بسبب if: false. نجاح الوظيفة هنا يعني أن خطوات التجهيز والتلخيص/رفع الملفات نجحت؛ لا يعني تنفيذ Benchmark أو نجاح قياس أداء. كما فشلت وظيفتا الاختبارات الوظيفية Python 3.11 و3.12 في التشغيل نفسه.
-
-الرابط: https://github.com/abac332211-droid/PyChess/actions/runs/51280921672
-
-### 4.3 Android
-
-التشغيل 51280921783 فشل عند خطوة Run instrumentation test on Android emulator. السجل يبين حالات adb device offline، ثم:
-adb: failed to install app/build/outputs/apk/debug/app-debug.apk: cmd: Failure calling service package: Broken pipe (32)
-
-إذن موضع الفشل المباشر هو اتصال ADB/خدمة تثبيت الحزمة في المحاكي. السبب الجذري الأعمق NOT VERIFIED؛ ولا يصح نسبته إلى التطبيق أو إلى المحاكي وحده دون أدلة إضافية.
-
-الرابط: https://github.com/abac332211-droid/PyChess/actions/runs/51280921783
-
-### 4.4 تقييم المعالجة في PR #71
-
-تعديلات PR #71 تقفل بخطوات if: false بعض أوامر Fastchess وBenchmark في ملفات engine-ab وcalibration وtuning وsearch-depth، كما أزيلت بعض triggers من ملفات Workflow. لكن educational-arrows-mvp.yml ما زال يحتوي workflow_dispatch، مع أن اختبار الأمان يصنفه حساساً بسبب إشارات benchmark في الملف. هذا يفسر الفشل المثبت ويعني أن المعالجة غير مكتملة. كما أن PR غير مدمج، فلا يغير حالة main.
-
-## 5. PRs #68–#70 والتحقق من السجلات
-
-حالة PRs وفق إعادة القراءة الحالية:
-- PR #68: open / Draft / mergeable=false، الرأس 04f73a14d5c984581ef3e80037c4120103a7b1a5. ما زالت تشغيلات Push الثلاثة 51281067913 و51281066264 و51281063965 فاشلة. استعلام Jobs أعاد قائمة فارغة لكل تشغيل؛ أسباب الفشل NOT VERIFIED. وصف PR يذكر Benchmark Stockfish، ولم يتم تشغيله هنا.
-- PR #69: open / Draft / mergeable=true، الرأس 6fb1ae58d3e3ea35f632c2e81197b56d4cfc7a2a. تشغيلات PR الثلاثة 51275072774 و51275072763 و51275072853 ناجحة؛ PASS لتلك التشغيلات والرأس فقط.
-- PR #70: open / Draft / mergeable=true، الرأس 9294329c9cf703f2001e3f49230937aea97d279e. تشغيلات PR الثلاثة 51275089098 و51275089150 و51275089181 ناجحة؛ PASS لتلك التشغيلات والرأس فقط.
-
-PR #71: open / Draft / mergeable=true عند القراءة، لكن حالات mergeable لا تعني اجتياز بوابة الأمان ولا تعالج فشل CI.
-
-## 6. تشغيل EngineBridge الناجح وحدوده
-
-التشغيل 51497566154 نجح في Python 3.11 و3.12 على SHA المختبر 75fcb92c6c8d7bdf27b044d979d25e7023a85e4d. هذا SHA هو parent لتحديث التوثيق السابق على review/engineering-plan-v2، وليس SHA رأس main الحالي، ولا يمثل إثبات اجتياز شامل لكل Workflows أو كل الفروع. النتيجة PASS لذلك الـWorkflow وهذا الـSHA فقط.
-
-الرابط: https://github.com/abac332211-droid/PyChess/actions/runs/51497566154
-
-## 7. التصنيف والقرارات المتبقية
-
-| البند | التصنيف | الدليل/القيد |
+| المرجع | HEAD | الحالة عند إعادة القراءة |
 |---|---|---|
-| main: ملفات Benchmark والمشغلات | FAIL | أوامر ومسارات تشغيل موجودة في الملفات الخمسة المفحوصة |
-| PR #71: منع workflow_dispatch في educational-arrows | FAIL | فشل اختبار صريح في Python 3.11 و3.12 |
-| PR #71: اختبارات Python الوظيفية | FAIL | 495 اختباراً مع فشل اختبار سياسة Workflow واحد |
-| PR #71: Android instrumentation | FAIL | تثبيت APK فشل مع ADB Broken pipe؛ السبب الجذري NOT VERIFIED |
-| PR #71: تنفيذ Benchmark في الوظائف ذات if:false | NOT RUN / SKIPPED | سجلات الوظائف تظهر خطوات القياس skipped |
-| PR #68: أسباب Push failures | NOT VERIFIED | وظائف السجلات لم تُرجع Jobs |
-| فروع العمل الإحدى عشرة: protected | FAIL / ABSENT | protected=false في بيانات الفروع المسترجعة |
-| قواعد الحماية الإدارية الدقيقة وEnvironments وbypass | NOT VERIFIED | صلاحيات القراءة المتاحة لا تكفي لإثبات الإعدادات كاملة |
-| Composite Actions والمصادر الخارجية والاستدعاءات غير المباشرة | NOT VERIFIED | لم يكتمل التدقيق الشامل لها |
-| Gate A3 | FAIL / HOLD | لا تتحقق شروط الإغلاق |
+| `main` | `93b708047d84b58118b005876bbdef5f407c919a` | لم يتغير أثناء الفحص؛ `protected=false` |
+| `review/engineering-plan-v2` | `2a967d6f44d34841b4da2cc3db7e24d2060be8a2` | التزام التوثيق الأخير أضاف هذا التقرير فقط؛ ملفّات Workflow ترجع إلى حالة الأب `828725e67a732a6442653d7c3ba4b2c1b33d2b1c` |
+| PR #68 | `04f73a14d5c984581ef3e80037c4120103a7b1a5` | مفتوح، Draft، `mergeable=false`، `dirty` |
+| PR #69 | `6fb1ae58d3e3ea35f632c2e81197b56d4cfc7a2a` | مفتوح، Draft، `mergeable=true`، `clean` |
+| PR #70 | `9294329c9cf703f2001e3f49230937aea97d279e` | مفتوح، Draft، `mergeable=true`، `clean` |
+| PR #71 | `f42019f33a9a65de545441750fdc92725609ba2c` | مفتوح، Draft، `mergeable=true`، `unstable`؛ غير مدمج |
 
-## 8. الخطوة الهندسية التالية
+روابط PRs: [#68](https://github.com/abac332211-droid/PyChess/pull/68) · [#69](https://github.com/abac332211-droid/PyChess/pull/69) · [#70](https://github.com/abac332211-droid/PyChess/pull/70) · [#71](https://github.com/abac332211-droid/PyChess/pull/71)
 
-1. إصلاح سياسة Workflow على فرع PR مستقل: حسم workflow_dispatch في educational-arrows-mvp.yml، ثم إعادة مراجعة كل triggers وخطوات التنفيذ الحساسة على الرأس النهائي.
-2. عدم اعتبار if: false في بعض الخطوات حلاً شاملاً إذا بقي Workflow قابلاً للتشغيل عبر trigger آخر أو بقيت خطوات حساسة غير مشمولة.
-3. مراجعة Android diagnostics/artifacts للتمييز بين عطل المحاكي وعطل تثبيت التطبيق؛ لا تغيّر منطق التطبيق قبل دليل.
-4. استرجاع سجلات Jobs/Actions المتاحة لـPR #68 وتحديد أسباب الفشل، أو إبقاؤها NOT VERIFIED.
-5. إثبات Branch Protection وRulesets وEnvironments وصلاحيات bypass بأذونات قراءة مناسبة.
-6. استكمال تدقيق Composite Actions والمراجع الخارجية والفروع النشطة، ثم إعادة CI على رؤوس PR النهائية فقط.
+## 3. CI المرتبط بالرؤوس المحددة
 
-لا دمج ولا تعديل main ولا تشغيل Benchmarks ضمن هذا التقرير. يبقى Gate A3 مفتوحاً، ولا تبدأ Gate B حتى تتحقق جميع معايير الإغلاق بالأدلة.
+| الرأس | التشغيلات المقروءة | النتيجة الدقيقة |
+|---|---|---|
+| PR #68 `04f73a1` | Push: `51281067913`, `51281066264`, `51281063965` | الثلاثة Failure؛ استعلام Jobs أعاد قائمة فارغة لكل تشغيل. السبب الجذري **NOT VERIFIED**. لا توجد تشغيلات `pull_request` معادة لهذا الرأس. |
+| PR #69 `6fb1ae5` | PR: `51275072774`, `51275072763`, `51275072853` | الثلاثة Success على هذا الرأس فقط. |
+| PR #70 `9294329` | PR: `51275089098`, `51275089150`, `51275089181` | الثلاثة Success على هذا الرأس فقط. |
+| PR #71 `f42019f` | PR: `51280921640`, `51280921672`, `51280921783` | الثلاثة Failure. كما توجد ثلاثة Push runs فاشلة `51280910033`, `51280906173`, `51280908353`؛ قوائم Jobs التي أعيدت لها فارغة، لذلك الأسباب غير مثبتة. |
+| رأس المراجعة الأب `828725e` | Push: `51498150199` | EngineBridge lifecycle نجح على SHA الأب في Python 3.11 و3.12؛ هذا PASS لذلك الـWorkflow والرأس فقط، وليس للرأس التوثيقي الأحدث. |
+| رأس المراجعة الحالي `2a967d6f44d34841b4da2cc3db7e24d2060be8a2` | Push: `51499186650` | ظهر كـ`in_progress` عند الفحص. لا يُسجل PASS قبل اكتماله. |
+
+روابط التشغيلات: [#68 Engine A/B](https://github.com/abac332211-droid/PyChess/actions/runs/51281067913) · [#68 Calibration](https://github.com/abac332211-droid/PyChess/actions/runs/51281063965) · [#69 Educational](https://github.com/abac332211-droid/PyChess/actions/runs/51275072774) · [#69 Search](https://github.com/abac332211-droid/PyChess/actions/runs/51275072763) · [#69 Android](https://github.com/abac332211-droid/PyChess/actions/runs/51275072853) · [#70 Search](https://github.com/abac332211-droid/PyChess/actions/runs/51275089098) · [#71 Educational](https://github.com/abac332211-droid/PyChess/actions/runs/51280921640) · [#71 Search](https://github.com/abac332211-droid/PyChess/actions/runs/51280921672) · [#71 Android](https://github.com/abac332211-droid/PyChess/actions/runs/51280921783) · [EngineBridge على SHA الأب](https://github.com/abac332211-droid/PyChess/actions/runs/51498150199) · [EngineBridge على الرأس الحالي](https://github.com/abac332211-droid/PyChess/actions/runs/51499186650)
+
+### 3.1 ما تثبته سجلات PR #69 و#70
+
+النجاح هنا لا يعني نجاح Benchmarks:
+- في Educational، خطوتا TT-history وSEE كانتا `skipped`.
+- في Search/Quiescence، تشغيلات Quiescence generation وQuiescence microbenchmark وFull-search A/B كانت خطوات القياس الفعلية فيها `skipped`. خطوات compile والتلخيص ورفع artifacts لا تمثل قياس قوة/أداء ناجحاً.
+- Android validation في PR #69 و#70 انتهت بنجاح على رأسيهما المحددين.
+- لا يجوز استخدام هذه التشغيلات كدليل أن أي مباراة أو قياس قوة قد نُفذ بنجاح.
+
+### 3.2 سبب فشل PR #71
+
+**Python 3.11 و3.12:** سجل `51280921640` يثبت أن مجموعة الاختبارات وصلت إلى 495 اختباراً وفشل اختبار واحد:
+`test_sensitive_workflows_are_not_manually_dispatchable`.
+
+الملف المخالف هو `.github/workflows/educational-arrows-mvp.yml` لوجود `workflow_dispatch` في ملف يتضمن أنماطاً حساسة وفق `RISK_PATTERNS`. الاختبار يرفض هذا الحدث حتى عندما تكون بعض خطوات Benchmark نفسها مقفلة. سجل Search run `51280921672` يثبت فشل الاختبار نفسه ضمن Functional tests؛ وخطوات القياس في ذلك التشغيل كانت `skipped`.
+
+**Android:** سجل `51280921783` يثبت نجاح بناء APK وفحص محاذاة 16 KiB ورفع الحزمة، ثم فشل خطوة instrumentation. ظهرت حالات `adb device offline` ثم فشل تثبيت الحزمة برسالة:
+`Failure calling service package: Broken pipe (32)`.
+موضع الفشل المباشر مثبت؛ السبب الجذري الأعمق **NOT VERIFIED** ولا يُنسب للتطبيق أو للمحاكي دون دليل إضافي.
+
+## 4. Workflows على main — موانع تنفيذ مباشرة
+
+الشجرة على `main` تحتوي 7 ملفات Workflow، وحالة GitHub لكل واحد منها في إعدادات Actions المعروضة هي `active`:
+
+- `android-apk.yml`
+- `educational-arrows-mvp.yml`
+- `engine-ab-benchmark.yml`
+- `opponent-strength-calibration.yml`
+- `opponent-strength-tuning.yml`
+- `search-depth-benchmark.yml`
+- `tt01-postmerge-validation.yml`
+
+خمسة ملفات من هذه السبعة تحمل مسارات قياس حساسة:
+
+| Workflow على main | الأحداث/المدخلات المقروءة | الأمر أو المسار الحساس | القفل في نسخة main |
+|---|---|---|---|
+| `engine-ab-benchmark.yml` | `push` و`workflow_dispatch` | تنزيل Fastchess ثم `tools/benchmark_engine_ab.py` لتشغيل بطولات A/B | لا يظهر `if: false` على التنزيل أو خطوة المباريات |
+| `opponent-strength-calibration.yml` | `push` و`workflow_dispatch` | `tools/benchmark_opponent_strength.py` ومصفوفة معايرة/مباريات | أوامر المعايرة غير مقفلة في هذه النسخة؛ شروط Jobs تقيد فروعاً بعينها لكنها ليست قفلاً افتراضياً |
+| `opponent-strength-tuning.yml` | `push` و`workflow_dispatch` | `tools/benchmark_opponent_tuning.py` و`run_experiment` | Jobs وخطوات التجربة/التأكيد غير مقفلة في نسخة main |
+| `search-depth-benchmark.yml` | `push` و`pull_request` و`workflow_dispatch` | Quiescence microbenchmark وGeneration A/B وFull-search A/B | خطوات القياس غير مقفلة في نسخة main |
+| `educational-arrows-mvp.yml` | `push` و`pull_request` و`workflow_dispatch` | `tools/benchmark_tt_history.py` و`tools/benchmark_see_ordering.py` | الخطوتان فعالتان في نسخة main؛ SEE مشروط بإصدار Python لا بتعطيله |
+
+هذه ملفات فعّالة في مستودع GitHub؛ وجود trigger/أمر في YAML يثبت قابلية المسار وفق الملف، لكنه لا يثبت أن قياساً بعينه نُفذ. لم أشغّلها. Workflow Android و`tt01-postmerge-validation.yml` لم يُظهرا في النسخ المقروءة استدعاءات Stockfish/Fastchess أو مباريات معايرة الخصوم.
+
+روابط الملفات على SHA main: [Engine A/B](https://github.com/abac332211-droid/PyChess/blob/93b708047d84b58118b005876bbdef5f407c919a/.github/workflows/engine-ab-benchmark.yml) · [Calibration](https://github.com/abac332211-droid/PyChess/blob/93b708047d84b58118b005876bbdef5f407c919a/.github/workflows/opponent-strength-calibration.yml) · [Tuning](https://github.com/abac332211-droid/PyChess/blob/93b708047d84b58118b005876bbdef5f407c919a/.github/workflows/opponent-strength-tuning.yml) · [Search](https://github.com/abac332211-droid/PyChess/blob/93b708047d84b58118b005876bbdef5f407c919a/.github/workflows/search-depth-benchmark.yml) · [Educational](https://github.com/abac332211-droid/PyChess/blob/93b708047d84b58118b005876bbdef5f407c919a/.github/workflows/educational-arrows-mvp.yml)
+
+## 5. Workflows على review/engineering-plan-v2
+
+على رأس المصدر `828725e` (وهو الأب المباشر لالتزام التوثيق الحالي) تظهر 8 ملفات Workflow:
+
+| Workflow | المشغلات | أوامر القياس في النص | وضع الإغلاق في النسخة المقروءة |
+|---|---|---|---|
+| `android-apk.yml` | بناء/تحقق Android | لا يظهر Stockfish/Fastchess أو معايرة قوة | مسار بناء/Instrumentation |
+| `educational-arrows-mvp.yml` | Push وPR و`workflow_dispatch` | TT-history وSEE | خطوتا Benchmark تحملان `if: false`؛ الاختبارات الوظيفية وBrowser evidence تبقى فعالة |
+| `engine-ab-benchmark.yml` | `workflow_dispatch` | Fastchess وA/B match | Job القياس والتنزيل والتشغيل مقفلة بـ`if: false`؛ اختبار harness يبقى فعالاً |
+| `engine-bridge-lifecycle.yml` | Push إلى فرع المراجعة | اختبارات lifecycle/UCI/HTTP | لا يظهر تشغيل Stockfish/Fastchess/Benchmark قوة |
+| `opponent-strength-calibration.yml` | `workflow_dispatch` | `benchmark_opponent_strength.py` | Jobs وخطوات المباريات مقفلة بـ`if: false` |
+| `opponent-strength-tuning.yml` | `workflow_dispatch` | `benchmark_opponent_tuning.py` و`run_experiment` | Jobs وخطوات التجربة والتأكيد مقفلة بـ`if: false` |
+| `search-depth-benchmark.yml` | Push وPR و`workflow_dispatch` | Quiescence وFull-search | Jobs القياس وخطوات التنفيذ مقفلة بـ`if: false`؛ Functional job يبقى فعالاً |
+| `tt01-postmerge-validation.yml` | Push لفرع محدد آخر | اختبارات تحقق وظيفية | لا يظهر Stockfish/Fastchess أو معايرة خصوم |
+
+**المشكلة المتبقية في فرع المراجعة:** وجود `workflow_dispatch` ما زال قائماً في الملفات الحساسة الخمسة، حتى مع أقفال `if: false`. اختبار الأمان الحالي على فرع المراجعة (`648fa1bf665267fe0d28a80c67e3437101ae72b6`) يفحص قفل الخطوات الحساسة، ويمنع `workflow_call` و`workflow_run` و`repository_dispatch` والاستدعاءات غير المراجعة؛ لكنه لا يحتوي اختبار `test_sensitive_workflows_are_not_manually_dispatchable`.
+
+في المقابل، اختبار PR #71 (`5461a39fade059e6c71881ff6d698d7f7560ca16)) يتضمن:
+- `test_sensitive_workflows_are_not_manually_dispatchable`: يرفض `workflow_dispatch` داخل أي Workflow يحتوي أنماطاً حساسة حتى إن كانت خطوة القياس مقفلة.
+- `test_real_match_workflows_do_not_run_from_push`: يمنع Push في Workflows المباريات وفق تعريف الاختبار.
+
+إذن نجاح مجموعة الاختبارات على فرع المراجعة الأب لا يثبت سياسة منع Dispatch؛ الاختباران أعلاه غير موجودين في نسخة الاختبار المقروءة على ذلك الفرع. هذا اختلاف سياسة حقيقي، ويجب حسمه صراحةً، لا حذف الاختبار الأشد لمجرد الحصول على CI أخضر.
+
+## 6. جرد الفروع وملفات Workflow والاستدعاءات
+
+### 6.1 ما اكتمل على مستوى الأشجار
+
+- أعادت قائمة GitHub **92 فرعاً** في الصفحة الأولى، وكانت الصفحة الثانية فارغة.
+- جُلبت شجرة Git recursive لكل رأس من الفروع الـ92؛ جميع الاستجابات أعادت `truncated=false`.
+- استُخرجت مسارات `.github/workflows/` من كل شجرة؛ هذا جرد وجود/غياب ونسخ الملفات على الرؤوس، وليس وحده تدقيقاً لمحتوى كل نسخة.
+- لم يظهر ملف محلي باسم `action.yml` أو `action.yaml` في الأشجار الـ92؛ لذلك لم يُعثر على تعريف Composite Action محلي بهذه الأسماء في هذه اللقطات.
+
+### 6.2 ما لم يكتمل على مستوى المحتوى
+
+لا أصف تدقيق محتوى جميع Workflows على الفروع الـ92 بأنه مكتمل. تقرير التدقيق السابق فحص محتوى 38 ظهوراً عبر 11 فرعاً، تمثل 21 Blob SHA مميزاً. أُضيف في هذه الجولة فحص مباشر لنسخ main وreview وPR #68 وبعض Workflows الخاصة، لكن بقيت نسخ YAML أخرى على رؤوس فروع مختلفة تحتاج مراجعة محتوى مستقلة.
+
+كذلك:
+- عدم وجود `action.yml/yaml` محلي لا يفحص كود Actions خارجية منشورة في مستودعات أخرى.
+- مراجع Actions الخارجية التي ظهرت في YAML تستخدم وسوماً مثل `actions/checkout@v4` و`actions/setup-python@v5` و`actions/upload-artifact@v4`؛ لم تُقرأ كل مصادرها الخارجية أو تُثبت على SHA غير قابل للتغيير.
+- لم يظهر `workflow_call` أو `workflow_run` أو `repository_dispatch` في مجموعة الـ21 Blob التي وثقها التقرير السابق، كما تمنعها اختبارات فرع المراجعة الحالية؛ لكن هذا لا يثبت غيابها عن كل ملف YAML في كل الفروع الـ92.
+- تتبع كل Script / shell / Action خارجي وصولاً إلى كل أمر غير مباشر **NOT VERIFIED / INCOMPLETE**.
+
+### 6.3 ملفات خاصة ظهرت في فروع أخرى
+
+| الفرع/الملف | ما تثبته القراءة الساكنة | الحكم |
+|---|---|---|
+| PR #68: `stockfish-level-benchmark.yml` | Trigger هو `pull_request` مع paths؛ لا يظهر `workflow_dispatch`. تنزيل Stockfish 19 وخطوة paired cross-play كلاهما `if: false`. وصف PR الذي يتحدث عن تشغيل يدوي لا يطابق trigger YAML المقروء. | خطوات Stockfish والمباراة مقفلة في هذه النسخة؛ يلزم توحيد الوصف والتعريف |
+| `engine-strength-pilot.yml` | `workflow_dispatch` موجود؛ تنزيل Fastchess وخطوة pilot كلاهما `if: false`. | قفل خطوات فقط؛ Dispatch surface قائم |
+| `calibration-rerun-2026-12-15.yml` | لا تظهر أحداث محددة بعد `on:`؛ خطوة calibration تحمل `if: false`. | لا يظهر trigger معرف في الملف المقروء؛ يظل سياق التفعيل الإداري غير مفحوص |
+| `opponent-strength-confirmation.yml` | لا يظهر trigger معرف بعد `on:`؛ خطوة `run_experiment` داخل `if: false`. | قفل خطوة فقط |
+| `opponent-level-2-refinement.yml` و`opponent-level-2-final-confirmation.yml` | أحداث PR معرفة؛ خطوات المعايرة/المباراة الحساسة مقفلة بـ`if: false`. | يجب إبقاء القفل ومراجعة شروط Jobs/PR |
+| `tt01-base-vs-candidate.yml` | `workflow_dispatch` وصلاحية `contents: write`; خطوات القياس و`git push origin` مقفلة بـ`if: false`، لكن Job النشر ما زال موجوداً. | لا يوجد دليل تشغيل للقياس؛ صلاحية الكتابة أعلى من اللازم وتحتاج مراجعة مستقلة |
+| `tt01-ab-benchmark-v2.yml` | لا يظهر trigger معرف في `on:`، وخطوة TT-01 مقفلة بـ`if: false`. | لا يظهر مسار تنفيذ معرف في YAML المقروء |
+| `tt01-report-sanity.yml` | Compile واختبار حالة تقرير ناقص فقط. | لا يظهر تشغيل مباراة/قياس قوة |
+
+## 7. سكربتات وسلاسل الاستدعاء المقروءة
+
+- `tools/benchmark_engine_ab.py`: يستورد `subprocess` ويكوّن أوامر Fastchess ويستدعي عملية التجربة؛ يتضمن دوال بناء الأمر والتحقق من سجلات المباريات وقراءة PGN. لم يُشغّل.
+- `tools/benchmark_opponent_strength.py`: يعرّف `run_calibration` وآليات المحاكاة وتسجيل النقلات/النتائج؛ هو مسار معايرة خصوم ومباريات محرك. لم يُشغّل.
+- `tools/benchmark_opponent_tuning.py`: يستورد `run_calibration` ويعرّف `run_experiment` لتشغيل استكشاف/تأكيد ملفات الخصوم. لم يُشغّل.
+- `tools/benchmark_stockfish_levels.py` في فرع PR #68: يستدعى من خطوة paired cross-play المقفلة في نسخة Workflow المقروءة. لم يُشغّل.
+- `tools/capture_mvp.py` على فرع المراجعة: يشغّل خادماً محلياً عبر `subprocess.Popen` ويستخدم Playwright؛ هذا مسار Browser/UCI evidence وظيفي، وليس دليلاً على مباراة قوة أو Benchmark Stockfish/Fastchess.
+- `.github/scripts/run-android-instrumentation.sh`: مسار اختبار Android instrumentation، لا يظهر كمسار Benchmark شطرنج.
+
+وجود هذه الدوال أو الأوامر في المصدر يثبت إمكان الاستدعاء عند وصول التنفيذ إليها، لا أنها نُفذت في تشغيل بعينه. أقفال `if: false` المقروءة تخص النسخ المحددة فقط ولا تُعمم على كل الفروع.
+
+## 8. الحماية والصلاحيات
+
+- قائمة الفروع أعادت `protected=false` على **92/92** فرعاً، بما فيها `main` وفرع المراجعة.
+- كائن `main` يعيد `protection.enabled=false` و`required_status_checks.enforcement_level=off`.
+- endpoint الخاص بـRepository Rulesets أعاد قائمة فارغة `[]`.
+- endpoint تفاصيل Branch Protection أعاد HTTP 403 من اتصال GitHub المتاح؛ لم أستطع قراءة القواعد التفصيلية أو bypass actors.
+- ملخص صلاحيات المستودع للاتصال الحالي يعرض `admin=true`, `maintain=true`, `push=true`, `pull=true`, `triage=true`. هذا يصف صلاحية الاتصال الحالي ولا يثبت صلاحيات كل مستخدم أو كل فريق.
+- endpoints قراءة Actions permissions وEnvironments لم تكن متاحة عبر الاتصال الحالي؛ لذلك إعدادات السماح الافتراضي للـActions، ومراجعي Environments، وقواعد النشر، وصلاحيات التجاوز التفصيلية **NOT VERIFIED**.
+- نتيجة Repository Rulesets الفارغة لا تنفي وحدها وجود ضوابط على مستوى المؤسسة/Enterprise غير متاحة في نطاق القراءة.
+
+## 9. مصفوفة Gate A3
+
+| الشرط | الحالة | السبب |
+|---|---|---|
+| عدم وجود تشغيل Benchmark/مباراة غير مصرح به في main | **FAIL** | خمس Workflows نشطة تحتوي مسارات حساسة غير مقفلة |
+| منع تشغيل القياس في نسخ review المقروءة | **PASS محدود** | خطوات/Jobs القياس المقروءة مقفلة؛ Dispatch يبقى في الملفات الحساسة |
+| توحيد سياسة Dispatch ومنع التشغيل اليدوي الحساس | **FAIL / UNRESOLVED** | اختلاف اختبار PR #71 عن اختبار فرع المراجعة |
+| PR #68 CI | **FAIL / NOT VERIFIED** | ثلاث Push failures وقوائم Jobs فارغة |
+| PR #69 CI | **PASS محدود** | 3 تشغيلات PR ناجحة على الرأس المحدد؛ قياسات Benchmark الفعلية skipped |
+| PR #70 CI | **PASS محدود** | 3 تشغيلات PR ناجحة على الرأس المحدد؛ قياسات Benchmark الفعلية skipped |
+| PR #71 CI | **FAIL** | اختبار dispatch فاشل على Python 3.11/3.12 وAndroid instrumentation فاشل |
+| EngineBridge على أب فرع المراجعة | **PASS محدود** | نجاح على SHA `828725e` فقط؛ تشغيل الرأس الحالي لا يزال in progress وقت الفحص |
+| جرد Git trees | **PASS** | 92/92 شجرة، `truncated=false` |
+| فحص محتوى كل Workflow blob عبر كل الفروع | **NOT VERIFIED / INCOMPLETE** | لم تُقرأ كل النسخ الفريدة على مستوى المحتوى |
+| Composite Actions المحلية | **PASS محدود** | لم يظهر `action.yml/yaml` محلي في الأشجار الـ92 |
+| Actions الخارجية وسلاسل Script غير المباشرة | **NOT VERIFIED / INCOMPLETE** | لم يكتمل فحص المصادر الخارجية وكل مسارات الاستدعاء |
+| Branch Protection / Rulesets / Environments / bypass | **FAIL / NOT VERIFIED** | مؤشرات protected غائبة وRulesets فارغة؛ التفاصيل الإدارية غير متاحة كاملة |
+| **Gate A3** | **FAIL / HOLD** | شروط الإغلاق والأدلة غير مكتملة |
+
+## 10. إجراءات الإغلاق المحددة
+
+1. إنشاء إصلاح على فرع/PR مستقل لملفات main الحساسة؛ فصل Workflows الوظيفية عن Workflows القياس، ومنع أحداث Push/Dispatch غير المصرح بها. لا يُعدل main مباشرة.
+2. اعتماد سياسة Dispatch مكتوبة: إذا كان المطلوب منع التشغيل اليدوي لأي Workflow يحتوي نمطاً حساساً، فيجب إزالة `workflow_dispatch` من هذه الملفات أو فصل أوامر القياس في ملفات مستقلة غير قابلة للتشغيل اليدوي. لا يكفي قفل الخطوة وحده لاجتياز اختبار PR #71.
+3. توحيد اختبار الأمان بين PR #71 وفرع المراجعة؛ الإبقاء على اختبارات fail-closed، ومنع Push في Workflows المباريات حسب السياسة، وإضافة اختبار Dispatch أو توثيق استثناءات ضيقة قابلة للتدقيق.
+4. حل فشل PR #71 على SHA جديد: معالجة فشل اختبار سياسة Workflow دون إضعاف السياسة، وتشخيص Android من سجلات/artifacts المحاكي قبل تغيير التطبيق.
+5. استرجاع أدلة كافية لتفسير تشغيلات PR #68 الثلاثة؛ لا تصنيف لها كنجاح أو فشل خطوة محددة حتى تظهر Jobs أو سجلات مفيدة.
+6. استكمال فحص محتوى كل Blob فريد لملفات Workflows على الفروع الـ92، ثم تتبع Scripts والـComposite/Reusable/External Actions حتى نهاية سلسلة التنفيذ.
+7. استكمال قراءة Branch Protection وRulesets وEnvironments وbypass بصلاحية إدارية صالحة، وتوثيق من يمكنه dispatch وإعادة التشغيل والتجاوز.
+8. بعد إصلاحات الكود فقط، قراءة SHA النهائي وربط CI به. يسمح باختبارات وظيفية/أمنية غير قياسية القوة فقط؛ لا Benchmarks أو Stockfish أو Fastchess أو مباريات/معايرة ضمن هذه المراجعة.
+
+## 11. حدود التنفيذ ومنع التشغيل
+
+- لم أعدل `main` أو أي فرع عمل، ولم أدمج أي PR، ولم أغير إعدادات الحماية أو صلاحيات المستودع.
+- لم أبدأ Workflow أو أعد تشغيله، ولم أشغّل Stockfish أو Fastchess أو أي Benchmark أو مباراة أو معايرة قوة.
+- ظهر تشغيل تلقائي `51499186650` على الرأس `2a967d6f44d34841b4da2cc3db7e24d2060be8a2` بعد التزام توثيقي سابق على الفرع، وكان `in_progress` وقت القراءة؛ لم أبدأه ولم ألغِه.
+- استخدم هذا التحديث علامة `[skip ci]` في رسالة الالتزام حتى لا يطلق التحديث التوثيقي Push workflows جديدة. تدعم GitHub تخطي تشغيلات `push` و`pull_request` بعلامة skip في رسالة الالتزام؛ وقد تبقى checks الخاصة بالـWorkflow المتخطى Pending وفق توثيق GitHub: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs
+- هذه المذكرة لا تحول المؤشرات غير المقروءة إلى PASS؛ كل عنصر غير مثبت باقٍ `NOT VERIFIED`.
+
+**القرار النهائي لهذه الجولة: Gate A3 = FAIL / HOLD. لا إغلاق ولا انتقال إلى Gate B.**
