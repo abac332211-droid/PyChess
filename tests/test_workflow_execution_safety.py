@@ -14,6 +14,10 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 RISK_PATTERNS = (
     r"tools/benchmark_[A-Za-z0-9_-]+\.py",
     r"tools/run_engine_match_baseline\.py",
+    r"\bmatch_runner\.py\b",
+    r"\brun_suite\.py\b",
+    r"\bstockfish(?:\.exe)?\b",
+    r"\bfastchess(?:\.exe)?\b",
     r"from\s+tools\.benchmark_opponent_tuning\s+import\s+run_experiment",
     r"\brun_experiment\s*\(",
     r"\brun_calibration\s*\(",
@@ -155,6 +159,37 @@ class WorkflowExecutionSafetyTests(unittest.TestCase):
             path = ROOT / "tests" / name
             if path.exists():
                 self.assertIn("MockUCI", path.read_text(encoding="utf-8"))
+
+    def test_enabled_workflow_helper_scripts_have_no_external_match_paths(self):
+        # These are the helper scripts reachable from enabled workflow steps.
+        # Benchmark scripts are deliberately excluded because their invoking
+        # workflow steps/jobs must remain fail-closed until explicit approval.
+        helper_paths = (
+            ROOT / "tools" / "capture_mvp.py",
+            ROOT / "tools" / "ci_pr_provenance.py",
+            ROOT / "tools" / "check_android_apk_16kb.py",
+            ROOT / ".github" / "scripts" / "run-android-instrumentation.sh",
+            ROOT / ".github" / "scripts" / "adb",
+        )
+        for path in helper_paths:
+            with self.subTest(helper=path.relative_to(ROOT).as_posix()):
+                self.assertTrue(path.is_file(), "Enabled workflow helper script is missing")
+                source = path.read_text(encoding="utf-8")
+                for pattern in RISK_PATTERNS:
+                    self.assertNotRegex(
+                        source,
+                        pattern,
+                        "Enabled workflow helper script contains a benchmark or external match path",
+                    )
+
+    def test_no_unreviewed_match_runner_or_suite_entrypoints_exist(self):
+        for name in ("match_runner.py", "run_suite.py"):
+            with self.subTest(entrypoint=name):
+                self.assertEqual(
+                    list(ROOT.rglob(name)),
+                    [],
+                    f"Unexpected {name} entrypoint requires a separate execution-path review",
+                )
 
     def test_no_unreviewed_reusable_workflow_or_event_dispatch_surface(self):
         for path in sorted(list(WORKFLOWS.glob("*.yml")) + list(WORKFLOWS.glob("*.yaml"))):
