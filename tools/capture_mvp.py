@@ -994,7 +994,27 @@ def main():
                     window.__serialAnalysis.holdStudy = false;
                     const deadline = Date.now() + 60000;
                     while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                      let health;
+                    const healthController = new AbortController();
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      if (healthController.signal.aborted) {
+                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
+                      }
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__serialAnalysis.engineBusy = true;
                         break;
@@ -1068,7 +1088,27 @@ def main():
                   if (!window.__toggleIsolation.captured) {
                     const deadline = Date.now() + 60000;
                     while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                      let health;
+                    const healthController = new AbortController();
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      if (healthController.signal.aborted) {
+                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
+                      }
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__toggleIsolation.engineBusy = true;
                         break;
@@ -1087,6 +1127,7 @@ def main():
               };
             }""")
             page.locator("#depth").select_option("8")
+            print("[browser-evidence] waiting for full-position UCI busy state", flush=True)
             page.wait_for_function(
                 "() => window.__toggleIsolation.captured === true && " +
                 "window.__toggleIsolation.engineBusy === true", timeout=120000
@@ -1139,7 +1180,27 @@ def main():
                   if (!window.__reverseIsolation.captured) {
                     const deadline = Date.now() + 60000;
                     while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                      let health;
+                    const healthController = new AbortController();
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      if (healthController.signal.aborted) {
+                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
+                      }
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__reverseIsolation.engineBusy = true;
                         break;
@@ -1159,6 +1220,7 @@ def main():
               };
             }""")
             page.locator("#mode-teach").click()
+            print("[browser-evidence] waiting for selected-piece UCI busy state", flush=True)
             page.wait_for_function(
                 "() => window.__reverseIsolation.captured === true && " +
                 "window.__reverseIsolation.engineBusy === true", timeout=120000
@@ -1261,7 +1323,27 @@ def main():
                   if (!window.__invalidTap.captured) {
                     const deadline = Date.now() + 60000;
                     while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                      let health;
+                    const healthController = new AbortController();
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      if (healthController.signal.aborted) {
+                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
+                      }
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__invalidTap.engineBusy = true;
                         break;
@@ -1280,6 +1362,7 @@ def main():
               };
             }""")
             page.locator("#mode-play").click()
+            print("[browser-evidence] waiting for invalid-tap full-position UCI busy state", flush=True)
             page.wait_for_function(
                 "() => window.__invalidTap.captured === true && " +
                 "window.__invalidTap.engineBusy === true", timeout=120000
@@ -1332,7 +1415,27 @@ def main():
                   const pending = original(...args);
                   const deadline = Date.now() + 60000;
                   while (Date.now() < deadline) {
-                    const health = await original('/api/health').then(r => r.json());
+                    let health;
+                    const healthController = new AbortController();
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      if (healthController.signal.aborted) {
+                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
+                      }
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                     if (health.searchBusy === true) {
                       window.__mixedTap.engineBusy = true;
                       break;
