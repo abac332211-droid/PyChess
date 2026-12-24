@@ -205,3 +205,62 @@
 - هذه المذكرة لا تحول المؤشرات غير المقروءة إلى PASS؛ كل عنصر غير مثبت باقٍ `NOT VERIFIED`.
 
 **القرار النهائي لهذه الجولة: Gate A3 = FAIL / HOLD. لا إغلاق ولا انتقال إلى Gate B.**
+
+
+---
+
+## 12. ملحق متابعة PR #71 — رأس جديد ونتائج CI (2026-12-24)
+
+**وقت القراءة:** بعد تحديث PR #71 إلى SHA جديد؛ لم تُجرَ أي إعادة تشغيل يدوية.
+
+### 12.1 رأس PR #71 والتغيير الجديد
+
+- HEAD الحالي المقروء: `31d6baec85d1ff28ca151137f0d9c9c698d85185`.
+- الالتزام الجديد: `ci: disable manual dispatch for educational benchmark workflow`.
+- الأب: `f42019f33a9a65de545441750fdc92725609ba2c`.
+- التغيير في هذا الالتزام تحديداً: حذف `workflow_dispatch` من `educational-arrows-mvp.yml` (حذف سطر واحد).
+- ملفات PR #71 مجتمعة تتضمن أيضاً التعديلات السابقة على Engine A/B وCalibration وTuning وSearch، وإضافة `tests/test_workflow_execution_safety.py`.
+
+### 12.2 CI الجديد المرتبط بالرأس
+
+| التشغيل | الحالة وقت القراءة | الدليل المقروء |
+|---|---|---|
+| [Educational #51500026176](https://github.com/abac332211-droid/PyChess/actions/runs/51500026176) | `in_progress` | اختبارات unittest نجحت على Python 3.11 و3.12؛ خطوات TT-history وSEE كانت `skipped`. لم يصدر conclusion نهائي. |
+| [Search #51500026020](https://github.com/abac332211-droid/PyChess/actions/runs/51500026020) | `in_progress` | خطوات القياس Quiescence generation وQuiescence microbenchmark وFull-search A/B كانت `skipped`. اختبارات unittest على Python 3.11 و3.12 ظهرت `success`، لكن التشغيل لم يصدر conclusion نهائي عند القراءة. |
+| [Android #51500026067](https://github.com/abac332211-droid/PyChess/actions/runs/51500026067) | `in_progress` | APK build، وفحص 16 KiB، وحساب checksum، ورفع APK، وADB readiness guard ظهرت `success`. instrumentation لم تكن قد بدأت/تكتمل في اللقطة المقروءة؛ لا حكم نهائي. |
+
+**مهم:** لا تُحوّل نجاح خطوات جزئية إلى نجاح Workflow كامل. لا تزال هذه التشغيلات غير نهائية في لقطة GitHub المقروءة.
+
+### 12.3 ثلاث تشغيلات Push فاشلة بلا Jobs
+
+على SHA نفسه ظهرت:
+- [Engine A/B #51500018409](https://github.com/abac332211-droid/PyChess/actions/runs/51500018409)
+- [Calibration #51500020073](https://github.com/abac332211-droid/PyChess/actions/runs/51500020073)
+- [Opponent tuning #51500021470](https://github.com/abac332211-droid/PyChess/actions/runs/51500021470)
+
+الثلاثة `completed/failure`، وطلب Jobs أعاد مصفوفة فارغة لكل تشغيل. لا توجد سجلات Jobs يمكن أن تثبت سبب الفشل.
+
+قراءة ملفات YAML الثلاثة على فرع PR #71 أظهرت أن بداية كل ملف تحتوي `on:` دون أي أحداث متداخلة تحته. هذا دليل على أن إزالة أحداث Push/Dispatch تركت event block فارغاً. يتسق ذلك مع فشل التشغيلات بلا Jobs، لكن **السبب الجذري الدقيق غير مثبت من سجل GitHub المتاح**؛ لا ننسب الفشل قطعاً إلى parser أو سبب بعينه دون رسالة تحقق رسمية.
+
+كما أن وجود Workflows داخل `.github/workflows/` مع event block فارغ ليس حالة نعتبرها إغلاقاً سليماً؛ يجب حذف/نقل ملفات القياس التي لا تحتاج تشغيل CI، أو إعطاؤها حدث تحقق آمن مقصوداً مع إبقاء كل أوامر القياس مقفلة، ثم إثبات صحة التكوين عبر PR CI.
+
+### 12.4 تقييم التغيير
+
+- إزالة `workflow_dispatch` من Educational تعالج سبب الاختبار الأمني السابق في هذا الملف.
+- اختبارات unittest على Python 3.11/3.12 ظهرت ناجحة في التشغيل الجديد، بما فيها مرحلة الاختبارات التي كانت تفشل سابقاً وفق اللقطة الجزئية.
+- لا يوجد بعد conclusion نهائي للتشغيلات الثلاثة PR.
+- ثلاث Workflows قياس أصبحت ذات `on:` فارغ، وثلاث تشغيلات Push لها فشلت بلا Jobs.
+- لم يُثبت نجاح Android instrumentation بعد.
+- لم تتغير حقيقة أن `main` ما زال عند SHA السابق وأن Workflows الحساسة فيه غير مقفلة وفق التدقيق السابق.
+
+**قرار PR #71 في هذه اللقطة: تحسن أمني جزئي، لكن CI غير نهائي وفيه إخفاقات Push موثقة؛ لا يُعتمد ولا يُغلق.**
+
+## 13. أعمال المتابعة التالية
+
+1. إصلاح تعريفات Workflows الثلاثة ذات `on:` الفارغ، دون إعادة تفعيل Push أو Dispatch الذي قد يشغّل قياساً؛ إن لم تكن مطلوبة للتحقق الآلي، انقلها خارج مجلد Workflows أو احذفها عبر مراجعة PR.
+2. انتظر النتائج النهائية للتشغيلات `51500026176`, `51500026020`, `51500026067`، واحتفظ بكل conclusion مرتبطاً بـSHA `31d6baec...`.
+3. لا تعتبر نجاح unittest كافياً لإثبات سلامة Android؛ يلزم conclusion لمرحلة instrumentation.
+4. استكمل تدقيق كل نسخ Workflow الفريدة ومسارات Actions الخارجية/السكربتات غير المباشرة على الفروع الـ92؛ الجرد الشجري وحده لا يغلق هذا الشرط.
+5. أبقِ قرار Gate A3 كما هو: **FAIL / HOLD** حتى معالجة مخاطر main والحماية وبقية عناصر NOT VERIFIED.
+
+**حدود هذه الجولة:** لم أعدل PR #71 أو أي فرع عمل، ولم أدمج PR، ولم أغير الحماية أو الصلاحيات، ولم أشغّل أو أعد تشغيل أي Workflow أو Benchmark أو Stockfish أو Fastchess أو مباراة. قرأت فقط تغييرات GitHub وسجلات CI التي بدأت تلقائياً نتيجة التزام PR #71 الموجود.
