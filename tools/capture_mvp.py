@@ -1125,7 +1125,7 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#sq-e4 .legal-dot").is_visible()
-            assert page.locator("#analysis-depth").inner_text() == "التحليل متوقف أثناء اللعب"
+            assert page.locator("#analysis-depth").inner_text() == "دراسة القطعة متوقفة أثناء اللعب"
             assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
             assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             evidence["status_revalidation_preserves_selected_piece_moves"] = {
