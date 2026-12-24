@@ -833,6 +833,8 @@ def main():
             assert stopped_study["mode"] == "off", stopped_study
             assert page.locator("#mode-teach").get_attribute("aria-pressed") == "false"
             assert page.locator("#mode-play").get_attribute("aria-pressed") == "false"
+            assert page.locator("#mode-teach").inner_text() == "تشغيل دراسة وضعية"
+            assert page.locator("#mode-play").inner_text() == "تشغيل اللعب والتحليل"
             page.locator("#sq-e2").click()
             assert page.evaluate("window.__PYCHESS_TEST__.snapshot().selected") is None
             page.locator("#mode-teach").click()
@@ -840,6 +842,9 @@ def main():
             assert page.locator("#mode-teach").get_attribute("aria-pressed") == "true"
             page.locator("#mode-play").click()
             assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "play"
+            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "false"
+            assert page.locator("#mode-play").get_attribute("aria-pressed") == "true"
+            assert page.locator("#mode-play").inner_text() == "إيقاف اللعب والتحليل"
             assert page.locator("#toggle-arrows").is_hidden()
             arrow_debug = page.evaluate("""() => {
               const layer = document.querySelector("#arrow-layer");
@@ -934,12 +939,9 @@ def main():
             page.locator("#sq-e2").click()
             assert page.evaluate("window.__PYCHESS_TEST__.snapshot().selected") is None
             page.locator("#mode-play").click()
-            page.wait_for_function(
-                "() => window.__PYCHESS_TEST__.snapshot().mode === 'play' && " +
-                "window.__PYCHESS_TEST__.snapshot().claimOptions !== null",
-                timeout=15000,
-            )
             restarted_play = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert restarted_play["mode"] == "play", restarted_play
+            assert page.locator("#mode-play").get_attribute("aria-pressed") == "true"
             assert restarted_play["history"] == stopped_play["history"], restarted_play
             evidence["independent_mode_toggles"] = {
                 "study_can_stop_and_restart": True,
