@@ -70,14 +70,19 @@ function normalizeSavedClaim(claim) {
 }
 
 function applySavedGameUi() {
-  $("mode-teach").classList.toggle("active", state.mode === "teach");
-  $("mode-play").classList.toggle("active", state.mode === "play");
-  $("mode-teach").setAttribute("aria-pressed", String(state.mode === "teach"));
-  $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
-  $("board-title").textContent = state.mode === "teach" ? "دراسة وضعية" : "اللعب والتحليل";
-  $("play-help").hidden = state.mode !== "play";
-  // Full-position analysis and its independent search-depth control remain
-  // available when a saved live game is restored after reload.
+  const studyActive = state.mode === "teach";
+  const playActive = state.mode === "play";
+  $("mode-teach").classList.toggle("active", studyActive);
+  $("mode-play").classList.toggle("active", playActive);
+  $("mode-teach").setAttribute("aria-pressed", String(studyActive));
+  $("mode-play").setAttribute("aria-pressed", String(playActive));
+  $("mode-teach").textContent = studyActive ? "إيقاف دراسة وضعية" : "تشغيل دراسة وضعية";
+  $("mode-play").textContent = playActive ? "إيقاف اللعب والتحليل" : "تشغيل اللعب والتحليل";
+  $("board-title").textContent = studyActive
+    ? "دراسة وضعية"
+    : playActive ? "اللعب والتحليل" : "الوضع متوقف";
+  $("play-help").hidden = !playActive;
+  // Full-position analysis remains a separate action in either active mode.
   $("best-move-panel").hidden = false;
   $("depth-settings").hidden = false;
   const levelPicker = $("opponent-level");
@@ -145,7 +150,7 @@ function restoreGameState() {
   }
 
   if (savedV2 && typeof savedV2.fen === "string" && savedV2.fen.length <= 160) {
-    const validMode = savedV2.mode === "teach" || savedV2.mode === "play";
+    const validMode = savedV2.mode === "teach" || savedV2.mode === "play" || savedV2.mode === "off";
     const historyValid = savedV2.history === null ||
       (Array.isArray(savedV2.history) &&
        savedV2.history.length <= MAX_GAME_HISTORY_PLY &&
@@ -834,7 +839,9 @@ function setPieceAnalysisInactive(message) {
     $("move-list").className = "move-list empty";
     $("move-list").textContent = "اختر أحد المربعات المعلّمة على الرقعة";
   }
-  $("analysis-depth").textContent = terminal ? "انتهى اللعب" : "متوقف أثناء اللعب";
+  $("analysis-depth").textContent = terminal
+    ? "انتهى اللعب"
+    : state.mode === "off" ? "الوضع متوقف" : "متوقف أثناء اللعب";
 }
 
 async function analyzeBestMove() {
@@ -1163,11 +1170,11 @@ async function selectPlayPiece(square) {
   }
 }
 async function onSquareClick(square) {
-  if (state.busy) return;
+  if (state.busy || state.mode === "off") return;
   if (state.mode === "play" &&
       (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
   if (state.mode === "teach") await selectEducationalPiece(square);
-  else await selectPlayPiece(square);
+  else if (state.mode === "play") await selectPlayPiece(square);
 }
 
 async function playMove(uci) {
@@ -1500,6 +1507,7 @@ async function claimDraw() {
 }
 
 function setMode(mode) {
+  if (mode !== "teach" && mode !== "play" && mode !== "off") return;
   if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history))) {
     $("status").textContent = state.restoreNotice ||
       "لا يمكن متابعة المباراة لأن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
@@ -1513,28 +1521,36 @@ function setMode(mode) {
   state.legalMoves = [];
   state.selectedMove = null;
   state.arrowsVisible = true;
-  if (mode === "teach") clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
-  else setPieceAnalysisInactive(state.gameStatus
-    ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
-    : "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
+
+  if (mode === "teach") {
+    clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  } else if (mode === "play") {
+    setPieceAnalysisInactive(state.gameStatus
+      ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+      : "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
+  } else {
+    setPieceAnalysisInactive("الوضع متوقف. شغّل دراسة الوضعية أو اللعب والتحليل من الزر المخصص.");
+  }
+
   clearBestMove();
-  $("best-move-panel").hidden = false;
-  $("mode-teach").classList.toggle("active", mode === "teach");
-  $("mode-play").classList.toggle("active", mode === "play");
-  $("mode-teach").setAttribute("aria-pressed", String(mode === "teach"));
-  $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
-  $("board-title").textContent = mode === "teach" ? "دراسة وضعية" : "اللعب والتحليل";
-  $("play-help").hidden = mode !== "play";
-  $("depth-settings").hidden = false;
+  applySavedGameUi();
   state.claimOptions = [];
   $("status").textContent = mode === "teach"
-    ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
-    : "أنت تلعب بالأبيض؛ يمكنك تحليل أفضل نقلة من الزر المستقل دون تنفيذها."; 
+    ? "دراسة الوضعية مفعّلة؛ اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها."
+    : mode === "play"
+      ? "اللعب والتحليل مفعّل؛ أنت تلعب بالأبيض ويمكنك طلب أفضل نقلة دون تنفيذها."
+      : "الوضع متوقف؛ اختر زر دراسة وضعية أو اللعب والتحليل لتفعيله.";
   renderClaimOptions([]);
   updateArrowToggle();
   updateBestMoveButton();
   renderBoard();
+  persistGameState();
   if (mode === "play") refreshGameStatus();
+}
+
+function toggleMode(mode) {
+  if (mode !== "teach" && mode !== "play") return;
+  setMode(state.mode === mode ? "off" : mode);
 }
 function resetBoard() {
   cancelActiveRequest();
@@ -1553,20 +1569,28 @@ function resetBoard() {
   state.legalMoves = [];
   state.selectedMove = null;
   state.arrowsVisible = true;
-  if (state.mode === "teach") clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
-  else setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
+  if (state.mode === "teach") {
+    clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  } else if (state.mode === "play") {
+    setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
+  } else {
+    setPieceAnalysisInactive("الوضع متوقف. شغّل أحد الوضعين من زر التحكم الخاص به.");
+  }
   clearBestMove();
   $("status").textContent = state.mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
-    : "مباراة جديدة؛ يمكنك تحليل أفضل نقلة قبل اللعب أو أثناءه";
+    : state.mode === "play"
+      ? "مباراة جديدة؛ يمكنك تحليل أفضل نقلة قبل اللعب أو أثناءه"
+      : "الوضع متوقف؛ اختر أحد زري التحكم لتفعيله.";
   updateArrowToggle();
   renderClaimOptions([]);
   renderBoard();
+  persistGameState();
   if (state.mode === "play") refreshGameStatus();
 }
 
-$("mode-teach").addEventListener("click", () => setMode("teach"));
-$("mode-play").addEventListener("click", () => setMode("play"));
+$("mode-teach").addEventListener("click", () => toggleMode("teach"));
+$("mode-play").addEventListener("click", () => toggleMode("play"));
 $("toggle-arrows").addEventListener("click", () => {
   state.arrowsVisible = !state.arrowsVisible;
   updateArrowToggle();
@@ -1676,6 +1700,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
 }
 
 restoreGameState();
+applySavedGameUi();
 renderBoard();
 updateArrowToggle();
 updateBestMoveButton();
