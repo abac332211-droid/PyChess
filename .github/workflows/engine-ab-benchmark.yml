@@ -1,6 +1,9 @@
 name: engine-ab-benchmark
 
 on:
+  pull_request:
+    branches:
+      - main
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -10,6 +13,7 @@ permissions:
 
 jobs:
   benchmark:
+    if: false # Disabled pending explicit benchmark authorization.
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest
     timeout-minutes: 360
