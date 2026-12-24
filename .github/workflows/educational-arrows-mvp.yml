@@ -17,7 +17,6 @@ on:
       - feat/opponent-levels-undo-2026-12-11
       - fix/stale-claim-process-reaping-2026-12-11
       - hardening-http-admission-and-storage-2026-12-12
-  workflow_dispatch:
 
 permissions:
   contents: read
