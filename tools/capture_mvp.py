@@ -1008,9 +1008,9 @@ def main():
                       }
                       health = await healthResponse.json();
                     } catch (error) {
-                      if (healthController.signal.aborted) {
-                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
-                      }
+                      window.__serialAnalysis.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
                       throw error;
                     } finally {
                       clearTimeout(healthRequestTimeout);
@@ -1022,6 +1022,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__serialAnalysis.engineBusy) {
+                      window.__serialAnalysis.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active selected-piece search');
                     }
                     window.__serialAnalysis.studyCaptured = true;
@@ -1036,7 +1037,7 @@ def main():
             page.locator("#mode-teach").click()
             page.wait_for_function(
                 "() => window.__serialAnalysis.studyCaptured === true && " +
-                "window.__serialAnalysis.engineBusy === true", timeout=120000
+                "window.__serialAnalysis.engineBusy === true || window.__serialAnalysis.healthError", timeout=120000
             )
             page.locator("#mode-play").click()
             page.wait_for_timeout(150)
@@ -1102,9 +1103,9 @@ def main():
                       }
                       health = await healthResponse.json();
                     } catch (error) {
-                      if (healthController.signal.aborted) {
-                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
-                      }
+                      window.__toggleIsolation.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
                       throw error;
                     } finally {
                       clearTimeout(healthRequestTimeout);
@@ -1116,6 +1117,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__toggleIsolation.engineBusy) {
+                      window.__toggleIsolation.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active full-position search');
                     }
                     window.__toggleIsolation.captured = true;
@@ -1130,7 +1132,7 @@ def main():
             print("[browser-evidence] waiting for full-position UCI busy state", flush=True)
             page.wait_for_function(
                 "() => window.__toggleIsolation.captured === true && " +
-                "window.__toggleIsolation.engineBusy === true", timeout=120000
+                "window.__toggleIsolation.engineBusy === true || window.__toggleIsolation.healthError", timeout=120000
             )
             page.locator("#mode-teach").click()
             page.locator("#mode-teach").click()
@@ -1194,9 +1196,9 @@ def main():
                       }
                       health = await healthResponse.json();
                     } catch (error) {
-                      if (healthController.signal.aborted) {
-                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
-                      }
+                      window.__reverseIsolation.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
                       throw error;
                     } finally {
                       clearTimeout(healthRequestTimeout);
@@ -1208,6 +1210,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__reverseIsolation.engineBusy) {
+                      window.__reverseIsolation.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active selected-piece search');
                     }
                     window.__reverseIsolation.captured = true;
@@ -1223,7 +1226,7 @@ def main():
             print("[browser-evidence] waiting for selected-piece UCI busy state", flush=True)
             page.wait_for_function(
                 "() => window.__reverseIsolation.captured === true && " +
-                "window.__reverseIsolation.engineBusy === true", timeout=120000
+                "window.__reverseIsolation.engineBusy === true || window.__reverseIsolation.healthError", timeout=120000
             )
             page.locator("#mode-play").click()
             page.locator("#mode-play").click()
@@ -1337,9 +1340,9 @@ def main():
                       }
                       health = await healthResponse.json();
                     } catch (error) {
-                      if (healthController.signal.aborted) {
-                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
-                      }
+                      window.__invalidTap.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
                       throw error;
                     } finally {
                       clearTimeout(healthRequestTimeout);
@@ -1351,6 +1354,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__invalidTap.engineBusy) {
+                      window.__invalidTap.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active search for invalid-tap test');
                     }
                     window.__invalidTap.captured = true;
@@ -1365,7 +1369,7 @@ def main():
             print("[browser-evidence] waiting for invalid-tap full-position UCI busy state", flush=True)
             page.wait_for_function(
                 "() => window.__invalidTap.captured === true && " +
-                "window.__invalidTap.engineBusy === true", timeout=120000
+                "window.__invalidTap.engineBusy === true || window.__invalidTap.healthError", timeout=120000
             )
             before_invalid_tap = page.evaluate(
                 "() => window.__PYCHESS_TEST__.snapshot()"
@@ -1429,9 +1433,9 @@ def main():
                       }
                       health = await healthResponse.json();
                     } catch (error) {
-                      if (healthController.signal.aborted) {
-                        throw new Error('/api/health poll exceeded its 2000ms request deadline');
-                      }
+                      window.__mixedTap.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
                       throw error;
                     } finally {
                       clearTimeout(healthRequestTimeout);
@@ -1443,6 +1447,7 @@ def main():
                     await new Promise(resolve => setTimeout(resolve, 20));
                   }
                   if (!window.__mixedTap.engineBusy) {
+                    window.__mixedTap.healthError = 'UCI engine did not become busy within 60000ms';
                     throw new Error('UCI engine did not expose active piece study for mixed-mode tap');
                   }
                   return pending;
@@ -1457,7 +1462,7 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => window.__mixedTap.engineBusy === true", timeout=120000
+                "() => window.__mixedTap.engineBusy === true || window.__mixedTap.healthError", timeout=120000
             )
             page.locator("#mode-play").click()
             page.locator("#sq-d4").click()
