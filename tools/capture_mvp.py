@@ -827,6 +827,17 @@ def main():
             # Custom analysis FENs intentionally carry no complete move history,
             # so the UI correctly refuses to switch those positions into play.
             page.locator("#reset-board").click()
+            # Each mode button is a true on/off control; both can be inactive.
+            page.locator("#mode-teach").click()
+            stopped_study = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert stopped_study["mode"] == "off", stopped_study
+            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "false"
+            assert page.locator("#mode-play").get_attribute("aria-pressed") == "false"
+            page.locator("#sq-e2").click()
+            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().selected") is None
+            page.locator("#mode-teach").click()
+            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "true"
             page.locator("#mode-play").click()
             assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "play"
             assert page.locator("#toggle-arrows").is_hidden()
@@ -911,6 +922,31 @@ def main():
                 "selected_move_preserved": True,
             }
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
+
+            # Turning the active play mode off disables board input; turning it
+            # back on restores the same replayable game without losing its history.
+            page.locator("#mode-play").click()
+            stopped_play = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert stopped_play["mode"] == "off", stopped_play
+            assert stopped_play["selected"] is None, stopped_play
+            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "false"
+            assert page.locator("#mode-play").get_attribute("aria-pressed") == "false"
+            page.locator("#sq-e2").click()
+            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().selected") is None
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().mode === 'play' && " +
+                "window.__PYCHESS_TEST__.snapshot().claimOptions !== null",
+                timeout=15000,
+            )
+            restarted_play = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert restarted_play["history"] == stopped_play["history"], restarted_play
+            evidence["independent_mode_toggles"] = {
+                "study_can_stop_and_restart": True,
+                "play_can_stop_and_restart": True,
+                "board_disabled_when_both_stopped": True,
+                "mode_buttons_have_separate_pressed_state": True,
+            }
 
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
