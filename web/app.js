@@ -1652,6 +1652,9 @@ function toggleAnalysis(kind) {
     setPieceAnalysisInactive("دراسة القطعة متوقفة؛ يمكنك متابعة اللعب وتحليل الموقف كاملًا.");
   } else if (kind === "play" && !state.playAnalysisEnabled) {
     cancelActiveRequest("play", true);
+    // A disabled automatic search must not be treated as a completed run when
+    // the user turns the switch back on at the same position and depth.
+    state.playAnalysisKey = null;
   }
 
   applySavedGameUi();
