@@ -103,6 +103,7 @@ button, select { font: inherit; }
 .mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 4px; background: #eef2ee; border-radius: 10px; }
 .mode { border: 0; background: transparent; color: #52665d; border-radius: 7px; padding: 10px 8px; cursor: pointer; font-size: 13px; font-weight: 700; }
 .mode.active { background: #fff; color: #214f3d; box-shadow: 0 1px 5px rgba(26, 53, 38, .12); }
+.mode-switch-note { margin: 3px 2px 8px; color: #68786f; font-size: 11px; line-height: 1.6; text-align: center; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 1px; color: #354943; font-size: 13px; }
 .settings-copy { min-width: 0; display: grid; gap: 3px; }
 .settings-note { margin: 0; color: #7b8881; font-size: 10px; line-height: 1.5; }
