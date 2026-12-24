@@ -1287,6 +1287,7 @@ async function playMove(uci) {
   setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
   $("status").textContent = "ينفّذ المحرك النقلة ويرد بالأسود...";
   renderBoard();
+  let positionCommitted = false;
   try {
     const result = await postJson("/api/play", {
       fen: oldFen,
@@ -1327,7 +1328,7 @@ async function playMove(uci) {
     renderClaimOptions(state.claimOptions);
     renderBoard();
     persistGameState();
-    if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
+    positionCommitted = true;
   } catch (error) {
     if (request === state.requestId && !error.stale && error.name !== "AbortError") {
       $("status").textContent = error.message;
@@ -1338,6 +1339,7 @@ async function playMove(uci) {
       if (state.activeRequestId === request) state.activeRequestId = null;
       if (state.requestController === controller) state.requestController = null;
       setBusy(false);
+      if (positionCommitted && state.playAnalysisEnabled) scheduleEnabledAnalyses();
     }
   }
 }
@@ -1367,6 +1369,7 @@ async function undoLastTurn() {
   $("status").textContent = "يجري التراجع عن آخر دور...";
   setBusy(true);
   renderBoard();
+  let positionRestored = false;
 
   try {
     const result = await postJson("/api/undo", {
@@ -1402,7 +1405,7 @@ async function undoLastTurn() {
     renderClaimOptions(state.claimOptions);
     renderBoard();
     persistGameState();
-    if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
+    positionRestored = true;
     $("status").textContent = result.message || "تمت استعادة الوضعية السابقة.";
   } catch (error) {
     if (error.name === "AbortError" || error.stale) return;
@@ -1414,6 +1417,7 @@ async function undoLastTurn() {
       if (state.requestController === controller) state.requestController = null;
       state.undoBusy = false;
       setBusy(false);
+      if (positionRestored && state.playAnalysisEnabled) scheduleEnabledAnalyses();
     }
   }
 }
