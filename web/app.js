@@ -17,7 +17,9 @@ const CLIENT_ID = (typeof crypto !== "undefined" && crypto.randomUUID)
 
 const state = {
   fen: START_FEN,
-  mode: "teach",
+  mode: "play",
+  studyAnalysisEnabled: false,
+  playAnalysisEnabled: false,
   selected: null,
   moves: [],
   legalMoves: [],
@@ -70,19 +72,16 @@ function normalizeSavedClaim(claim) {
 }
 
 function applySavedGameUi() {
-  const studyActive = state.mode === "teach";
-  const playActive = state.mode === "play";
+  const studyActive = state.studyAnalysisEnabled;
+  const playAnalysisActive = state.playAnalysisEnabled;
   $("mode-teach").classList.toggle("active", studyActive);
-  $("mode-play").classList.toggle("active", playActive);
+  $("mode-play").classList.toggle("active", playAnalysisActive);
   $("mode-teach").setAttribute("aria-pressed", String(studyActive));
-  $("mode-play").setAttribute("aria-pressed", String(playActive));
-  $("mode-teach").textContent = studyActive ? "إيقاف دراسة وضعية" : "تشغيل دراسة وضعية";
-  $("mode-play").textContent = playActive ? "إيقاف اللعب والتحليل" : "تشغيل اللعب والتحليل";
-  $("board-title").textContent = studyActive
-    ? "دراسة وضعية"
-    : playActive ? "اللعب والتحليل" : "الوضع متوقف";
-  $("play-help").hidden = !playActive;
-  // Full-position analysis remains a separate action in either active mode.
+  $("mode-play").setAttribute("aria-pressed", String(playAnalysisActive));
+  $("mode-teach").textContent = studyActive ? "إيقاف تحليل دراسة الوضعية" : "تشغيل تحليل دراسة الوضعية";
+  $("mode-play").textContent = playAnalysisActive ? "إيقاف تحليل اللعب" : "تشغيل تحليل اللعب";
+  $("board-title").textContent = "اللعب مستمر دائمًا";
+  $("play-help").hidden = false;
   $("best-move-panel").hidden = false;
   $("depth-settings").hidden = false;
   const levelPicker = $("opponent-level");
@@ -94,6 +93,7 @@ function lockUntrustedSavedPlay(message) {
   // whose history or terminal result cannot be confirmed by the server.
   state.playHistoryUnavailable = true;
   state.mode = "teach";
+  state.studyAnalysisEnabled = true;
   state.gameClaim = null;
   state.gameStatus = null;
   state.claimOptions = [];
@@ -117,6 +117,8 @@ function persistGameState() {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
       fen: state.fen,
       mode: state.mode,
+      studyAnalysisEnabled: state.studyAnalysisEnabled,
+      playAnalysisEnabled: state.playAnalysisEnabled,
       opponentLevel: state.opponentLevel,
       lastMove: state.lastMove,
       history: state.history,
@@ -150,7 +152,7 @@ function restoreGameState() {
   }
 
   if (savedV2 && typeof savedV2.fen === "string" && savedV2.fen.length <= 160) {
-    const validMode = savedV2.mode === "teach" || savedV2.mode === "play" || savedV2.mode === "off";
+    const validMode = savedV2.mode === "teach" || savedV2.mode === "play";
     const historyValid = savedV2.history === null ||
       (Array.isArray(savedV2.history) &&
        savedV2.history.length <= MAX_GAME_HISTORY_PLY &&
@@ -162,7 +164,9 @@ function restoreGameState() {
     state.fen = savedV2.fen;
     const savedLevel = Number(savedV2.opponentLevel);
     state.opponentLevel = Number.isInteger(savedLevel) && savedLevel >= 1 && savedLevel <= 5 ? savedLevel : 3;
-    state.mode = validMode ? savedV2.mode : "teach";
+    state.mode = validMode && savedV2.mode === "play" ? "play" : "teach";
+    state.studyAnalysisEnabled = savedV2.studyAnalysisEnabled === true || savedV2.mode === "teach";
+    state.playAnalysisEnabled = savedV2.playAnalysisEnabled === true;
     // Keep malformed history as a recovery copy. The play lock below prevents
     // unverified data from reaching the engine or repetition adjudication.
     state.history = Object.prototype.hasOwnProperty.call(savedV2, "history")
@@ -504,7 +508,7 @@ function groupedArrowMoves(moves) {
 }
 function drawArrows() {
   arrowsEl.innerHTML = "";
-  const visible = state.arrowsVisible && state.mode === "teach";
+  const visible = state.arrowsVisible && isPieceAnalysisEnabled();
   const bestMoveVisible = Boolean(state.bestMoveResult);
   const overlayVisible = visible || bestMoveVisible;
   arrowLayer.style.display = overlayVisible ? "block" : "none";
@@ -615,8 +619,8 @@ function updateArrowToggle() {
   const button = $("toggle-arrows");
   button.textContent = state.arrowsVisible ? "إخفاء الأسهم" : "إظهار الأسهم";
   button.setAttribute("aria-pressed", String(state.arrowsVisible));
-  button.hidden = state.mode !== "teach";
-  button.disabled = state.mode !== "teach" || state.moves.length === 0;
+  button.hidden = !isPieceAnalysisEnabled();
+  button.disabled = !isPieceAnalysisEnabled() || state.moves.length === 0;
   drawArrows();
   drawBestMoveMarker();
 }
@@ -841,7 +845,7 @@ function setPieceAnalysisInactive(message) {
   }
   $("analysis-depth").textContent = terminal
     ? "انتهى اللعب"
-    : state.mode === "off" ? "الوضع متوقف" : "متوقف أثناء اللعب";
+    : isPieceAnalysisEnabled() ? "التحليل مفعّل أثناء اللعب" : "التحليل متوقف أثناء اللعب";
 }
 
 async function analyzeBestMove() {
@@ -915,8 +919,12 @@ async function analyzeBestMove() {
   }
 }
 
+function isPieceAnalysisEnabled() {
+  return state.studyAnalysisEnabled || state.playAnalysisEnabled;
+}
+
 async function analyzeSelected() {
-  if (!state.selected || state.mode !== "teach") return;
+  if (!state.selected || !isPieceAnalysisEnabled()) return;
   cancelActiveRequest();
   const request = ++state.requestId;
   const fenAtStart = state.fen;
@@ -1165,16 +1173,20 @@ async function selectPlayPiece(square) {
       ? "تم استخراج " + formatMoveCount(state.legalMoves.length)
       : "لا توجد نقلات قانونية لهذه القطعة";
     renderBoard();
+    if (state.legalMoves.length && isPieceAnalysisEnabled()) await analyzeSelected();
   } catch (error) {
     if (request === state.requestId && !error.stale) $("status").textContent = error.message;
   }
 }
 async function onSquareClick(square) {
-  if (state.busy || state.mode === "off") return;
+  if (state.busy) return;
   if (state.mode === "play" &&
       (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
-  if (state.mode === "teach") await selectEducationalPiece(square);
-  else if (state.mode === "play") await selectPlayPiece(square);
+  if (state.mode === "teach") {
+    if (state.studyAnalysisEnabled) await selectEducationalPiece(square);
+  } else {
+    await selectPlayPiece(square);
+  }
 }
 
 async function playMove(uci) {
@@ -1507,7 +1519,7 @@ async function claimDraw() {
 }
 
 function setMode(mode) {
-  if (mode !== "teach" && mode !== "play" && mode !== "off") return;
+  if (mode !== "teach" && mode !== "play") return;
   if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history))) {
     $("status").textContent = state.restoreNotice ||
       "لا يمكن متابعة المباراة لأن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
@@ -1516,30 +1528,21 @@ function setMode(mode) {
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.mode = mode;
+  if (mode === "teach") state.studyAnalysisEnabled = true;
   state.selected = null;
   state.moves = [];
   state.legalMoves = [];
   state.selectedMove = null;
   state.arrowsVisible = true;
-
-  if (mode === "teach") {
-    clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
-  } else if (mode === "play") {
-    setPieceAnalysisInactive(state.gameStatus
-      ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
-      : "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
-  } else {
-    setPieceAnalysisInactive("الوضع متوقف. شغّل دراسة الوضعية أو اللعب والتحليل من الزر المخصص.");
-  }
-
+  clearAnalysis(isPieceAnalysisEnabled()
+    ? "اختر قطعة من صاحب الدور لبدء التحليل"
+    : "التحليل متوقف؛ يمكنك متابعة اللعب بصورة طبيعية.");
   clearBestMove();
   applySavedGameUi();
   state.claimOptions = [];
   $("status").textContent = mode === "teach"
-    ? "دراسة الوضعية مفعّلة؛ اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها."
-    : mode === "play"
-      ? "اللعب والتحليل مفعّل؛ أنت تلعب بالأبيض ويمكنك طلب أفضل نقلة دون تنفيذها."
-      : "الوضع متوقف؛ اختر زر دراسة وضعية أو اللعب والتحليل لتفعيله.";
+    ? "شغّل تحليل دراسة الوضعية لعرض تحليل القطع؛ اللعب لا يتوقف."
+    : "اللعب مستمر دائمًا؛ شغّل التحليل عند الحاجة.";
   renderClaimOptions([]);
   updateArrowToggle();
   updateBestMoveButton();
@@ -1548,12 +1551,29 @@ function setMode(mode) {
   if (mode === "play") refreshGameStatus();
 }
 
-function toggleMode(mode) {
-  if (mode !== "teach" && mode !== "play") return;
-  setMode(state.mode === mode ? "off" : mode);
+function toggleAnalysis(kind) {
+  const wasEnabled = isPieceAnalysisEnabled();
+  if (kind === "study") state.studyAnalysisEnabled = !state.studyAnalysisEnabled;
+  else if (kind === "play") state.playAnalysisEnabled = !state.playAnalysisEnabled;
+  else return;
+  const enabled = isPieceAnalysisEnabled();
+  applySavedGameUi();
+  if (!wasEnabled && enabled) {
+    if (state.selected && !state.bestMoveBusy) analyzeSelected();
+    else $("analysis-depth").textContent = "التحليل مفعّل؛ اختر قطعة لبدء التحليل";
+  } else if (wasEnabled && !enabled) {
+    if (!state.bestMoveBusy) cancelActiveRequest();
+    state.moves = [];
+    state.selectedMove = null;
+    setPieceAnalysisInactive("التحليل متوقف؛ اللعب مستمر ويمكنك تحريك القطع كالمعتاد.");
+  }
+  updateArrowToggle();
+  renderBoard();
+  persistGameState();
 }
 function resetBoard() {
   cancelActiveRequest();
+  state.mode = "play";
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.fen = START_FEN;
   state.gameStartFen = START_FEN;
@@ -1589,8 +1609,8 @@ function resetBoard() {
   if (state.mode === "play") refreshGameStatus();
 }
 
-$("mode-teach").addEventListener("click", () => toggleMode("teach"));
-$("mode-play").addEventListener("click", () => toggleMode("play"));
+$("mode-teach").addEventListener("click", () => toggleAnalysis("study"));
+$("mode-play").addEventListener("click", () => toggleAnalysis("play"));
 $("toggle-arrows").addEventListener("click", () => {
   state.arrowsVisible = !state.arrowsVisible;
   updateArrowToggle();
@@ -1612,7 +1632,7 @@ $("best-move-button").addEventListener("click", analyzeBestMove);
 $("depth").addEventListener("change", () => {
   if (state.bestMoveBusy) cancelActiveRequest();
   if (state.bestMoveResult) clearBestMove("تغيّر عمق البحث؛ أعد تحليل الوضعية.");
-  if (state.mode === "teach" && state.selected) analyzeSelected();
+  if (isPieceAnalysisEnabled() && state.selected) analyzeSelected();
 });
 
 
@@ -1661,10 +1681,13 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     },
     choosePromotion,
     selectPiece(square) { return selectEducationalPiece(square); },
+    refreshStatus() { return refreshGameStatus(); },
     snapshot() {
       return {
         fen: state.fen,
         mode: state.mode,
+        studyAnalysisEnabled: state.studyAnalysisEnabled,
+        playAnalysisEnabled: state.playAnalysisEnabled,
         opponentLevel: state.opponentLevel,
         selected: state.selected,
         moves: state.moves.map(move => ({uci: move.uci, scoreText: move.scoreText, color: move.color})),
