@@ -149,31 +149,39 @@ def main():
             assert page.locator("#board > [role=row]").count() == 8
             assert page.locator("#board [role=gridcell]").count() == 64
 
-            # The analysis panel sits beside the board when there is room,
-            # then stacks without shrinking the board on narrow phones.
+            # Keep the Best Move explanation directly beside the board where
+            # there is room; on a narrow phone it stacks below the board.
             page.set_viewport_size({"width": 800, "height": 1050})
             tablet_layout = page.evaluate("""() => {
-              const section = document.querySelector('.board-section').getBoundingClientRect();
               const board = document.querySelector('.board-wrap').getBoundingClientRect();
-              const panel = document.querySelector('.side-panel').getBoundingClientRect();
+              const panel = document.querySelector('#best-move-panel').getBoundingClientRect();
               return {
-                section: {left: section.left, right: section.right, top: section.top, bottom: section.bottom},
                 board: {left: board.left, right: board.right, top: board.top, bottom: board.bottom, width: board.width},
                 panel: {left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom},
-                horizontallyAdjacent: panel.right <= section.left + 1 || section.right <= panel.left + 1,
-                sameGridRow: Math.abs(section.top - panel.top) < 8
+                horizontallyAdjacent: panel.right <= board.left + 1 || board.right <= panel.left + 1,
+                sameGridRow: Math.abs(board.top - panel.top) < 12,
+                panelVisible: getComputedStyle(document.querySelector('#best-move-panel')).display !== 'none'
               };
             }""")
             assert tablet_layout["horizontallyAdjacent"], tablet_layout
             assert tablet_layout["sameGridRow"], tablet_layout
+            assert tablet_layout["panelVisible"], tablet_layout
 
             page.set_viewport_size({"width": 760, "height": 1050})
             breakpoint_layout = page.evaluate("""() => {
+              const board = document.querySelector('.board-wrap').getBoundingClientRect();
+              const panel = document.querySelector('#best-move-panel').getBoundingClientRect();
               const section = document.querySelector('.board-section').getBoundingClientRect();
-              const panel = document.querySelector('.side-panel').getBoundingClientRect();
-              return {sectionBottom: section.bottom, panelTop: panel.top};
+              const utilities = document.querySelector('.side-panel').getBoundingClientRect();
+              return {
+                boardBottom: board.bottom, analysisPanelTop: panel.top,
+                sectionBottom: section.bottom, utilitiesTop: utilities.top,
+                analysisStacksBelowBoard: board.bottom <= panel.top,
+                utilitiesBelowBoardSection: section.bottom <= utilities.top
+              };
             }""")
-            assert breakpoint_layout["sectionBottom"] <= breakpoint_layout["panelTop"], breakpoint_layout
+            assert breakpoint_layout["analysisStacksBelowBoard"], breakpoint_layout
+            assert breakpoint_layout["utilitiesBelowBoardSection"], breakpoint_layout
 
             page.set_viewport_size({"width": 286, "height": 1536})
             phone_layout = page.evaluate("""() => ({
