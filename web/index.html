@@ -23,7 +23,7 @@
           <h2 id="board-title">الوضع التعليمي</h2>
           <p id="status" role="status">اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها</p>
           <p id="storage-warning" class="warning storage-warning" role="alert" hidden></p>
-          <p class="scope-note">في الدراسة، تقارن الأسهم نقلات القطعة المحددة فقط. أما زر «أفضل نقلة» فيحلل الموقف كاملًا بصورة مستقلة، ولا ينفّذ أي نقلة.</p>
+          <p class="scope-note">العب باستمرار؛ يمكنك تشغيل أو إيقاف تحليل القطعة بصورة مستقلة عن اللعب. زر «أفضل نقلة» يحلل الموقف كاملًا ولا ينفّذ أي نقلة.</p>
         </div>
         <div class="board-actions">
           <button id="toggle-arrows" class="button secondary" type="button" disabled>إخفاء الأسهم</button>
@@ -52,11 +52,11 @@
     </section>
 
     <aside class="side-panel">
-      <div class="mode-switch" role="group" aria-label="تشغيل أو إيقاف الوضع">
-        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">إيقاف دراسة وضعية</button>
-        <button id="mode-play" class="mode" type="button" aria-pressed="false">تشغيل اللعب والتحليل</button>
+      <div class="mode-switch" role="group" aria-label="تشغيل أو إيقاف التحليل">
+        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">تشغيل تحليل دراسة الوضعية</button>
+        <button id="mode-play" class="mode" type="button" aria-pressed="false">تشغيل تحليل اللعب</button>
       </div>
-      <p id="mode-switch-note" class="mode-switch-note">كل زر يتحكم في وضعه بصورة مستقلة. اضغطه مرة أخرى لإيقافه؛ ويعمل وضع واحد فقط في كل مرة.</p>
+      <p id="mode-switch-note" class="mode-switch-note">الزرّان يتحكمان في التحليل فقط وبشكل مستقل. إيقاف التحليل لا يوقف المباراة ولا يمنع تحريك القطع. ويمكنك طلب أفضل نقلة للموقف كله في أي وقت.</p>
 
       <div id="depth-settings" class="settings-row">
         <div class="settings-copy">
