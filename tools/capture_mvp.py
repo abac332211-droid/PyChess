@@ -972,6 +972,66 @@ def main():
                 "board_still_accepts_moves": True,
             }
 
+            # When the second switch is enabled during the first search, both
+            # requests must complete in order on the single UCI engine.
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__serialAnalysis = {
+                original, paths: [], holdStudy: true, studyCaptured: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__serialAnalysis.paths.push('study');
+                  const response = await original(...args);
+                  if (window.__serialAnalysis.holdStudy) {
+                    window.__serialAnalysis.holdStudy = false;
+                    window.__serialAnalysis.studyCaptured = true;
+                    await new Promise(resolve => { window.__serialAnalysis.release = resolve; });
+                  }
+                  return response;
+                }
+                if (url === '/api/best-move') window.__serialAnalysis.paths.push('play');
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-teach").click()
+            page.wait_for_function(
+                "() => window.__serialAnalysis.studyCaptured === true", timeout=120000
+            )
+            page.locator("#mode-play").click()
+            page.wait_for_timeout(150)
+            serial_before_release = page.evaluate(
+                "() => window.__serialAnalysis.paths.slice()"
+            )
+            assert serial_before_release == ["study"], serial_before_release
+            page.evaluate(
+                "() => window.__serialAnalysis.release && window.__serialAnalysis.release()"
+            )
+            page.wait_for_function(
+                "() => window.__serialAnalysis.paths.includes('play')", timeout=30000
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.moves.length > 0 && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
+            serial_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert serial_snapshot["studyAnalysisEnabled"] and serial_snapshot["playAnalysisEnabled"]
+            assert serial_snapshot["moves"], serial_snapshot
+            assert serial_snapshot["bestMoveResult"], serial_snapshot
+            assert serial_snapshot["activeAnalysisKind"] is None, serial_snapshot
+            evidence["independent_searches_serialized"] = {
+                "request_order": ["selected_piece_study", "whole_position_play_analysis"],
+                "study_result_retained": True,
+                "whole_position_result_retained": True,
+                "single_engine_searches_not_overlapped": True,
+            }
+            page.evaluate("() => { window.fetch = window.__serialAnalysis.original; }")
+            page.locator("#mode-teach").click()
+            page.locator("#mode-play").click()
+            page.wait_for_timeout(100)
+
             # Status revalidation must preserve the live legal-move selection.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
