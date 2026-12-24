@@ -952,6 +952,9 @@ async function analyzeBestMove(options = {}) {
       state.bestMoveBusy = false;
       state.activeAnalysisKind = null;
       setBusy(false);
+      if (source === "manual" && (state.studyAnalysisEnabled || state.playAnalysisEnabled)) {
+        scheduleEnabledAnalyses();
+      }
     }
   }
 }
@@ -968,6 +971,9 @@ function scheduleEnabledAnalyses() {
   const run = async () => {
     if (scheduleId !== state.analysisScheduleId || fenAtSchedule !== state.fen) return;
     // One UCI process: serialize independent piece and full-position searches.
+    // A user-requested one-shot search has priority and is never interrupted by
+    // a switch change; its finally block resumes any enabled automatic work.
+    if (state.activeAnalysisKind === "manual") return;
     if (state.busy && !state.analysisBusy && !state.bestMoveBusy) return;
     if (state.studyAnalysisEnabled && selectedAtSchedule &&
         selectedAtSchedule === state.selected) {
