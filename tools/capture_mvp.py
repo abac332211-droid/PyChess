@@ -1039,6 +1039,7 @@ def main():
                 "() => window.__serialAnalysis.studyCaptured === true && " +
                 "window.__serialAnalysis.engineBusy === true || window.__serialAnalysis.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__serialAnalysis.studyCaptured"), page.evaluate("() => window.__serialAnalysis.healthError")
             page.locator("#mode-play").click()
             page.wait_for_timeout(150)
             serial_before_release = page.evaluate(
@@ -1134,6 +1135,7 @@ def main():
                 "() => window.__toggleIsolation.captured === true && " +
                 "window.__toggleIsolation.engineBusy === true || window.__toggleIsolation.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__toggleIsolation.captured"), page.evaluate("() => window.__toggleIsolation.healthError")
             page.locator("#mode-teach").click()
             page.locator("#mode-teach").click()
             during_isolated_search = page.evaluate(
@@ -1228,6 +1230,7 @@ def main():
                 "() => window.__reverseIsolation.captured === true && " +
                 "window.__reverseIsolation.engineBusy === true || window.__reverseIsolation.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__reverseIsolation.captured"), page.evaluate("() => window.__reverseIsolation.healthError")
             page.locator("#mode-play").click()
             page.locator("#mode-play").click()
             reverse_snapshot = page.evaluate(
@@ -1371,6 +1374,7 @@ def main():
                 "() => window.__invalidTap.captured === true && " +
                 "window.__invalidTap.engineBusy === true || window.__invalidTap.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__invalidTap.captured"), page.evaluate("() => window.__invalidTap.healthError")
             before_invalid_tap = page.evaluate(
                 "() => window.__PYCHESS_TEST__.snapshot()"
             )
@@ -1464,6 +1468,7 @@ def main():
             page.wait_for_function(
                 "() => window.__mixedTap.engineBusy === true || window.__mixedTap.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__mixedTap.engineBusy"), page.evaluate("() => window.__mixedTap.healthError")
             page.locator("#mode-play").click()
             page.locator("#sq-d4").click()
             page.wait_for_function(
