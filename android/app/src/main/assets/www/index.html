@@ -20,10 +20,10 @@
     <section class="board-section">
       <div class="board-heading">
         <div>
-          <h2 id="board-title">الوضع التعليمي</h2>
+          <h2 id="board-title">اللعب مستمر دائمًا</h2>
           <p id="status" role="status">اختر قطعة بيضاء لعرض نقلاتها القانونية وتحليلها</p>
           <p id="storage-warning" class="warning storage-warning" role="alert" hidden></p>
-          <p class="scope-note">في الدراسة، تقارن الأسهم نقلات القطعة المحددة فقط. أما زر «أفضل نقلة» فيحلل الموقف كاملًا بصورة مستقلة، ولا ينفّذ أي نقلة.</p>
+          <p class="scope-note">العب باستمرار؛ يمكنك تشغيل أو إيقاف تحليل القطعة بصورة مستقلة عن اللعب. زر «أفضل نقلة» يحلل الموقف كاملًا ولا ينفّذ أي نقلة.</p>
         </div>
         <div class="board-actions">
           <button id="toggle-arrows" class="button secondary" type="button" disabled>إخفاء الأسهم</button>
@@ -31,31 +31,47 @@
         </div>
       </div>
 
-      <div class="board-wrap">
-        <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
-        <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
-          <defs>
-            <marker id="head-green" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
-            <marker id="head-blue" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
-            <marker id="head-yellow" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
-            <marker id="head-red" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
-            <marker id="head-best-move" markerUnits="userSpaceOnUse" markerWidth="26" markerHeight="22" refX="23" refY="11" orient="auto"><path d="M1,1 L24,11 L1,21 z" fill="#5f329f" stroke="#ffffff" stroke-width="1"></path></marker>
-          </defs>
-          <g id="arrows"></g>
-          <g id="best-move-layer" aria-label="سهم ونقطتا انطلاق ووصول أفضل نقلة للموقف كله"></g>
-        </svg>
-      </div>
-      <div class="board-footer">
-        <span>الأبيض في الأسفل</span>
-        <span id="position-label">الدور: الأبيض</span>
+      <div class="board-stage">
+        <div class="board-column">
+        <div class="board-wrap">
+          <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
+          <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
+            <defs>
+              <marker id="head-green" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
+              <marker id="head-blue" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
+              <marker id="head-yellow" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
+              <marker id="head-red" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
+              <marker id="head-best-move" markerUnits="userSpaceOnUse" markerWidth="26" markerHeight="22" refX="23" refY="11" orient="auto"><path d="M1,1 L24,11 L1,21 z" fill="#5f329f" stroke="#ffffff" stroke-width="1"></path></marker>
+            </defs>
+            <g id="arrows"></g>
+            <g id="best-move-layer" aria-label="سهم ونقطتا انطلاق ووصول أفضل نقلة للموقف كله"></g>
+          </svg>
+        </div>
+        <div class="board-footer">
+          <span>الأبيض في الأسفل</span>
+          <span id="position-label">الدور: الأبيض</span>
+        </div>
+        </div>
+        <section id="best-move-panel" class="panel-block best-move-panel">
+        <div class="panel-title">
+        <h2>أفضل نقلة للموقف كله</h2>
+        <span class="best-move-scope">بحث كامل · إجراء مستقل</span>
+        </div>
+        <p class="best-move-intro">هذا زر مستقل لتحليل أفضل نقلة للموقف كاملًا في الدراسة أو أثناء اللعب. يعرض نتيجة المحرك وخطه وشرح الوقائع المثبتة، ولا ينفّذ النقلة ولا يغيّر سجل المباراة.</p>
+        <button id="best-move-button" class="button best-move-button" type="button">تحليل أفضل نقلة للموقف</button>
+        <div id="best-move-result" class="best-move-result empty" role="status" aria-live="polite">
+        اضغط لعرض أفضل نقلة، ولماذا اختارها المحرك، وما الذي يتوقعه في الردود التالية.
+        </div>
+        </section>
       </div>
     </section>
 
     <aside class="side-panel">
-      <div class="mode-switch" role="group" aria-label="وضع التشغيل">
-        <button id="mode-teach" class="mode active" type="button" aria-pressed="true">دراسة وضعية</button>
-        <button id="mode-play" class="mode" type="button" aria-pressed="false">اللعب والتحليل</button>
+      <div class="mode-switch" role="group" aria-label="تشغيل أو إيقاف التحليل">
+        <button id="mode-teach" class="mode" type="button" aria-pressed="false">تشغيل تحليل دراسة الوضعية</button>
+        <button id="mode-play" class="mode" type="button" aria-pressed="false">تشغيل تحليل اللعب</button>
       </div>
+      <p id="mode-switch-note" class="mode-switch-note">الزرّان يتحكمان في التحليل فقط وبشكل مستقل. إيقاف التحليل لا يوقف المباراة ولا يمنع تحريك القطع. ويمكنك طلب أفضل نقلة للموقف كله في أي وقت.</p>
 
       <div id="depth-settings" class="settings-row">
         <div class="settings-copy">
@@ -73,17 +89,6 @@
         </select>
       </div>
 
-      <section id="best-move-panel" class="panel-block best-move-panel">
-        <div class="panel-title">
-          <h2>أفضل نقلة للموقف كله</h2>
-          <span class="best-move-scope">بحث كامل · إجراء مستقل</span>
-        </div>
-        <p class="best-move-intro">هذا زر مستقل لتحليل أفضل نقلة للموقف كاملًا في الدراسة أو أثناء اللعب. يعرض نتيجة المحرك وخطه وشرح الوقائع المثبتة، ولا ينفّذ النقلة ولا يغيّر سجل المباراة.</p>
-        <button id="best-move-button" class="button best-move-button" type="button">تحليل أفضل نقلة للموقف</button>
-        <div id="best-move-result" class="best-move-result empty" role="status" aria-live="polite">
-          اضغط لعرض أفضل نقلة، ولماذا اختارها المحرك، وما الذي يتوقعه في الردود التالية.
-        </div>
-      </section>
 
       <section class="panel-block">
         <div class="panel-title">
