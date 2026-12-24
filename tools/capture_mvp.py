@@ -1421,7 +1421,9 @@ def main():
             page.locator("#mode-teach").click()
             toggled_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert toggled_analysis["mode"] == "play", toggled_analysis
-            assert toggled_analysis["studyAnalysisEnabled"] is True, toggled_analysis
+            assert toggled_analysis["studyAnalysisEnabled"] == (
+                not mode_before_claim["studyAnalysisEnabled"]
+            ), toggled_analysis
             assert toggled_analysis["fen"] == mode_before_claim["fen"], toggled_analysis
             assert toggled_analysis["history"] == mode_before_claim["history"], toggled_analysis
             assert toggled_analysis["gameStatus"] is None, toggled_analysis
