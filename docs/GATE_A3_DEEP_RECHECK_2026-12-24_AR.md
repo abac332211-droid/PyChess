@@ -264,3 +264,49 @@
 5. أبقِ قرار Gate A3 كما هو: **FAIL / HOLD** حتى معالجة مخاطر main والحماية وبقية عناصر NOT VERIFIED.
 
 **حدود هذه الجولة:** لم أعدل PR #71 أو أي فرع عمل، ولم أدمج PR، ولم أغير الحماية أو الصلاحيات، ولم أشغّل أو أعد تشغيل أي Workflow أو Benchmark أو Stockfish أو Fastchess أو مباراة. قرأت فقط تغييرات GitHub وسجلات CI التي بدأت تلقائياً نتيجة التزام PR #71 الموجود.
+
+
+---
+
+## 14. ملحق متابعة نتائج PR #71 وفحص عقد Workflow (2026-12-24)
+
+**رؤوس الفروع عند هذه القراءة:**
+- `main`: `93b708047d84b58118b005876bbdef5f407c919a` (لم يتغير).
+- `review/engineering-plan-v2`: `c0733d2ebe295e5ab2b034462398b83bdbcbe453` قبل هذا التحديث.
+- PR #71: مفتوح، Draft، غير مدمج؛ HEAD `31d6baec85d1ff28ca151137f0d9c9c698d85185`.
+- PRs #68 و#69 و#70: ما زالت مفتوحة وDraft وغير مدمجة؛ لم يُجر أي تغيير عليها.
+
+### 14.1 النتائج النهائية التي ظهرت منذ الملحق السابق
+
+| التشغيل على SHA `31d6baec...` | النتيجة | ما تثبته فعلياً |
+|---|---|---|
+| Search `51500026020` | `completed / success` | نجحت Functional tests على Python 3.11 و3.12، وcompile وselftest وevaluation/Zobrist وperft. كل خطوات Quiescence وFull-search A/B الفعلية بقيت `skipped`. |
+| Educational `51500026176` | `completed / success` | نجحت اختبارات Python 3.11 و3.12، وcompile وselftest وevaluation/Zobrist وperft، كما نجح Browser integration باستخدام UCI/HTTP/Playwright مع إنشاء ورفع manifest للأدلة. خطوات TT-history وSEE بقيت `skipped`. |
+| Android `51500026067` | `in_progress` في آخر قراءة | نجح بناء APK وtest APK وفحص 16 KiB alignment وحساب checksum ورفع APK وADB readiness guard. اختبار Android emulator instrumentation ما زال قيد التنفيذ؛ لا نتيجة نهائية بعد. |
+| Engine A/B Push `51500018409` | `completed / failure` | Jobs فارغة؛ لا دليل على تشغيل مباراة أو Fastchess. |
+| Calibration Push `51500020073` | `completed / failure` | Jobs فارغة؛ لا دليل على تشغيل معايرة. |
+| Opponent tuning Push `51500021470` | `completed / failure` | Jobs فارغة؛ لا دليل على تشغيل تجارب ضبط القوة. |
+
+هذه نتائج على رأس PR #71 المذكور فقط، ولا تعني اجتياز بوابة الإصدار أو إثبات قياس القوة. لم أبدأ هذه التشغيلات أو أعد تشغيلها.
+
+### 14.2 عيب في عقد التحقق من أحداث Workflows
+
+أُعيدت قراءة ملفات PR #71 الثلاثة:
+- `.github/workflows/engine-ab-benchmark.yml` — blob `de87a93f0dbbaae27e68e6a4df5a997e3e1c841d`.
+- `.github/workflows/opponent-strength-calibration.yml` — blob `b784585d516ef808e90d08b974322f730a8abf62`.
+- `.github/workflows/opponent-strength-tuning.yml` — blob `65d02f2fd18744828890e1719f6787458502612a`.
+
+تحتوي الملفات الثلاثة على مفتاح علوي `on:` بلا أحداث متداخلة. كما أن اختبار `test_real_match_workflows_do_not_run_from_push` يستخرج كتلة الحدث ثم يبحث عن `push:`؛ مع كتلة فارغة ينجح الاختبار دون أن يثبت وجود تعريف حدث صالح. واختبار منع `workflow_dispatch` لا يتحقق بدوره من أن كتلة الأحداث غير فارغة. لذلك فإن نجاح unittest الحالي لا يثبت صحة تعريف أحداث هذه الملفات. هذا عيب في كفاية اختبار السياسة، وليس إثباتاً أن فراغ `on:` هو السبب الجذري لتشغيلات Push الفاشلة؛ سجلات تلك التشغيلات ما زالت بلا Jobs ولا تحسم السبب.
+
+**الإجراء المطلوب في PR منفصل/مراجعة مستقلة:** إضافة تحقق fail-closed يرفض أي Workflow بلا حدث صالح صريح، والتحقق من أن ملفات Workflows القياس إما خارج مجلد Workflows إذا لم تكن مطلوبة للتحقق، أو ذات حدث تحقق آمن ومقصود لا يتيح تشغيل القياس. يجب أن يغطي الاختبار أيضاً سياسة Push وDispatch دون الاكتفاء بغياب النص من كتلة فارغة. لم أعدل PR #71 أو أي فرع عمل.
+
+### 14.3 القرار المحدث
+
+- تحسن التحقق الوظيفي وBrowser integration على PR #71 مثبت بنتائج نهائية ناجحة.
+- Android instrumentation لم يكتمل في آخر قراءة.
+- ثلاث Push runs فشلت بلا Jobs، وثلاث ملفات Workflow لديها كتلة أحداث فارغة، واختبار السياسة الحالي لا يرفض هذا الفراغ.
+- تدقيق كل Workflow blob الفريد ومسارات الاستدعاء الخارجية عبر جميع الفروع لم يكتمل؛ حماية الفروع وRulesets وEnvironments وصلاحيات التجاوز لا تزال غير مثبتة بالكامل.
+
+**القرار: Gate A3 = FAIL / HOLD. لا إغلاق ولا انتقال إلى Gate B.**
+
+**حدود التنفيذ:** لم أعدل `main` أو PR #71 أو أي فرع عمل، ولم أدمج PR، ولم أغير الحماية أو الصلاحيات، ولم أشغّل أو أعد تشغيل أي Workflow أو Benchmark أو Stockfish أو Fastchess أو مباراة أو معايرة قوة. هذا التحديث توثيقي فقط، واستخدم `[skip ci]` لتفادي إطلاق Push workflow جديد.
