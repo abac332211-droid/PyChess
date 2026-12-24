@@ -31,24 +31,29 @@
         </div>
       </div>
 
-      <div class="board-wrap">
-        <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
-        <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
-          <defs>
-            <marker id="head-green" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
-            <marker id="head-blue" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
-            <marker id="head-yellow" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
-            <marker id="head-red" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
-            <marker id="head-best-move" markerUnits="userSpaceOnUse" markerWidth="26" markerHeight="22" refX="23" refY="11" orient="auto"><path d="M1,1 L24,11 L1,21 z" fill="#5f329f" stroke="#ffffff" stroke-width="1"></path></marker>
-          </defs>
-          <g id="arrows"></g>
-          <g id="best-move-layer" aria-label="سهم ونقطتا انطلاق ووصول أفضل نقلة للموقف كله"></g>
-        </svg>
-      </div>
-      <div class="board-footer">
-        <span>الأبيض في الأسفل</span>
-        <span id="position-label">الدور: الأبيض</span>
-      </div>
+      <div class="board-stage">
+        <div class="board-column">
+        <div class="board-wrap">
+          <div id="board" class="board" role="grid" aria-label="رقعة الشطرنج"></div>
+          <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-label="أسهم النقلات">
+            <defs>
+              <marker id="head-green" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#16834a"></path></marker>
+              <marker id="head-blue" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#2877cc"></path></marker>
+              <marker id="head-yellow" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c08a12"></path></marker>
+              <marker id="head-red" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="20" refX="18" refY="10" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c44747"></path></marker>
+              <marker id="head-best-move" markerUnits="userSpaceOnUse" markerWidth="26" markerHeight="22" refX="23" refY="11" orient="auto"><path d="M1,1 L24,11 L1,21 z" fill="#5f329f" stroke="#ffffff" stroke-width="1"></path></marker>
+            </defs>
+            <g id="arrows"></g>
+            <g id="best-move-layer" aria-label="سهم ونقطتا انطلاق ووصول أفضل نقلة للموقف كله"></g>
+          </svg>
+        </div>
+        <div class="board-footer">
+          <span>الأبيض في الأسفل</span>
+          <span id="position-label">الدور: الأبيض</span>
+        </div>
+  
+        </div>
+            </div>
     </section>
 
     <aside class="side-panel">
