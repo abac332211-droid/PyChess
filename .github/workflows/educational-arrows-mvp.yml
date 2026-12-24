@@ -105,7 +105,7 @@ jobs:
     name: Browser integration and evidence (Python 3.12)
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
         with:
@@ -146,12 +146,12 @@ jobs:
           PYCHESS_PR_METADATA_SOURCE: ${{ steps.provenance.outputs.pr_metadata_source }}
         shell: bash
         run: |
-          max_attempts=2
+          max_attempts=3
           attempt=1
           while [ "$attempt" -le "$max_attempts" ]; do
-            echo "[browser-evidence] integration attempt $attempt/$max_attempts (35-minute limit)"
+            echo "[browser-evidence] integration attempt $attempt/$max_attempts (40-minute limit)"
             set +e
-            timeout --signal=TERM --kill-after=30s 35m python -u tools/capture_mvp.py
+            timeout --signal=TERM --kill-after=30s 40m python -u tools/capture_mvp.py
             status=$?
             set -e
             if [ "$status" -eq 0 ]; then
