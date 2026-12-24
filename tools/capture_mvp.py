@@ -1036,7 +1036,7 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "(() => window.__serialAnalysis.studyCaptured true && " +
+                "() => (window.__serialAnalysis.studyCaptured === true && " +
                 "window.__serialAnalysis.engineBusy === true) || window.__serialAnalysis.healthError", timeout=120000
             )
             assert page.evaluate("() => window.__serialAnalysis.studyCaptured"), page.evaluate("() => window.__serialAnalysis.healthError")
@@ -1132,7 +1132,7 @@ def main():
             page.locator("#depth").select_option("8")
             print("[browser-evidence] waiting for full-position UCI busy state", flush=True)
             page.wait_for_function(
-                "(() => window.__toggleIsolation.captured true && " +
+                "() => (window.__toggleIsolation.captured === true && " +
                 "window.__toggleIsolation.engineBusy === true) || window.__toggleIsolation.healthError", timeout=120000
             )
             assert page.evaluate("() => window.__toggleIsolation.captured"), page.evaluate("() => window.__toggleIsolation.healthError")
@@ -1227,7 +1227,7 @@ def main():
             page.locator("#mode-teach").click()
             print("[browser-evidence] waiting for selected-piece UCI busy state", flush=True)
             page.wait_for_function(
-                "(() => window.__reverseIsolation.captured true && " +
+                "() => (window.__reverseIsolation.captured === true && " +
                 "window.__reverseIsolation.engineBusy === true) || window.__reverseIsolation.healthError", timeout=120000
             )
             assert page.evaluate("() => window.__reverseIsolation.captured"), page.evaluate("() => window.__reverseIsolation.healthError")
@@ -1371,7 +1371,7 @@ def main():
             page.locator("#mode-play").click()
             print("[browser-evidence] waiting for invalid-tap full-position UCI busy state", flush=True)
             page.wait_for_function(
-                "(() => window.__invalidTap.captured true && " +
+                "() => (window.__invalidTap.captured === true && " +
                 "window.__invalidTap.engineBusy === true) || window.__invalidTap.healthError", timeout=120000
             )
             assert page.evaluate("() => window.__invalidTap.captured"), page.evaluate("() => window.__invalidTap.healthError")
