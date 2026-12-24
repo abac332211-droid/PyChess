@@ -28,6 +28,11 @@ const state = {
   requestId: 0,
   activeRequestId: null,
   requestController: null,
+  activeAnalysisKind: null,
+  analysisScheduleId: 0,
+  analysisQueue: Promise.resolve(),
+  studyAnalysisKey: null,
+  playAnalysisKey: null,
   busy: false,
   analysisBusy: false,
   undoBusy: false,
@@ -348,9 +353,12 @@ async function postJson(url, payload, signal) {
   return data;
 }
 
-function cancelActiveRequest() {
+function cancelActiveRequest(kind = null, preserveSchedule = false) {
+  if (kind && state.activeAnalysisKind !== kind) return state.requestId;
+  if (!preserveSchedule) state.analysisScheduleId += 1;
   const activeId = state.activeRequestId;
   state.activeRequestId = null;
+  state.activeAnalysisKind = null;
   if (state.requestController) {
     state.requestController.abort();
     state.requestController = null;
@@ -703,6 +711,7 @@ function drawBestMoveMarker() {
   bestMoveLayer.appendChild(target);
 }
 function clearBestMove(message) {
+  state.playAnalysisKey = null;
   state.bestMoveResult = null;
   const result = $("best-move-result");
   result.className = "best-move-result empty";
@@ -826,6 +835,7 @@ function setBusy(value) {
   updateUndoButton();
 }
 function clearAnalysis(message) {
+  state.studyAnalysisKey = null;
   state.moves = [];
   state.selectedMove = null;
   state.legalMoves = [];
@@ -863,16 +873,19 @@ function setPieceAnalysisInactive(message) {
     : isPieceAnalysisEnabled() ? "التحليل مفعّل أثناء اللعب" : "التحليل متوقف أثناء اللعب";
 }
 
-async function analyzeBestMove() {
+async function analyzeBestMove(options = {}) {
+  const cancelIfBusy = options.cancelIfBusy !== false;
+  const source = options.source === "play" ? "play" : "manual";
   if (state.bestMoveBusy) {
+    if (!cancelIfBusy) return false;
     cancelActiveRequest();
     clearBestMove("تم إلغاء تحليل أفضل نقلة.");
     $("status").textContent = "أُلغي تحليل الوضعية كاملة.";
     setBusy(false);
-    return;
+    return false;
   }
 
-  cancelActiveRequest();
+  cancelActiveRequest(null, true);
   const request = ++state.requestId;
   const fenAtStart = state.fen;
   const modeAtStart = state.mode;
@@ -881,6 +894,7 @@ async function analyzeBestMove() {
   state.requestController = controller;
   state.activeRequestId = request;
   state.bestMoveBusy = true;
+  state.activeAnalysisKind = source;
   clearBestMove("يجري البحث في جميع النقلات القانونية للموقف...");
   $("status").textContent = "يبحث PyChess عن أفضل نقلة من كامل الوضعية...";
   setBusy(true);
@@ -898,6 +912,7 @@ async function analyzeBestMove() {
     if (result.stale) return;
     if (result.noRecommendation) {
       state.bestMoveResult = null;
+      state.playAnalysisKey = JSON.stringify([fenAtStart, Number($("depth").value)]);
       renderBestMoveResult(result);
       updateArrowToggle();
       $("status").textContent = result.message ||
@@ -906,6 +921,7 @@ async function analyzeBestMove() {
     }
     if (result.terminal) {
       state.bestMoveResult = null;
+      state.playAnalysisKey = JSON.stringify([fenAtStart, Number($("depth").value)]);
       renderBestMoveResult(result);
       updateArrowToggle();
       $("status").textContent = result.terminalText || "الوضعية منتهية.";
@@ -915,6 +931,7 @@ async function analyzeBestMove() {
       throw new Error("لم يُرجع المحرك نقلة مكتملة ومتسقة.");
     }
     state.bestMoveResult = result;
+    state.playAnalysisKey = JSON.stringify([fenAtStart, Number($("depth").value)]);
     renderBestMoveResult(result);
     updateArrowToggle();
     $("status").textContent = "أفضل نقلة للموقف كله: " + result.uci +
@@ -929,18 +946,45 @@ async function analyzeBestMove() {
       if (state.activeRequestId === request) state.activeRequestId = null;
       if (state.requestController === controller) state.requestController = null;
       state.bestMoveBusy = false;
+      state.activeAnalysisKind = null;
       setBusy(false);
     }
   }
 }
 
 function isPieceAnalysisEnabled() {
-  return state.studyAnalysisEnabled || state.playAnalysisEnabled;
+  return state.studyAnalysisEnabled;
+}
+
+function scheduleEnabledAnalyses() {
+  const scheduleId = ++state.analysisScheduleId;
+  const fenAtSchedule = state.fen;
+  const selectedAtSchedule = state.selected;
+  const depthAtSchedule = Number($("depth").value);
+  const run = async () => {
+    if (scheduleId !== state.analysisScheduleId || fenAtSchedule !== state.fen) return;
+    // One UCI process: serialize independent piece and full-position searches.
+    if (state.busy && !state.analysisBusy && !state.bestMoveBusy) return;
+    if (state.studyAnalysisEnabled && selectedAtSchedule &&
+        selectedAtSchedule === state.selected) {
+      const key = JSON.stringify([fenAtSchedule, selectedAtSchedule, depthAtSchedule]);
+      if (state.studyAnalysisKey !== key) await analyzeSelected();
+    }
+    if (scheduleId !== state.analysisScheduleId || fenAtSchedule !== state.fen) return;
+    if (state.playAnalysisEnabled) {
+      const key = JSON.stringify([fenAtSchedule, depthAtSchedule]);
+      if (state.playAnalysisKey !== key) {
+        await analyzeBestMove({cancelIfBusy: false, source: "play"});
+      }
+    }
+  };
+  state.analysisQueue = state.analysisQueue.catch(() => {}).then(run);
+  return state.analysisQueue;
 }
 
 async function analyzeSelected() {
-  if (!state.selected || !isPieceAnalysisEnabled()) return;
-  cancelActiveRequest();
+  if (!state.selected || !state.studyAnalysisEnabled) return false;
+  cancelActiveRequest(null, true);
   const request = ++state.requestId;
   const fenAtStart = state.fen;
   const squareAtStart = state.selected;
@@ -949,6 +993,7 @@ async function analyzeSelected() {
   state.requestController = controller;
   state.activeRequestId = request;
   state.analysisBusy = true;
+  state.activeAnalysisKind = "study";
   state.moves = [];
   state.selectedMove = null;
   $("move-list").className = "move-list empty";
@@ -970,6 +1015,7 @@ async function analyzeSelected() {
     if (!isCurrentRequest(request, fenAtStart, modeAtStart, squareAtStart)) return;
     if (result.stale) return;
     if (result.terminal) {
+      state.studyAnalysisKey = JSON.stringify([fenAtStart, squareAtStart, Number($("depth").value)]);
       state.moves = [];
       state.selectedMove = null;
       $("move-count").textContent = "0";
@@ -986,6 +1032,7 @@ async function analyzeSelected() {
       return;
     }
     state.moves = result.moves || [];
+    state.studyAnalysisKey = JSON.stringify([fenAtStart, squareAtStart, Number($("depth").value)]);
     $("move-count").textContent = String(state.moves.length);
     const actualAnalysisDepth = Number.isInteger(result.depth) ? result.depth : 0;
     const requestedAnalysisDepth = Number.isInteger(result.requestedDepth)
@@ -1027,6 +1074,7 @@ async function analyzeSelected() {
       if (state.activeRequestId === request) state.activeRequestId = null;
       if (state.requestController === controller) state.requestController = null;
       state.analysisBusy = false;
+      state.activeAnalysisKind = null;
       setBusy(false);
     }
   }
@@ -1105,7 +1153,7 @@ async function selectEducationalPiece(square) {
   clearAnalysis("يستعد المحرك لتحليل هذه القطعة...");
   $("status").textContent = "تم تحديد " + square + "؛ يجري استخراج النقلات القانونية وتحليلها";
   renderBoard();
-  await analyzeSelected();
+  await scheduleEnabledAnalyses();
 }
 function choosePromotion(moves) {
   if (!promotionDialog || typeof promotionDialog.showModal !== "function") {
@@ -1190,7 +1238,10 @@ async function selectPlayPiece(square) {
       ? "تم استخراج " + formatMoveCount(state.legalMoves.length)
       : "لا توجد نقلات قانونية لهذه القطعة";
     renderBoard();
-    if (state.legalMoves.length && isPieceAnalysisEnabled()) await analyzeSelected();
+    if (state.legalMoves.length &&
+        (state.studyAnalysisEnabled || state.playAnalysisEnabled)) {
+      await scheduleEnabledAnalyses();
+    }
   } catch (error) {
     if (request === state.requestId && !error.stale) $("status").textContent = error.message;
   }
@@ -1272,6 +1323,7 @@ async function playMove(uci) {
     renderClaimOptions(state.claimOptions);
     renderBoard();
     persistGameState();
+    if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
   } catch (error) {
     if (request === state.requestId && !error.stale && error.name !== "AbortError") {
       $("status").textContent = error.message;
@@ -1346,6 +1398,7 @@ async function undoLastTurn() {
     renderClaimOptions(state.claimOptions);
     renderBoard();
     persistGameState();
+    if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
     $("status").textContent = result.message || "تمت استعادة الوضعية السابقة.";
   } catch (error) {
     if (error.name === "AbortError" || error.stale) return;
@@ -1573,20 +1626,25 @@ function setMode(mode) {
 }
 
 function toggleAnalysis(kind) {
-  const wasEnabled = isPieceAnalysisEnabled();
+  if (kind !== "study" && kind !== "play") return;
   if (kind === "study") state.studyAnalysisEnabled = !state.studyAnalysisEnabled;
-  else if (kind === "play") state.playAnalysisEnabled = !state.playAnalysisEnabled;
-  else return;
-  const enabled = isPieceAnalysisEnabled();
+  else state.playAnalysisEnabled = !state.playAnalysisEnabled;
+
+  // Invalidate pending queue work, but stop only the search owned by the
+  // switch being disabled. The other search can finish and keep its result.
+  state.analysisScheduleId += 1;
+  if (kind === "study" && !state.studyAnalysisEnabled) {
+    cancelActiveRequest("study", true);
+    setPieceAnalysisInactive("دراسة القطعة متوقفة؛ يمكنك متابعة اللعب وتحليل الموقف كاملًا.");
+  } else if (kind === "play" && !state.playAnalysisEnabled) {
+    cancelActiveRequest("play", true);
+  }
+
   applySavedGameUi();
-  if (!wasEnabled && enabled) {
-    if (state.selected && !state.bestMoveBusy) analyzeSelected();
-    else $("analysis-depth").textContent = "التحليل مفعّل؛ اختر قطعة لبدء التحليل";
-  } else if (wasEnabled && !enabled) {
-    if (!state.bestMoveBusy) cancelActiveRequest();
-    state.moves = [];
-    state.selectedMove = null;
-    setPieceAnalysisInactive("التحليل متوقف؛ اللعب مستمر ويمكنك تحريك القطع كالمعتاد.");
+  if (state.studyAnalysisEnabled || state.playAnalysisEnabled) {
+    scheduleEnabledAnalyses();
+  } else if (kind === "study") {
+    $("analysis-depth").textContent = "دراسة القطعة متوقفة";
   }
   updateArrowToggle();
   renderBoard();
@@ -1628,6 +1686,7 @@ function resetBoard() {
   renderBoard();
   persistGameState();
   if (state.mode === "play") refreshGameStatus();
+  if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
 }
 
 $("mode-teach").addEventListener("click", () => toggleAnalysis("study"));
@@ -1649,11 +1708,16 @@ $("opponent-level").addEventListener("change", () => {
   persistGameState();
 });
 $("claim-draw").addEventListener("click", claimDraw);
-$("best-move-button").addEventListener("click", analyzeBestMove);
+$("best-move-button").addEventListener("click", () => {
+  // Manual full-position search is independent of both switches.
+  state.analysisScheduleId += 1;
+  analyzeBestMove({source: "manual"});
+});
 $("depth").addEventListener("change", () => {
-  if (state.bestMoveBusy) cancelActiveRequest();
+  cancelActiveRequest();
+  clearAnalysis("تغيّر عمق البحث؛ أعد تحليل القطعة.");
   if (state.bestMoveResult) clearBestMove("تغيّر عمق البحث؛ أعد تحليل الوضعية.");
-  if (isPieceAnalysisEnabled() && state.selected) analyzeSelected();
+  if (state.studyAnalysisEnabled || state.playAnalysisEnabled) scheduleEnabledAnalyses();
 });
 
 
@@ -1715,6 +1779,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         legalMoves: state.legalMoves.map(move => move.uci),
         arrowsVisible: state.arrowsVisible,
         activeRequestId: state.activeRequestId,
+        activeAnalysisKind: state.activeAnalysisKind,
         requestId: state.requestId,
         selectedMove: state.selectedMove,
         busy: state.busy,
@@ -1754,6 +1819,7 @@ if (
   !state.playHistoryUnavailable &&
   Array.isArray(state.history)
 ) refreshGameStatus();
+if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
 fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
 }).catch(() => {
