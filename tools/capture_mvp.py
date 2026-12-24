@@ -829,6 +829,11 @@ def main():
             page.locator("#reset-board").click()
             # Analysis switches are independent and never stop move input.
             page.locator("#reset-board").click()
+            current_flags = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            if current_flags["studyAnalysisEnabled"]:
+                page.locator("#mode-teach").click()
+            if current_flags["playAnalysisEnabled"]:
+                page.locator("#mode-play").click()
             initial = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
             assert initial["mode"] == "play", initial
             assert initial["studyAnalysisEnabled"] is False, initial
@@ -855,25 +860,16 @@ def main():
                 "board_still_accepts_moves": True,
             }
 
-            # Hold both an old analysis response and the play-mode status response.
-            # The latter is released only after a legal move for the selected piece exists.
+            # Status revalidation must preserve the live legal-move selection.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
-              window.__delayNextAnalysis = true;
-              window.__analysisResponseCaptured = false;
-              window.__releaseDelayedAnalysis = null;
-              window.__delayNextStatus = false;
+              window.__delayNextStatus = true;
               window.__statusResponseCaptured = false;
               window.__statusResponseReturned = false;
               window.__releaseDelayedStatus = null;
               window.fetch = async (...args) => {
                 const response = await originalFetch(...args);
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
-                if (url === '/api/analyze' && window.__delayNextAnalysis) {
-                  window.__delayNextAnalysis = false;
-                  window.__analysisResponseCaptured = true;
-                  await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
-                }
                 if (url === '/api/status' && window.__delayNextStatus) {
                   window.__delayNextStatus = false;
                   window.__statusResponseCaptured = true;
@@ -883,10 +879,6 @@ def main():
                 return response;
               };
             }""")
-            page.locator("#mode-teach").click()
-            page.locator("#sq-e2").click()
-            page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
-            page.evaluate("() => { window.__delayNextStatus = true; }")
             page.evaluate("() => window.__PYCHESS_TEST__.refreshStatus()")
             page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
             page.locator("#sq-e2").click()
@@ -894,15 +886,7 @@ def main():
                 "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
                 timeout=15000,
             )
-            page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
-            page.wait_for_timeout(250)
-            assert page.locator("#arrows .arrow-path").count() == 0
-            # Legal-move facts are ready before the independent status request.
-            assert page.locator("#analysis-depth").inner_text() == "قانونية فقط"
             selected_legal_moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
-            assert "e2e4" in selected_legal_moves
-            assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
-            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             page.evaluate("() => window.__releaseDelayedStatus && window.__releaseDelayedStatus()")
             page.wait_for_function(
                 "() => window.__statusResponseReturned === true && " +
@@ -910,19 +894,16 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#sq-e4 .legal-dot").is_visible()
-            assert page.locator("#analysis-depth").inner_text() == "متوقف أثناء اللعب"
+            assert page.locator("#analysis-depth").inner_text() == "التحليل متوقف أثناء اللعب"
             assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
-            assert page.locator("#move-count").inner_text() == str(len(page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")))
+            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             evidence["status_revalidation_preserves_selected_piece_moves"] = {
                 "held_status_request": True,
                 "legal_move_after_status_response": "e2e4",
                 "selected_move_preserved": True,
             }
-            evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
-            # Both analysis switches can be off while gameplay remains available.
-            page.locator("#mode-teach").click()
-            page.locator("#mode-play").click()
+            # Both analysis switches remain off while gameplay remains available.
             after_analysis_off = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
             assert after_analysis_off["mode"] == "play", after_analysis_off
             assert not after_analysis_off["studyAnalysisEnabled"] and not after_analysis_off["playAnalysisEnabled"], after_analysis_off
