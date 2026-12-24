@@ -1220,15 +1220,21 @@ async function selectPlayPiece(square) {
       return;
     }
   }
-  state.requestId += 1;
-  const request = state.requestId;
   if (!isOwnPiece(piece)) {
+    if (state.activeAnalysisKind === "study") {
+      cancelActiveRequest("study", true);
+    }
     state.selected = null;
     state.legalMoves = [];
+    clearAnalysis("اختر قطعة بيضاء لعرض نقلاتها القانونية");
     renderBoard();
+    $("move-count").textContent = "0";
     $("move-list").textContent = "اختر قطعة بيضاء لعرض نقلاتها القانونية";
+    $("status").textContent = "اختر قطعة من صاحب الدور الحالي";
     return;
   }
+  state.requestId += 1;
+  const request = state.requestId;
   state.selected = square;
   state.legalMoves = [];
   clearAnalysis("اختر مربعًا مضاءً لإتمام النقلة");
@@ -1258,7 +1264,18 @@ async function selectPlayPiece(square) {
 }
 async function onSquareClick(square) {
   if (state.busy && !state.analysisBusy && !state.bestMoveBusy) return;
-  if (state.analysisBusy || state.bestMoveBusy) cancelActiveRequest();
+  const squarePiece = state.mode === "play"
+    ? fenPieces(state.fen)[squareIndex(square)] : null;
+  const isLegalDestination = state.mode === "play" && state.selected &&
+    state.legalMoves.some(move => move.to === square);
+  const invalidPlayTap = state.mode === "play" &&
+    !isLegalDestination && !isOwnPiece(squarePiece);
+  if (state.analysisBusy || state.bestMoveBusy) {
+    if (!invalidPlayTap) cancelActiveRequest();
+    else if (state.activeAnalysisKind === "study") {
+      cancelActiveRequest("study", true);
+    }
+  }
   if (state.mode === "play" &&
       (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
   if (state.mode === "teach") {

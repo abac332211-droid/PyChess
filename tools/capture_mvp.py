@@ -89,6 +89,7 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
 
+            print("[browser-evidence] browser and storage checks", flush=True)
             # Confirm both the selectable range and the unchanged default in a real browser.
             depth_options = page.locator("#depth option").evaluate_all(
                 "(options) => options.map(option => option.value)"
@@ -900,6 +901,7 @@ def main():
             assert "−30 CP" in bidi_style["text"], bidi_style
             evidence["relative_label_bidi"] = bidi_style
 
+            print("[browser-evidence] responsive and board geometry checks", flush=True)
             # Check the actual touch hit region in CSS pixels on a phone viewport.
             page.set_viewport_size({"width": 390, "height": 844})
             page.evaluate(
@@ -974,24 +976,38 @@ def main():
                 "board_still_accepts_moves": True,
             }
 
-            # When the second switch is enabled during the first search, both
-            # requests must complete in order on the single UCI engine.
+            # Hold the first request only after the HTTP server confirms a
+            # live UCI search. The second endpoint must not start beforehand.
+            page.locator("#depth").select_option("8")
             page.evaluate("""() => {
               const original = window.fetch.bind(window);
               window.__serialAnalysis = {
-                original, paths: [], holdStudy: true, studyCaptured: false, release: null
+                original, paths: [], holdStudy: true, studyCaptured: false,
+                engineBusy: false, release: null
               };
               window.fetch = async (...args) => {
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
                 if (url === '/api/analyze') {
                   window.__serialAnalysis.paths.push('study');
-                  const response = await original(...args);
+                  const pending = original(...args);
                   if (window.__serialAnalysis.holdStudy) {
                     window.__serialAnalysis.holdStudy = false;
+                    const deadline = Date.now() + 60000;
+                    while (Date.now() < deadline) {
+                      const health = await original('/api/health').then(r => r.json());
+                      if (health.searchBusy === true) {
+                        window.__serialAnalysis.engineBusy = true;
+                        break;
+                      }
+                      await new Promise(resolve => setTimeout(resolve, 20));
+                    }
+                    if (!window.__serialAnalysis.engineBusy) {
+                      throw new Error('UCI engine did not expose an active selected-piece search');
+                    }
                     window.__serialAnalysis.studyCaptured = true;
                     await new Promise(resolve => { window.__serialAnalysis.release = resolve; });
                   }
-                  return response;
+                  return pending;
                 }
                 if (url === '/api/best-move') window.__serialAnalysis.paths.push('play');
                 return original(...args);
@@ -999,7 +1015,8 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => window.__serialAnalysis.studyCaptured === true", timeout=120000
+                "() => window.__serialAnalysis.studyCaptured === true && " +
+                "window.__serialAnalysis.engineBusy === true", timeout=120000
             )
             page.locator("#mode-play").click()
             page.wait_for_timeout(150)
@@ -1034,31 +1051,45 @@ def main():
             page.evaluate("() => { window.fetch = window.__serialAnalysis.original; }")
             page.locator("#mode-teach").click()  # Keep whole-position analysis on.
 
-            # Disabling piece study while a full-position search is in flight
-            # must not abort or invalidate that independent search.
+            print("[browser-evidence] live UCI serialization and toggle isolation", flush=True)
+            # Disabling piece study during a live whole-position UCI search
+            # must not abort that independent request.
             page.evaluate("""() => {
               const original = window.fetch.bind(window);
               window.__toggleIsolation = {
-                original, paths: [], captured: false, release: null
+                original, paths: [], captured: false, engineBusy: false, release: null
               };
               window.fetch = async (...args) => {
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
                 if (url === '/api/analyze') window.__toggleIsolation.paths.push('study');
                 if (url === '/api/best-move') {
                   window.__toggleIsolation.paths.push('play');
-                  const response = await original(...args);
+                  const pending = original(...args);
                   if (!window.__toggleIsolation.captured) {
+                    const deadline = Date.now() + 60000;
+                    while (Date.now() < deadline) {
+                      const health = await original('/api/health').then(r => r.json());
+                      if (health.searchBusy === true) {
+                        window.__toggleIsolation.engineBusy = true;
+                        break;
+                      }
+                      await new Promise(resolve => setTimeout(resolve, 20));
+                    }
+                    if (!window.__toggleIsolation.engineBusy) {
+                      throw new Error('UCI engine did not expose an active full-position search');
+                    }
                     window.__toggleIsolation.captured = true;
                     await new Promise(resolve => { window.__toggleIsolation.release = resolve; });
                   }
-                  return response;
+                  return pending;
                 }
                 return original(...args);
               };
             }""")
-            page.locator("#depth").select_option("2")
+            page.locator("#depth").select_option("8")
             page.wait_for_function(
-                "() => window.__toggleIsolation.captured === true", timeout=120000
+                "() => window.__toggleIsolation.captured === true && " +
+                "window.__toggleIsolation.engineBusy === true", timeout=120000
             )
             page.locator("#mode-teach").click()
             page.locator("#mode-teach").click()
@@ -1087,9 +1118,79 @@ def main():
                 "play_search_completed": True,
                 "study_search_not_started": True,
                 "position_and_history_unchanged": True,
+                "engine_was_busy_when_study_was_disabled": True,
             }
             page.evaluate("() => { window.fetch = window.__toggleIsolation.original; }")
             page.locator("#mode-play").click()
+
+            # Reverse isolation: disable whole-position analysis while the
+            # selected-piece UCI search is actively running.
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__reverseIsolation = {
+                original, paths: [], captured: false, engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__reverseIsolation.paths.push('study');
+                  const pending = original(...args);
+                  if (!window.__reverseIsolation.captured) {
+                    const deadline = Date.now() + 60000;
+                    while (Date.now() < deadline) {
+                      const health = await original('/api/health').then(r => r.json());
+                      if (health.searchBusy === true) {
+                        window.__reverseIsolation.engineBusy = true;
+                        break;
+                      }
+                      await new Promise(resolve => setTimeout(resolve, 20));
+                    }
+                    if (!window.__reverseIsolation.engineBusy) {
+                      throw new Error('UCI engine did not expose an active selected-piece search');
+                    }
+                    window.__reverseIsolation.captured = true;
+                    await new Promise(resolve => { window.__reverseIsolation.release = resolve; });
+                  }
+                  return pending;
+                }
+                if (url === '/api/best-move') window.__reverseIsolation.paths.push('play');
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-teach").click()
+            page.wait_for_function(
+                "() => window.__reverseIsolation.captured === true && " +
+                "window.__reverseIsolation.engineBusy === true", timeout=120000
+            )
+            page.locator("#mode-play").click()
+            page.locator("#mode-play").click()
+            reverse_snapshot = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert reverse_snapshot["studyAnalysisEnabled"], reverse_snapshot
+            assert not reverse_snapshot["playAnalysisEnabled"], reverse_snapshot
+            assert reverse_snapshot["activeAnalysisKind"] == "study", reverse_snapshot
+            page.evaluate(
+                "() => window.__reverseIsolation.release && window.__reverseIsolation.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.moves.length > 0 && s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            reverse_paths = page.evaluate(
+                "() => window.__reverseIsolation.paths.slice()"
+            )
+            assert reverse_paths == ["study"], reverse_paths
+            evidence["toggling_play_off_preserves_study_search"] = {
+                "study_search_completed": True,
+                "play_search_not_started": True,
+                "position_and_history_unchanged": True,
+                "engine_was_busy_when_play_was_disabled": True,
+            }
+            page.evaluate("() => { window.fetch = window.__reverseIsolation.original; }")
+            page.locator("#mode-teach").click()
             page.locator("#depth").select_option("3")
             page.wait_for_timeout(100)
 
@@ -1142,6 +1243,73 @@ def main():
             assert not after_analysis_off["studyAnalysisEnabled"] and not after_analysis_off["playAnalysisEnabled"], after_analysis_off
             assert page.locator("#sq-e2").is_enabled()
             evidence["play_remains_available_with_analysis_off"] = True
+
+            print("[browser-evidence] invalid-tap and stale-response regression checks", flush=True)
+            # An invalid board tap must not invalidate or strand an enabled
+            # whole-position search that is already active in the UCI engine.
+            page.locator("#reset-board").click()
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__invalidTap = {
+                original, captured: false, engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/best-move') {
+                  const pending = original(...args);
+                  if (!window.__invalidTap.captured) {
+                    const deadline = Date.now() + 60000;
+                    while (Date.now() < deadline) {
+                      const health = await original('/api/health').then(r => r.json());
+                      if (health.searchBusy === true) {
+                        window.__invalidTap.engineBusy = true;
+                        break;
+                      }
+                      await new Promise(resolve => setTimeout(resolve, 20));
+                    }
+                    if (!window.__invalidTap.engineBusy) {
+                      throw new Error('UCI engine did not expose an active search for invalid-tap test');
+                    }
+                    window.__invalidTap.captured = true;
+                    await new Promise(resolve => { window.__invalidTap.release = resolve; });
+                  }
+                  return pending;
+                }
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => window.__invalidTap.captured === true && " +
+                "window.__invalidTap.engineBusy === true", timeout=120000
+            )
+            before_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            page.locator("#sq-d4").click()
+            after_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert after_invalid_tap["activeAnalysisKind"] == "play", after_invalid_tap
+            assert after_invalid_tap["activeRequestId"] == before_invalid_tap["activeRequestId"], after_invalid_tap
+            assert after_invalid_tap["requestId"] == before_invalid_tap["requestId"], after_invalid_tap
+            page.evaluate(
+                "() => window.__invalidTap.release && window.__invalidTap.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            assert page.evaluate("() => window.__PYCHESS_TEST__.snapshot().playAnalysisEnabled")
+            evidence["invalid_tap_preserves_auto_play_analysis"] = {
+                "search_was_active_before_tap": True,
+                "request_identity_unchanged": True,
+                "full_position_result_retained": True,
+            }
+            page.evaluate("() => { window.fetch = window.__invalidTap.original; }")
+            page.locator("#mode-play").click()
 
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
@@ -1801,6 +1969,7 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
+            print("[browser-evidence] game, undo, and automatic refresh checks", flush=True)
             # Full-position analysis stays available as a separate, non-playing
             # action while the user is in live play mode.
             start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -1839,6 +2008,15 @@ def main():
                 "depth_selector_visible": True
             }
             page.locator("#opponent-level").select_option("1")
+            # Change depth to invalidate the preceding manual result; the play
+            # toggle must start its own automatic whole-position analysis.
+            page.locator("#depth").select_option("3")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
@@ -1849,6 +2027,22 @@ def main():
             level_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert level_snapshot["opponentLevel"] == 1, level_snapshot
             assert len(level_snapshot["history"]) == 2, level_snapshot
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen !== startFen && s.history.length === 2 && " +
+                "!s.busy && s.bestMoveResult !== null; }",
+                arg=start_fen,
+                timeout=120000,
+            )
+            after_move_auto = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert after_move_auto["fen"] != start_fen, after_move_auto
+            evidence["automatic_play_analysis_after_committed_move"] = {
+                "new_position_analyzed": True,
+                "history_preserved": len(after_move_auto["history"]) == 2,
+                "recommendation_present": after_move_auto["bestMoveResult"] is not None,
+            }
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
             evidence["opponent_level_separate_from_analysis_depth"] = {
                 "level": level_snapshot["opponentLevel"],
@@ -1868,6 +2062,19 @@ def main():
             undone_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert undone_play["gameClaim"] is None, undone_play
             assert page.locator("#undo-move").is_disabled()
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && " +
+                "!s.busy && s.bestMoveResult !== null; }",
+                arg=start_fen,
+                timeout=120000,
+            )
+            evidence["automatic_play_analysis_after_undo"] = {
+                "restored_position_analyzed": True,
+                "empty_history_preserved": True,
+                "recommendation_present": True,
+            }
+            page.locator("#mode-play").click()
             page.reload(wait_until="networkidle")
             page.wait_for_function(
                 "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
@@ -1914,6 +2121,7 @@ def main():
             page.screenshot(path=str(play_screenshot), full_page=True)
             evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
 
+            print("[browser-evidence] final touch interaction checks", flush=True)
             # Emulate a touch-capable phone browser, then tap the SVG hit circle.
             mobile_context = browser.new_context(
                 viewport={"width": 390, "height": 844},

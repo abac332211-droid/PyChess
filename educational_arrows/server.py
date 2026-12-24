@@ -2310,7 +2310,14 @@ class Handler(BaseHTTPRequestHandler):
             "/style.css": ("style.css", "text/css; charset=utf-8"),
         }
         if path == "/api/health":
-            self._json(200, {"ok": True, "engine": "PyChess UCI", "source": "repository snapshot v5.4.5"})
+            with ENGINE.state_lock:
+                search_busy = ENGINE.busy
+            self._json(200, {
+                "ok": True,
+                "engine": "PyChess UCI",
+                "source": "repository snapshot v5.4.5",
+                "searchBusy": search_busy,
+            })
             return
         if path not in static:
             self._json(404, {"error": "Not found"})
