@@ -615,7 +615,7 @@ function updateArrowToggle() {
   const button = $("toggle-arrows");
   button.textContent = state.arrowsVisible ? "إخفاء الأسهم" : "إظهار الأسهم";
   button.setAttribute("aria-pressed", String(state.arrowsVisible));
-  button.hidden = state.mode === "play";
+  button.hidden = state.mode !== "teach";
   button.disabled = state.mode !== "teach" || state.moves.length === 0;
   drawArrows();
   drawBestMoveMarker();
