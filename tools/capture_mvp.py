@@ -1021,6 +1021,8 @@ def main():
             assert serial_snapshot["moves"], serial_snapshot
             assert serial_snapshot["bestMoveResult"], serial_snapshot
             assert serial_snapshot["activeAnalysisKind"] is None, serial_snapshot
+            assert serial_snapshot["fen"] == START_FEN, serial_snapshot
+            assert serial_snapshot["history"] == [], serial_snapshot
             evidence["independent_searches_serialized"] = {
                 "request_order": ["selected_piece_study", "whole_position_play_analysis"],
                 "study_result_retained": True,
@@ -1028,8 +1030,65 @@ def main():
                 "single_engine_searches_not_overlapped": True,
             }
             page.evaluate("() => { window.fetch = window.__serialAnalysis.original; }")
+            page.locator("#mode-teach").click()  # Keep whole-position analysis on.
+
+            # Disabling piece study while a full-position search is in flight
+            # must not abort or invalidate that independent search.
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__toggleIsolation = {
+                original, paths: [], captured: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') window.__toggleIsolation.paths.push('study');
+                if (url === '/api/best-move') {
+                  window.__toggleIsolation.paths.push('play');
+                  const response = await original(...args);
+                  if (!window.__toggleIsolation.captured) {
+                    window.__toggleIsolation.captured = true;
+                    await new Promise(resolve => { window.__toggleIsolation.release = resolve; });
+                  }
+                  return response;
+                }
+                return original(...args);
+              };
+            }""")
+            page.locator("#depth").select_option("2")
+            page.wait_for_function(
+                "() => window.__toggleIsolation.captured === true", timeout=120000
+            )
             page.locator("#mode-teach").click()
+            page.locator("#mode-teach").click()
+            during_isolated_search = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert during_isolated_search["playAnalysisEnabled"], during_isolated_search
+            assert not during_isolated_search["studyAnalysisEnabled"], during_isolated_search
+            assert during_isolated_search["activeAnalysisKind"] == "play", during_isolated_search
+            page.evaluate(
+                "() => window.__toggleIsolation.release && window.__toggleIsolation.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
+            isolated_paths = page.evaluate(
+                "() => window.__toggleIsolation.paths.slice()"
+            )
+            assert isolated_paths == ["play"], isolated_paths
+            isolated_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert isolated_snapshot["fen"] == START_FEN, isolated_snapshot
+            assert isolated_snapshot["history"] == [], isolated_snapshot
+            evidence["toggling_study_off_preserves_play_search"] = {
+                "play_search_completed": True,
+                "study_search_not_started": True,
+                "position_and_history_unchanged": True,
+            }
+            page.evaluate("() => { window.fetch = window.__toggleIsolation.original; }")
             page.locator("#mode-play").click()
+            page.locator("#depth").select_option("3")
             page.wait_for_timeout(100)
 
             # Status revalidation must preserve the live legal-move selection.
