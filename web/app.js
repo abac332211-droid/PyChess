@@ -29,6 +29,7 @@ const state = {
   activeRequestId: null,
   requestController: null,
   busy: false,
+  analysisBusy: false,
   undoBusy: false,
   opponentLevel: 3,
   bestMoveBusy: false,
@@ -346,6 +347,7 @@ function cancelActiveRequest() {
   state.statusRequestId += 1;
   state.requestId += 1;
   state.busy = false;
+  state.analysisBusy = false;
   state.undoBusy = false;
   $("busy").hidden = true;
   updateUndoButton();
@@ -629,7 +631,7 @@ function updateBestMoveButton() {
   if (!button) return;
   button.textContent = state.bestMoveBusy ? "إلغاء تحليل أفضل نقلة" : "تحليل أفضل نقلة للموقف";
   button.setAttribute("aria-pressed", String(state.bestMoveBusy));
-  button.disabled = state.busy && !state.bestMoveBusy;
+  button.disabled = state.busy && !state.analysisBusy && !state.bestMoveBusy;
 }
 function drawBestMoveMarker() {
   if (!bestMoveLayer) return;
@@ -798,7 +800,7 @@ function updateUndoButton() {
   const button = $("undo-move");
   if (!button) return;
   const hasKnownHistory = Array.isArray(state.history) && state.history.length > 0;
-  button.disabled = state.mode !== "play" || state.busy || state.undoBusy ||
+  button.disabled = state.mode !== "play" || (state.busy && !state.analysisBusy) || state.undoBusy ||
     state.playHistoryUnavailable || !hasKnownHistory;
   button.textContent = state.undoBusy ? "يجري التراجع..." : "↶ تراجع عن آخر دور";
 }
@@ -933,6 +935,7 @@ async function analyzeSelected() {
   const controller = new AbortController();
   state.requestController = controller;
   state.activeRequestId = request;
+  state.analysisBusy = true;
   state.moves = [];
   state.selectedMove = null;
   $("move-list").className = "move-list empty";
@@ -1010,6 +1013,7 @@ async function analyzeSelected() {
     if (request === state.requestId) {
       if (state.activeRequestId === request) state.activeRequestId = null;
       if (state.requestController === controller) state.requestController = null;
+      state.analysisBusy = false;
       setBusy(false);
     }
   }
@@ -1179,7 +1183,8 @@ async function selectPlayPiece(square) {
   }
 }
 async function onSquareClick(square) {
-  if (state.busy) return;
+  if (state.busy && !state.analysisBusy) return;
+  if (state.analysisBusy) cancelActiveRequest();
   if (state.mode === "play" &&
       (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
   if (state.mode === "teach") {
@@ -1271,10 +1276,11 @@ async function playMove(uci) {
 
 
 async function undoLastTurn() {
-  if (state.mode !== "play" || state.busy || state.undoBusy ||
+  if (state.mode !== "play" || (state.busy && !state.analysisBusy) || state.undoBusy ||
       state.playHistoryUnavailable || !Array.isArray(state.history) ||
       state.history.length === 0) return;
 
+  if (state.analysisBusy) cancelActiveRequest();
   state.statusRequestId += 1;
   clearBestMove();
   const request = ++state.requestId;
@@ -1697,6 +1703,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
         requestId: state.requestId,
         selectedMove: state.selectedMove,
         busy: state.busy,
+        analysisBusy: state.analysisBusy,
         undoBusy: state.undoBusy,
         lastMove: state.lastMove,
         history: state.history,
