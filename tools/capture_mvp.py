@@ -717,6 +717,8 @@ def main():
                 page.locator("#mode-teach").click()
             if current_flags["playAnalysisEnabled"]:
                 page.locator("#mode-play").click()
+            # This scenario also exercises the independent piece-study switch.
+            page.locator("#mode-teach").click()
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__bestMoveDuringPlay = {
