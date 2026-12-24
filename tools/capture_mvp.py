@@ -827,42 +827,33 @@ def main():
             # Custom analysis FENs intentionally carry no complete move history,
             # so the UI correctly refuses to switch those positions into play.
             page.locator("#reset-board").click()
-            # Each mode button is a true on/off control; both can be inactive.
-            page.locator("#mode-teach").click()
-            stopped_study = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
-            assert stopped_study["mode"] == "off", stopped_study
-            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "false"
-            assert page.locator("#mode-play").get_attribute("aria-pressed") == "false"
-            assert page.locator("#mode-teach").inner_text() == "تشغيل دراسة وضعية"
-            assert page.locator("#mode-play").inner_text() == "تشغيل اللعب والتحليل"
-            page.locator("#sq-e2").click()
-            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().selected") is None
-            page.locator("#mode-teach").click()
-            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "teach"
-            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "true"
-            page.locator("#mode-play").click()
-            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "play"
-            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "false"
-            assert page.locator("#mode-play").get_attribute("aria-pressed") == "true"
-            assert page.locator("#mode-play").inner_text() == "إيقاف اللعب والتحليل"
-            assert page.locator("#toggle-arrows").is_hidden()
-            arrow_debug = page.evaluate("""() => {
-              const layer = document.querySelector("#arrow-layer");
-              const snapshot = window.__PYCHESS_TEST__.snapshot();
-              return {
-                mode: snapshot.mode,
-                style: layer && layer.getAttribute("style"),
-                display: layer && getComputedStyle(layer).display,
-                visibility: layer && getComputedStyle(layer).visibility,
-                ariaHidden: layer && layer.getAttribute("aria-hidden"),
-                svgVisibility: layer && layer.getAttribute("visibility")
-              };
-            }""")
-            assert page.locator("#arrow-layer").is_hidden(), arrow_debug
+            # Analysis switches are independent and never stop move input.
             page.locator("#reset-board").click()
+            initial = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert initial["mode"] == "play", initial
+            assert initial["studyAnalysisEnabled"] is False, initial
+            assert initial["playAnalysisEnabled"] is False, initial
             page.locator("#mode-teach").click()
-            assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
-            evidence["toggle_mode_reset_consistent"] = True
+            study_on = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert study_on["mode"] == "play" and study_on["studyAnalysisEnabled"], study_on
+            page.locator("#mode-play").click()
+            both_on = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert both_on["mode"] == "play" and both_on["studyAnalysisEnabled"] and both_on["playAnalysisEnabled"], both_on
+            page.locator("#mode-teach").click()
+            play_only = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert play_only["mode"] == "play" and not play_only["studyAnalysisEnabled"] and play_only["playAnalysisEnabled"], play_only
+            page.locator("#mode-play").click()
+            both_off = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert both_off["mode"] == "play" and not both_off["studyAnalysisEnabled"] and not both_off["playAnalysisEnabled"], both_off
+            page.locator("#sq-e2").click()
+            page.wait_for_function("() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')", timeout=15000)
+            assert page.locator("#sq-e4 .legal-dot").is_visible()
+            evidence["independent_analysis_toggles"] = {
+                "study_analysis_independent": True,
+                "play_analysis_independent": True,
+                "both_off_without_stopping_game": True,
+                "board_still_accepts_moves": True,
+            }
 
             # Hold both an old analysis response and the play-mode status response.
             # The latter is released only after a legal move for the selected piece exists.
@@ -892,10 +883,11 @@ def main():
                 return response;
               };
             }""")
+            page.locator("#mode-teach").click()
             page.locator("#sq-e2").click()
             page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
             page.evaluate("() => { window.__delayNextStatus = true; }")
-            page.locator("#mode-play").click()
+            page.evaluate("() => window.__PYCHESS_TEST__.refreshStatus()")
             page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
             page.locator("#sq-e2").click()
             page.wait_for_function(
@@ -928,27 +920,14 @@ def main():
             }
             evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
-            # Turning the active play mode off disables board input; turning it
-            # back on restores the same replayable game without losing its history.
+            # Both analysis switches can be off while gameplay remains available.
+            page.locator("#mode-teach").click()
             page.locator("#mode-play").click()
-            stopped_play = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
-            assert stopped_play["mode"] == "off", stopped_play
-            assert stopped_play["selected"] is None, stopped_play
-            assert page.locator("#mode-teach").get_attribute("aria-pressed") == "false"
-            assert page.locator("#mode-play").get_attribute("aria-pressed") == "false"
-            page.locator("#sq-e2").click()
-            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().selected") is None
-            page.locator("#mode-play").click()
-            restarted_play = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
-            assert restarted_play["mode"] == "play", restarted_play
-            assert page.locator("#mode-play").get_attribute("aria-pressed") == "true"
-            assert restarted_play["history"] == stopped_play["history"], restarted_play
-            evidence["independent_mode_toggles"] = {
-                "study_can_stop_and_restart": True,
-                "play_can_stop_and_restart": True,
-                "board_disabled_when_both_stopped": True,
-                "mode_buttons_have_separate_pressed_state": True,
-            }
+            after_analysis_off = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert after_analysis_off["mode"] == "play", after_analysis_off
+            assert not after_analysis_off["studyAnalysisEnabled"] and not after_analysis_off["playAnalysisEnabled"], after_analysis_off
+            assert page.locator("#sq-e2").is_enabled()
+            evidence["play_remains_available_with_analysis_off"] = True
 
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
