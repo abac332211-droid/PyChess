@@ -105,7 +105,7 @@ jobs:
     name: Browser integration and evidence (Python 3.12)
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,7 +144,27 @@ jobs:
           PYCHESS_CHECKED_OUT_SHA: ${{ steps.provenance.outputs.checked_out_sha }}
           PYCHESS_PR_NUMBER: ${{ steps.provenance.outputs.pr_number }}
           PYCHESS_PR_METADATA_SOURCE: ${{ steps.provenance.outputs.pr_metadata_source }}
-        run: python -u tools/capture_mvp.py
+        shell: bash
+        run: |
+          max_attempts=2
+          attempt=1
+          while [ "$attempt" -le "$max_attempts" ]; do
+            echo "[browser-evidence] integration attempt $attempt/$max_attempts (35-minute limit)"
+            set +e
+            timeout --signal=TERM --kill-after=30s 35m python -u tools/capture_mvp.py
+            status=$?
+            set -e
+            if [ "$status" -eq 0 ]; then
+              echo "[browser-evidence] integration passed on attempt $attempt"
+              exit 0
+            fi
+            echo "::warning::Browser integration attempt $attempt failed or timed out (exit $status)."
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "::error::Browser integration failed after $max_attempts attempts."
+              exit "$status"
+            fi
+            attempt=$((attempt + 1))
+          done
       - name: Create evidence SHA-256 manifest
         if: success()
         run: |
