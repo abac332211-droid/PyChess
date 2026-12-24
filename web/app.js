@@ -84,8 +84,8 @@ function applySavedGameUi() {
   $("mode-play").classList.toggle("active", playAnalysisActive);
   $("mode-teach").setAttribute("aria-pressed", String(studyActive));
   $("mode-play").setAttribute("aria-pressed", String(playAnalysisActive));
-  $("mode-teach").textContent = studyActive ? "إيقاف تحليل دراسة الوضعية" : "تشغيل تحليل دراسة الوضعية";
-  $("mode-play").textContent = playAnalysisActive ? "إيقاف تحليل اللعب" : "تشغيل تحليل اللعب";
+  $("mode-teach").textContent = studyActive ? "إيقاف دراسة الوضعية" : "دراسة الوضعية: قطعة واحدة";
+  $("mode-play").textContent = playAnalysisActive ? "إيقاف تحليل اللعب" : "تحليل اللعب: كل النقلات";
   $("board-title").textContent = "اللعب مستمر دائمًا";
   $("play-help").hidden = false;
   $("best-move-panel").hidden = false;
@@ -870,7 +870,11 @@ function setPieceAnalysisInactive(message) {
   }
   $("analysis-depth").textContent = terminal
     ? "انتهى اللعب"
-    : isPieceAnalysisEnabled() ? "التحليل مفعّل أثناء اللعب" : "التحليل متوقف أثناء اللعب";
+    : state.studyAnalysisEnabled
+      ? "دراسة القطعة مفعّلة؛ اختر قطعة"
+      : state.playAnalysisEnabled
+        ? "دراسة القطعة متوقفة؛ تحليل الموقف مفعّل"
+        : "دراسة القطعة متوقفة أثناء اللعب";
 }
 
 async function analyzeBestMove(options = {}) {
