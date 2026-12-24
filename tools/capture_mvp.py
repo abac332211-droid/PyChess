@@ -1311,6 +1311,87 @@ def main():
             page.evaluate("() => { window.fetch = window.__invalidTap.original; }")
             page.locator("#mode-play").click()
 
+            # Mixed-mode regression: if a bad board tap cancels the active
+            # piece study, the queued whole-position search must still run.
+            page.locator("#reset-board").click()
+            page.locator("#depth").select_option("8")
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
+                timeout=15000,
+            )
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__mixedTap = {
+                original, paths: [], engineBusy: false, cancelPosted: false
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__mixedTap.paths.push('study');
+                  const pending = original(...args);
+                  const deadline = Date.now() + 60000;
+                  while (Date.now() < deadline) {
+                    const health = await original('/api/health').then(r => r.json());
+                    if (health.searchBusy === true) {
+                      window.__mixedTap.engineBusy = true;
+                      break;
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                  }
+                  if (!window.__mixedTap.engineBusy) {
+                    throw new Error('UCI engine did not expose active piece study for mixed-mode tap');
+                  }
+                  return pending;
+                }
+                if (url === '/api/cancel') {
+                  window.__mixedTap.cancelPosted = true;
+                  return original(...args);
+                }
+                if (url === '/api/best-move') window.__mixedTap.paths.push('play');
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-teach").click()
+            page.wait_for_function(
+                "() => window.__mixedTap.engineBusy === true", timeout=120000
+            )
+            page.locator("#mode-play").click()
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => window.__mixedTap.paths.includes('play')", timeout=30000
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && " +
+                "s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            mixed_snapshot = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            mixed_paths = page.evaluate(
+                "() => window.__mixedTap.paths.slice()"
+            )
+            assert mixed_paths == ["study", "play"], mixed_paths
+            assert mixed_snapshot["studyAnalysisEnabled"], mixed_snapshot
+            assert mixed_snapshot["playAnalysisEnabled"], mixed_snapshot
+            assert mixed_snapshot["fen"] == START_FEN, mixed_snapshot
+            assert mixed_snapshot["history"] == [], mixed_snapshot
+            assert mixed_snapshot["bestMoveResult"] is not None, mixed_snapshot
+            assert page.evaluate("() => window.__mixedTap.cancelPosted")
+            evidence["invalid_tap_cancels_study_and_resumes_queued_play_analysis"] = {
+                "active_study_cancelled": True,
+                "queued_full_position_search_started": True,
+                "both_switches_remained_enabled": True,
+                "position_and_history_unchanged": True,
+            }
+            page.evaluate("() => { window.fetch = window.__mixedTap.original; }")
+            page.locator("#mode-teach").click()
+            page.locator("#mode-play").click()
+            page.locator("#depth").select_option("3")
+
+            print("[browser-evidence] mixed-mode invalid-tap recovery", flush=True)
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
             # The previous scenario deliberately persisted play mode across reload;

@@ -1231,6 +1231,9 @@ async function selectPlayPiece(square) {
     $("move-count").textContent = "0";
     $("move-list").textContent = "اختر قطعة بيضاء لعرض نقلاتها القانونية";
     $("status").textContent = "اختر قطعة من صاحب الدور الحالي";
+    // If the cancelled piece search was ahead of an enabled whole-position
+    // search in the serial queue, resume that remaining independent search.
+    if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
     return;
   }
   state.requestId += 1;
