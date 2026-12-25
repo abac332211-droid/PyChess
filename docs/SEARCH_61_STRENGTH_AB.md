@@ -27,7 +27,7 @@ Both experiments run:
 - An H1 finish reported below 513 completed pairs or an H0 finish below 511 completed pairs is rejected as inconsistent with the pinned Fastchess statistic. H0 can therefore be accepted two pairs earlier than H1, but neither boundary is accepted below its own reachability floor.
 - The 511/513 thresholds are mathematical reachability floors under the extreme all-losses/all-wins outcomes, not power guarantees. A 640-round run can still finish inconclusive; it must never be described as proof of a strength change unless the SPRT decision is accepted.
 
-The runner validates Fastchess NDJSON events and PGN against legal move replay, verifies color-swapped opening pairs, and retains raw logs and match evidence. The report also records candidate W/D/L and draw rate, W/D/L split by candidate color, pentanomial-bin counts, stopping pair/time, opening-family strata, and randomized-order quartiles. A valid completed experiment can still be statistically inconclusive.
+The runner validates Fastchess NDJSON events and PGN against legal move replay, verifies color-swapped opening pairs, and retains raw logs and match evidence. The report also records candidate W/D/L and draw rate, W/D/L split by candidate color, pentanomial-bin counts, stopping pair/time, opening-family strata, and randomized-order quartiles. A valid completed experiment can still be statistically inconclusive. Each seed/mode reports a per-run `no_decision_at_cap` indicator; one seed is one replicate and cannot estimate a population no-decision rate. That rate requires independent opening-seed replications.
 
 ## Interpretation
 
