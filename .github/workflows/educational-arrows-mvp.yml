@@ -163,6 +163,9 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.number == 74
     name: SEARCH-61 Fixed Nodes + Fixed Time paired SPRT
     needs: browser-evidence
+    concurrency:
+      group: pychess-search-61-strength-ab
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
