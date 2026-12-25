@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -64,6 +65,7 @@ def main():
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
+        start_new_session=(os.name != "nt"),
     )
     errors = []
     evidence = {
@@ -2437,11 +2439,26 @@ def main():
                 browser.close()
             except Exception:
                 pass
-        server.terminate()
+        # The server owns the UCI engine child. Stop the isolated process group,
+        # not only the HTTP parent, so a failed browser scenario cannot orphan it.
+        if os.name == "nt":
+            if server.poll() is None:
+                server.terminate()
+        else:
+            try:
+                os.killpg(server.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         try:
             server.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            server.kill()
+            if os.name == "nt":
+                server.kill()
+            else:
+                try:
+                    os.killpg(server.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             server.wait(timeout=2)
 
 
