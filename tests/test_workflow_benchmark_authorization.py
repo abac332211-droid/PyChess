@@ -80,12 +80,8 @@ class BenchmarkAuthorizationWorkflowTests(unittest.TestCase):
         self.assert_job_is_authorized(source, "benchmark")
         self.assertIn("python tools/benchmark_engine_ab.py", source)
 
-        concurrency = source.split("concurrency:", 1)[1].split("\\npermissions:", 1)[0]
-        self.assertRegex(
-            concurrency,
-            r"(?m)^\\s*cancel-in-progress:\\s*false\\s*$",
-            "A push must not cancel a manually authorized A/B measurement.",
-        )
+        self.assertIn("  cancel-in-progress: false", source)
+        self.assertNotIn("  cancel-in-progress: true", source)
 
     def test_opponent_calibration_jobs_require_manual_authorization(self) -> None:
         source = workflow_text("opponent-strength-calibration.yml")
