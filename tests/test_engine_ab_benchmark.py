@@ -376,6 +376,28 @@ class TestEngineABBenchmark(unittest.TestCase):
         if warning:
             (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
 
+    def test_rounds_completed_counts_only_pairs_with_both_finished_games(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=2)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text().splitlines()]
+            events = [
+                event for event in events
+                if not (event.get("event") == "game_finished" and event.get("game") == 4)
+            ]
+            event_path.write_text(
+                "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
+            )
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertEqual(result["games_started"], 4)
+            self.assertEqual(result["games_finished"], 3)
+            self.assertEqual(result["rounds_completed"], 1)
+
     def test_zero_exit_with_time_forfeit_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

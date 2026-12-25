@@ -799,6 +799,19 @@ def validate_fastchess_result(
         if first.get("start_fen") != second.get("start_fen"):
             errors.append(f"Round {round_number} did not use the same opening for both colors")
 
+    # Count only rounds whose two color-swapped games both emitted game_finished.
+    # The start-event round map is not itself evidence that a pair completed.
+    completed_rounds = {
+        round_number: pair
+        for round_number, pair in rounds.items()
+        if len(pair) == 2
+        and all(
+            isinstance(game.get("game"), int)
+            and game.get("game") in finishes_by_id
+            for game in pair
+        )
+    }
+
     moves_by_game: dict[int, list[dict[str, object]]] = {}
     for event in events:
         if event["event"] != "move":
@@ -922,10 +935,10 @@ def validate_fastchess_result(
         else minimum_h0_rounds if expected_sprt_decision == "h0_accepted"
         else None
     )
-    if decision_floor is not None and len(rounds) < decision_floor:
+    if decision_floor is not None and len(completed_rounds) < decision_floor:
         boundary = "H1" if expected_sprt_decision == "h1_accepted" else "H0"
         errors.append(
-            f"Fastchess reported {boundary} after {len(rounds)} completed paired rounds, "
+            f"Fastchess reported {boundary} after {len(completed_rounds)} completed paired rounds, "
             f"below the pentanomial {boundary} reachability floor of {decision_floor}"
         )
     if finish_reason == "completed" and sprt["decision"] in ("h0_accepted", "h1_accepted"):
@@ -944,7 +957,7 @@ def validate_fastchess_result(
         "games_started": len(starts),
         "games_finished": len(finishes),
         "scheduled_games": total_games,
-        "rounds_completed": len(rounds),
+        "rounds_completed": len(completed_rounds),
         "game_results": {str(game_id): event.get("result") for game_id, event in finishes_by_id.items()},
         "game_terminations": {str(game_id): event.get("termination") for game_id, event in finishes_by_id.items()},
         "move_counts": {str(game_id): len(moves_by_game.get(game_id, [])) for game_id in starts_by_id},
