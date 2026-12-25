@@ -47,8 +47,9 @@ on:
         default: 2
 
 concurrency:
+  # A push-triggered run must not cancel a manually authorized long benchmark.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
