@@ -21,7 +21,9 @@ Both experiments run:
 - One thread and 32 MB hash for both engines, as configured by the harness.
 - The same deterministic 320-position opening corpus and seed; color-swapped games; candidate is SPRT H1.
 - SPRT hypotheses: Elo0=0, Elo1=2 by default, alpha=0.05, beta=0.05.
-- At least 20 paired opening rounds are required for strength inference; 100 are recommended for the initial run.
+- A strength conclusion is gated on **at least 20 completed paired opening rounds in each resource mode**; the report uses completed rounds, never the requested cap, for this check.
+- For the fixed SPRT hypotheses (Elo0=0, Elo1=+2, alpha=beta=0.05), the Fastchess logistic all-wins calculation shows that **257 paired rounds** are the minimum cap at which H1 can be reached at all. The workflow therefore defaults to 320 and rejects caps below 257.
+- 257 is only a mathematical reachability floor under the extreme all-wins outcome, not a power guarantee. A valid 320-round run can still finish inconclusive; it must never be described as proof of a strength change unless the SPRT decision is accepted.
 
 The runner validates Fastchess NDJSON events and PGN against legal move replay, verifies color-swapped opening pairs, and retains raw logs and match evidence. A valid completed experiment can still be statistically inconclusive.
 
@@ -35,4 +37,4 @@ The runner validates Fastchess NDJSON events and PGN against legal move replay, 
 
 ## Execution
 
-After this PR is merged, open Actions → **PyChess SEARCH-61 equal-resource playing-strength A/B** → Run workflow. Keep the default 100 paired rounds for the first proper measurement. The workflow is manual by design; creating this PR does not start matches.
+After this PR is merged, open Actions → **PyChess SEARCH-61 equal-resource playing-strength A/B** → Run workflow. Keep the default 320 paired rounds. The workflow is manual by design; creating this PR does not start matches. The harness independently rejects a round cap that cannot reach the H1 boundary even in the all-wins best case, and it refuses a strength conclusion unless both modes actually complete at least 20 paired rounds. A completed run that does not cross the SPRT boundary remains inconclusive.

@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: Paired opening rounds (20 minimum for strength inference; 100 recommended)
+        description: Paired opening rounds (minimum 257 for +2 Elo H1 reachability in the all-wins best case)
         required: true
         type: number
-        default: 100
+        default: 320
       nodes_per_move:
         description: Identical node budget per move in Fixed Nodes mode
         required: true
@@ -23,12 +23,6 @@ on:
         required: true
         type: string
         default: "20261225"
-      elo1:
-        description: SPRT upper hypothesis for candidate H1 (Elo0 remains 0)
-        required: true
-        type: number
-        default: 2
-
 permissions:
   contents: read
 
@@ -48,7 +42,7 @@ jobs:
       NODES_PER_MOVE: ${{ inputs.nodes_per_move }}
       TIME_CONTROL: ${{ inputs.time_control }}
       OPENING_SEED: ${{ inputs.opening_seed }}
-      ELO1: ${{ inputs.elo1 }}
+      ELO1: 2
     steps:
       - name: Check out the exact SEARCH-61 candidate
         uses: actions/checkout@v4
@@ -67,11 +61,11 @@ jobs:
           set -euo pipefail
           [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 20 && ROUNDS <= 320 ))
+          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 257 && ROUNDS <= 320 ))
           [[ "$NODES_PER_MOVE" =~ ^[0-9]+$ ]] && (( NODES_PER_MOVE >= 1000 ))
           [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
           [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( 10#$OPENING_SEED <= 9223372036854775807 ))
-          [[ "$ELO1" =~ ^[0-9]+([.][0-9]+)?$ ]] && [[ "$ELO1" != "0" ]]
+          [[ "$ELO1" == "2" ]]
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           git cat-file -e "$BASELINE_SHA^{commit}"
           git merge-base --is-ancestor "$BASELINE_SHA" "$CANDIDATE_SHA"

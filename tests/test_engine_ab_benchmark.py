@@ -20,6 +20,8 @@ from tools.benchmark_engine_ab import (
     remove_engine_worktrees,
     is_valid_maxmoves_adjudication,
     parse_sprt_summary,
+    all_wins_sprt_llr,
+    minimum_rounds_for_h1,
     summarize_strength_status,
     is_fastchess_insufficient_material,
     validate_replayed_game_outcome,
@@ -165,6 +167,13 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
         self.assertIn("-strict", command)
 
+    def test_default_sprt_pair_cap_can_reach_plus_two_elo_h1_only_from_257_rounds(self):
+        self.assertEqual(minimum_rounds_for_h1(), 257)
+        upper = __import__("math").log((1 - 0.05) / 0.05)
+        self.assertLess(all_wins_sprt_llr(100), upper)
+        self.assertLess(all_wins_sprt_llr(256), upper)
+        self.assertGreaterEqual(all_wins_sprt_llr(257), upper)
+
     def test_sprt_parser_distinguishes_hypothesis_boundaries(self):
         self.assertEqual(parse_sprt_summary("LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h1_accepted")
         self.assertEqual(parse_sprt_summary("LLR: -3.00 (-3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h0_accepted")
@@ -174,8 +183,8 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_invalid_measurement_suppresses_any_sprt_strength_claim(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=False, smoke_test=False, decision_logic_changed=True, rounds=100),
@@ -184,11 +193,11 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_strength_summary_requires_valid_both_modes(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
-            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=100),
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=320),
             "candidate_h1_accepted_in_both_modes",
         )
     def test_sprt_parser_uses_last_summary_not_intermediate_summary(self):
@@ -206,8 +215,8 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_smoke_run_cannot_issue_strength_conclusion(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=True, decision_logic_changed=True, rounds=2),
@@ -216,8 +225,8 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_no_decision_logic_change_cannot_issue_strength_conclusion(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=False, rounds=100),
@@ -226,12 +235,32 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_small_manual_run_cannot_issue_strength_conclusion(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 2},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 2},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=2),
-            "not_evaluable_smoke_or_no_engine_change",
+            "not_evaluable_below_minimum_completed_rounds",
+        )
+
+    def test_sprt_boundary_before_twenty_completed_rounds_cannot_issue_strength_verdict(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 1},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 20},
+        }
+        self.assertEqual(
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=320),
+            "not_evaluable_below_minimum_completed_rounds",
+        )
+
+    def test_missing_completed_round_count_cannot_issue_strength_verdict(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+        }
+        self.assertEqual(
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=320),
+            "not_evaluable_below_minimum_completed_rounds",
         )
 
     def _write_valid_tournament(
@@ -765,6 +794,17 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             self.assertTrue(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "h1_accepted")
+            early_experiments = {
+                "fixed_nodes": {"sprt": result["sprt"], "rounds_completed": result["rounds_completed"]},
+                "fixed_time": {"sprt": result["sprt"], "rounds_completed": result["rounds_completed"]},
+            }
+            self.assertEqual(
+                summarize_strength_status(
+                    early_experiments, measurement_valid=True, smoke_test=False,
+                    decision_logic_changed=True, rounds=100,
+                ),
+                "not_evaluable_below_minimum_completed_rounds",
+            )
 
     def test_sprt_finish_reason_must_match_last_llr_decision(self):
         with tempfile.TemporaryDirectory() as temp:

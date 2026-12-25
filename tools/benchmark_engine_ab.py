@@ -55,6 +55,8 @@ OPENINGS = (
 )
 
 MAX_MOVES = 200
+MIN_STRENGTH_ROUNDS = 20
+SPRT_REGULARIZATION = 1e-3
 DEFAULT_BASELINE_SHA = "42e99cab2a90f3207ee4165577f9624491db5a9a"
 DEFAULT_OPENING_SEED = 20261214
 OPENING_VARIANTS_PER_FAMILY = 16
@@ -273,6 +275,82 @@ def build_fastchess_command(
         "-events", f"file={output_dir / 'events.ndjson'}", "info=true", "interval=250",
         "-log", f"file={output_dir / 'fastchess.log'}", "level=info", "append=false"])
     return command
+def _fastchess_logistic_mle(probabilities: list[float], target_score: float) -> list[float]:
+    """Mirror the three-outcome logistic MLE used by Fastchess."""
+    scores = (0.0, 0.5, 1.0)
+    if not 0.0 < target_score < 1.0:
+        raise ValueError("SPRT target score must be strictly between 0 and 1")
+
+    low = -1.0 / (scores[-1] - target_score) + 1e-12
+    high = -1.0 / (scores[0] - target_score) - 1e-12
+
+    def derivative(theta: float) -> float:
+        return sum(
+            probability * (score - target_score) /
+            (1.0 + theta * (score - target_score))
+            for score, probability in zip(scores, probabilities)
+        )
+
+    if derivative(low) <= 0.0 or derivative(high) >= 0.0:
+        raise ValueError("Could not bracket Fastchess logistic MLE")
+
+    for _ in range(256):
+        middle = (low + high) / 2.0
+        if derivative(middle) > 0.0:
+            low = middle
+        else:
+            high = middle
+
+    theta = (low + high) / 2.0
+    return [
+        probability / (1.0 + theta * (score - target_score))
+        for score, probability in zip(scores, probabilities)
+    ]
+
+
+def all_wins_sprt_llr(
+    rounds: int, *, elo0: float = 0.0, elo1: float = 2.0,
+    alpha: float = 0.05, beta: float = 0.05,
+) -> float:
+    """Return the Fastchess logistic LLR for an all-wins paired sample."""
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+        raise ValueError("rounds must be a positive integer")
+    if not elo0 < elo1:
+        raise ValueError("elo0 must be lower than elo1")
+    if not (0.0 < alpha < 1.0 and 0.0 < beta < 1.0 and alpha + beta < 1.0):
+        raise ValueError("alpha and beta must be in (0, 1) and sum to less than 1")
+
+    # Fastchess regularizes zero loss/draw counts to 1e-3. With -repeat,
+    # each paired opening round contains two games.
+    counts = (SPRT_REGULARIZATION, SPRT_REGULARIZATION, float(rounds * 2))
+    total = sum(counts)
+    probabilities = [count / total for count in counts]
+    score0 = 1.0 / (1.0 + 10.0 ** (-elo0 / 400.0))
+    score1 = 1.0 / (1.0 + 10.0 ** (-elo1 / 400.0))
+    mle0 = _fastchess_logistic_mle(probabilities, score0)
+    mle1 = _fastchess_logistic_mle(probabilities, score1)
+    return sum(
+        count * (math.log(p1) - math.log(p0))
+        for count, p0, p1 in zip(counts, mle0, mle1)
+    )
+
+
+def minimum_rounds_for_h1(
+    *, elo0: float = 0.0, elo1: float = 2.0,
+    alpha: float = 0.05, beta: float = 0.05, max_rounds: int = 320,
+) -> int:
+    """Find the smallest cap where an all-wins result can reach the H1 bound."""
+    if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
+        raise ValueError("max_rounds must be a positive integer")
+    upper_bound = math.log((1.0 - beta) / alpha)
+    for rounds in range(1, max_rounds + 1):
+        if all_wins_sprt_llr(
+            rounds, elo0=elo0, elo1=elo1, alpha=alpha, beta=beta
+        ) >= upper_bound:
+            return rounds
+    return max_rounds + 1
+
+
 def parse_sprt_summary(stdout: str) -> dict[str, object]:
     """Parse every standalone LLR summary and use the last one emitted by Fastchess."""
     matches: list[tuple[int, re.Match[str], str]] = []
@@ -319,13 +397,27 @@ def summarize_strength_status(
     decision_logic_changed: bool,
     rounds: int,
 ) -> str:
-    """Strength inference requires valid matches, non-smoke sampling and engine decision changes."""
+    """Issue a strength conclusion only after the minimum completed paired sample."""
     if not measurement_valid:
         return "not_evaluable_invalid_measurement"
-    if smoke_test or rounds < 20 or not decision_logic_changed:
+    if smoke_test or not decision_logic_changed:
         return "not_evaluable_smoke_or_no_engine_change"
     if set(experiments) != {"fixed_nodes", "fixed_time"}:
         return "inconclusive_or_unavailable"
+    completed_by_mode = {
+        mode: experiments[mode].get("rounds_completed")
+        for mode in ("fixed_nodes", "fixed_time")
+    }
+    if (
+        rounds < MIN_STRENGTH_ROUNDS
+        or any(
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < MIN_STRENGTH_ROUNDS
+            for value in completed_by_mode.values()
+        )
+    ):
+        return "not_evaluable_below_minimum_completed_rounds"
     decisions = [experiments[mode].get("sprt", {}).get("decision", "unavailable")
                  for mode in ("fixed_nodes", "fixed_time")]
     if all(decision == "h1_accepted" for decision in decisions):
@@ -815,7 +907,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Full baseline SHA (defaults to PR #23 head)")
     parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
-    parser.add_argument("--rounds", type=int, default=100, help="Maximum paired opening rounds")
+    parser.add_argument("--rounds", type=int, default=320, help="Maximum paired opening rounds; must make H1 reachable in the all-wins best case")
     parser.add_argument("--nodes-per-move", type=int, default=100_000)
     parser.add_argument("--time-control", default="10+1", help="Fastchess time control; 10+1 gives the Python engine more time to complete a scored search iteration")
     parser.add_argument("--hash-mb", type=int, default=32)
@@ -858,8 +950,18 @@ def main() -> int:
             raise ValueError("--time-control must use Fastchess M+S syntax, e.g. 10+0.1")
         if args.elo0 >= args.elo1:
             raise ValueError("--elo0 must be lower than --elo1")
-        if not (0 < args.alpha < 1 and 0 < args.beta < 1):
-            raise ValueError("--alpha and --beta must be strictly between 0 and 1")
+        if not (0 < args.alpha < 1 and 0 < args.beta < 1 and args.alpha + args.beta < 1):
+            raise ValueError("--alpha and --beta must be in (0, 1) and sum to less than 1")
+        minimum_h1_rounds = minimum_rounds_for_h1(
+            elo0=args.elo0, elo1=args.elo1, alpha=args.alpha, beta=args.beta,
+            max_rounds=len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY,
+        )
+        if args.rounds < minimum_h1_rounds:
+            raise ValueError(
+                f"--rounds must be at least {minimum_h1_rounds}: at {args.elo0:g}/"
+                f"{args.elo1:g} Elo with alpha={args.alpha:g}, beta={args.beta:g}, "
+                "the cap cannot reach the H1 boundary even if every game is a win"
+            )
         if args.timeout_minutes < 1 or args.timeout_minutes > 150:
             raise ValueError("--timeout-minutes must be in [1, 150]")
         if args.opening_seed < 0 or args.opening_seed > 2**63 - 1:
@@ -931,7 +1033,12 @@ def main() -> int:
             "engine_order": ["candidate", "baseline"],
             "rounds_per_experiment": args.rounds,
             "smoke_test": args.smoke_test,
-            "minimum_rounds_for_strength_evaluation": 20,
+            "minimum_completed_rounds_for_strength_evaluation": MIN_STRENGTH_ROUNDS,
+            "minimum_scheduled_rounds_for_h1_reachability": minimum_h1_rounds,
+            "all_wins_h1_reachability_llr_at_scheduled_rounds": all_wins_sprt_llr(
+                args.rounds, elo0=args.elo0, elo1=args.elo1,
+                alpha=args.alpha, beta=args.beta,
+            ),
             "games_per_round": 2,
             "color_swap": "Fastchess default paired repeat; -noswap is not set",
             "concurrency": 1,
@@ -1017,13 +1124,21 @@ def main() -> int:
     experiments = report.get("experiments", {})
     all_valid = len(experiments) == 2 and all(bool(item.get("measurement_valid")) for item in experiments.values())
     decision_logic_changed_flag = bool(decision_changed)
+    completed_rounds_by_mode = {
+        mode: int(experiments[mode].get("rounds_completed", 0))
+        for mode in ("fixed_nodes", "fixed_time")
+        if mode in experiments
+    }
+    report["completed_rounds_by_mode"] = completed_rounds_by_mode
     strength_exclusion_reasons: list[str] = []
     if not all_valid:
         strength_exclusion_reasons.append("invalid_or_incomplete_match_evidence")
     if args.smoke_test:
         strength_exclusion_reasons.append("smoke_test_run")
-    if args.rounds < 20:
-        strength_exclusion_reasons.append("rounds_below_20")
+    if set(completed_rounds_by_mode) != {"fixed_nodes", "fixed_time"}:
+        strength_exclusion_reasons.append("both_resource_modes_required")
+    elif any(value < MIN_STRENGTH_ROUNDS for value in completed_rounds_by_mode.values()):
+        strength_exclusion_reasons.append("minimum_completed_rounds_not_met")
     if not decision_logic_changed_flag:
         strength_exclusion_reasons.append("no_engine_decision_logic_files_changed")
     strength_eligible = all_valid and not strength_exclusion_reasons
