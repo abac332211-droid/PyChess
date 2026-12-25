@@ -242,7 +242,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=2),
-            "not_evaluable_below_minimum_completed_rounds",
+            "not_evaluable_below_h1_reachability_floor",
         )
 
     def test_early_h1_boundary_below_pentanomial_floor_cannot_issue_strength_verdict(self):
@@ -252,7 +252,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
-            "not_evaluable_below_minimum_completed_rounds",
+            "not_evaluable_below_h1_reachability_floor",
         )
 
     def test_missing_completed_round_count_cannot_issue_strength_verdict(self):
@@ -262,7 +262,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
-            "not_evaluable_below_minimum_completed_rounds",
+            "not_evaluable_below_h1_reachability_floor",
         )
 
     def _write_valid_tournament(
