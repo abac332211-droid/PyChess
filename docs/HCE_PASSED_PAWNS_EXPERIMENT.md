@@ -73,3 +73,20 @@ A subsequent validation on the current PR head completed after the earlier Andro
 The seven-entry passed-pawn table remains unchanged. Index 6 remains unreachable by a legal unpromoted pawn (maximum legal advancement index is 5); its tests are synthetic defensive coverage. No HCE values were changed in response to these CI results.
 
 **Decision:** the previously incomplete CI gate is now green on PR head `f691d701744c0a470a898e4810e9ad1f89f8751d` for Python, Browser, Android and the listed search/Quiescence validation jobs. The HCE acceptance gate is still not complete: no Fixed Nodes/Fixed Time Fastchess match for the passed-pawn candidate has been run, so there is no supported HCE Elo or playing-strength conclusion. Keep this PR unmerged and the HCE values unchanged pending that isolated strength evidence.
+
+## Depth-8 full-search A/B raw-result review — 2026-12-25
+
+Artifact `17828488946` from workflow run `51734053114` was downloaded and parsed. Its embedded benchmark source SHA is `ffe59d754ad66c41cda6c934379445ef3681763d`, the GitHub pull-request merge ref combining candidate `f691d701744c0a470a898e4810e9ad1f89f8751d` with base `93b708047d84b58118b005876bbdef5f407c919a`. This is not the later documentation-only branch head; the engine code under test is the PR candidate code.
+
+Configuration: Python 3.12.16; Intel Xeon Platinum 8370C; one thread; 32 MB hash; single-PV; fresh process and transposition table per trial; identical FEN per paired Legacy/Reused trial; three repetitions per mode and position; requested depth 8.
+
+| Position | Legacy median time | Reused median time | Time reduction | Legacy median NPS | Reused median NPS | NPS increase |
+|---|---:|---:|---:|---:|---:|---:|
+| Opening start | 5.47945 s | 5.14969 s | 6.02% | 11,887.51 | 12,648.72 | 6.40% |
+| Kiwipete middlegame | 152.04251 s | 140.52278 s | 7.58% | 8,243.50 | 8,919.28 | 8.20% |
+
+All 12/12 requested-depth trials completed; all 6/6 paired comparisons completed at the same depth. Best move, score, PV and node count matched in every pair; settings mismatches, functional mismatches, invalid trials and warm-up errors were all zero. Median RSS was approximately 46.5 MiB in both paths.
+
+**Interpretation:** this supports a measured speed improvement for the reused-quiescence search path on these two fixed positions, with identical search outputs. It is a small fixed-position performance sample, not a general benchmark guarantee, not a playing-strength tournament, and not evidence of any HCE Passed Pawns Elo effect. It must not be used to alter the passed-pawn bonus table.
+
+The separate Passed Pawns strength gate remains pending: no Fixed Nodes/Fixed Time Fastchess tournament has yet been run for base `93b708047d84b58118b005876bbdef5f407c919a` versus the exact PR candidate. Keep all HCE values unchanged and do not merge pending paired-match evidence.
