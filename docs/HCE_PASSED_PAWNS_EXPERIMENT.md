@@ -38,6 +38,8 @@ The static-evaluation guard is raised to 98,000 cp. The conservative component b
 
 ## Known model limitations
 
+**Reachability note:** the current seven-entry bonus table has an index that no legal unpromoted pawn can reach. With the board representation used here, White reaches index 6 only on row 0 (rank 8), and Black reaches index 6 only on row 7 (rank 1); both are promotion ranks, where a legal move must promote the pawn. The index-6 test cases therefore exercise synthetic, illegal board arrays rather than legal chess positions. The maximum reachable index for a legal passer is 5. The table/value policy is left unchanged pending an explicit decision on whether index 6 is intended only as defensive handling for invalid positions or whether the schedule should be reduced/reindexed.
+
 This first isolated term does not yet model the king's distance to the promotion square, blockade by pieces other than pawns, friendly pawn support, connected passers, or pawn races. Those are separate candidate components and must not be bundled into this experiment.
 
 ## Acceptance protocol
