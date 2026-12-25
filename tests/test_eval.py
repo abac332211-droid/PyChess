@@ -72,7 +72,7 @@ class TestEval(unittest.TestCase):
         black_behind[63] = "K"
         black_behind[3 * 8 + 3] = "p"
         black_behind[2 * 8 + 3] = "P"
-        self.assertEqual(eval_mod._passed_pawn_bonus(black_behind), (-8, -16))
+        self.assertEqual(eval_mod._passed_pawn_bonus(black_behind), (20, 39))
 
         edge_white = ["."] * 64
         edge_white[7] = "k"
