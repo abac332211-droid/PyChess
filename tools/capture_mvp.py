@@ -1054,6 +1054,17 @@ def main():
             print("[browser-evidence] live UCI serialization and toggle isolation", flush=True)
             # Disabling piece study during a live whole-position UCI search
             # must not abort that independent request.
+            # The serial-search check above already completed this position at
+            # depth 8. Select a different depth and wait for its result before
+            # installing the interceptor; selecting 8 again would be a no-op
+            # and would leave no fresh full-position request to hold.
+            page.locator("#depth").select_option("7")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && " +
+                "s.bestMoveResult.requestedDepth === 7; }",
+                timeout=120000,
+            )
             page.evaluate("""() => {
               const original = window.fetch.bind(window);
               window.__toggleIsolation = {
