@@ -83,6 +83,9 @@ for raw in sys.stdin:
                 (mode == "first_ignore_then_success" and starts == 1)
             )
             if slow_this:
+                # Emit UCI progress before holding the search so tests can
+                # distinguish real search output from a dispatched "go".
+                emit(f"info depth 1 multipv 1 score cp {30 - 1} pv e2e4")
                 while not stop_event.is_set() and not os.path.exists(release_path):
                     time.sleep(0.005)
             else:
@@ -238,6 +241,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         )
         thread.start()
         self.wait_for_log("CMD:go depth 1")
+        self.wait_for_log("OUT:info depth 1 multipv 1 score cp 29 pv e2e4")
         deadline = time.monotonic() + 1.0
         phase = None
         while time.monotonic() < deadline:

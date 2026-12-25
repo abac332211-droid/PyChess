@@ -346,7 +346,7 @@ class EngineBridge:
         self.state_lock = threading.Lock()
         self.generation = 0
         self.busy = False
-        # UCI lifecycle: idle -> starting -> searching -> synchronizing -> idle.
+        # UCI lifecycle: idle -> starting -> awaiting_info -> searching -> synchronizing -> idle.
         self.search_phase = "idle"
         self.reader_thread = None
         self._session_counter = 0
@@ -676,10 +676,11 @@ class EngineBridge:
                     search_started_at = time.monotonic()
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
-                    # Set only after the complete go command reached this UCI pipe.
+                    # The go command was flushed; wait for actual UCI output before
+                    # reporting that the engine has entered its search phase.
                     with self.state_lock:
                         if self.session is session and self.active_search_id == expected_token:
-                            self.search_phase = "searching"
+                            self.search_phase = "awaiting_info"
 
                 # Keep each depth's MultiPV lines together. Never combine an
                 # updated line from depth d with another line from depth d-1.
@@ -717,6 +718,10 @@ class EngineBridge:
                         line = self._next_line(session, min(remaining, 0.10))
                     except TimeoutError:
                         continue
+                    if line.startswith("info "):
+                        with self.state_lock:
+                            if self.active_search_id == expected_token and self.search_phase == "awaiting_info":
+                                self.search_phase = "searching"
                     if line == "info string pychess-root-tablebase":
                         root_tablebase = True
                     elif line.startswith("info "):
