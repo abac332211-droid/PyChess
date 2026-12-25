@@ -38,16 +38,17 @@ jobs:
     env:
       BASELINE_SHA: 4d6c19a78d00b71edcbed1f3898df10c04a67631
       CANDIDATE_SHA: 95bb9f9b410936c8c9e6b946f543bb3a00e92faf
+      HARNESS_SHA: ${{ github.sha }}
       ROUNDS: ${{ inputs.rounds }}
       NODES_PER_MOVE: ${{ inputs.nodes_per_move }}
       TIME_CONTROL: ${{ inputs.time_control }}
       OPENING_SEED: ${{ inputs.opening_seed }}
       ELO1: 2
     steps:
-      - name: Check out the exact SEARCH-61 candidate
+      - name: Check out the pinned benchmark harness revision
         uses: actions/checkout@v4
         with:
-          ref: 95bb9f9b410936c8c9e6b946f543bb3a00e92faf
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Set up Python 3.12
@@ -66,8 +67,10 @@ jobs:
           [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
           [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( 10#$OPENING_SEED <= 9223372036854775807 ))
           [[ "$ELO1" == "2" ]]
-          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
           git cat-file -e "$BASELINE_SHA^{commit}"
+          git cat-file -e "$CANDIDATE_SHA^{commit}"
+          git merge-base --is-ancestor "$CANDIDATE_SHA" "$HARNESS_SHA"
           git merge-base --is-ancestor "$BASELINE_SHA" "$CANDIDATE_SHA"
           test "$(git rev-list --count "$BASELINE_SHA..$CANDIDATE_SHA")" = "1"
           changed="$(git diff --name-only "$BASELINE_SHA" "$CANDIDATE_SHA" | sort)"
@@ -109,6 +112,7 @@ jobs:
           python tools/benchmark_engine_ab.py \
             --baseline-sha "$BASELINE_SHA" \
             --candidate-sha "$CANDIDATE_SHA" \
+            --harness-sha "$HARNESS_SHA" \
             --fastchess "$FASTCHESS" \
             --rounds "$ROUNDS" \
             --nodes-per-move "$NODES_PER_MOVE" \

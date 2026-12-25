@@ -18,6 +18,8 @@ from tools.benchmark_engine_ab import (
     build_fastchess_command,
     build_opening_epd,
     remove_engine_worktrees,
+    validate_harness_checkout,
+    summarize_opening_strata,
     is_valid_maxmoves_adjudication,
     parse_sprt_summary,
     all_wins_sprt_llr,
@@ -42,6 +44,12 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_baseline_defaults_to_integrated_pr23_head(self):
         self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
+
+    def test_harness_checkout_is_pinned_separately_from_engine_candidate(self):
+        sha = "a" * 40
+        self.assertEqual(validate_harness_checkout(sha, sha), sha)
+        with self.assertRaisesRegex(ValueError, "Benchmark harness checkout mismatch"):
+            validate_harness_checkout("a" * 40, "b" * 40)
 
     def test_both_engine_revisions_use_clean_exact_sha_worktrees(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -375,6 +383,39 @@ class TestEngineABBenchmark(unittest.TestCase):
         (directory / "games.pgn").write_text("\n".join(pgn_blocks), encoding="utf-8")
         if warning:
             (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
+
+
+    def test_candidate_color_wdl_and_pentanomial_bins_are_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=2)
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertEqual(result["candidate_game_wdl"], {"wins": 0, "draws": 4, "losses": 0})
+            self.assertEqual(result["candidate_draw_rate"], 1.0)
+            self.assertEqual(result["candidate_color_wdl"]["white"]["draws"], 2)
+            self.assertEqual(result["candidate_color_wdl"]["black"]["draws"], 2)
+            self.assertEqual(result["pentanomial_counts"]["WL_DD"], 2)
+            self.assertEqual(sum(result["pentanomial_counts"].values()), 2)
+            self.assertEqual(len(result["pair_results"]), 2)
+
+    def test_opening_stratification_reports_family_and_order_quartiles(self):
+        pair_results = [
+            {"round": i, "start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+             "candidate_pair_score": 0.5, "pentanomial_bin": "WL_DD"}
+            for i in range(1, 5)
+        ]
+        metadata = [{
+            "fastchess_start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+            "opening_family": "test-family",
+        }]
+        result = summarize_opening_strata(pair_results, metadata)
+        self.assertEqual(result["by_opening_family"]["test-family"]["pairs"], 4)
+        self.assertEqual(result["by_randomized_order_quartile"]["Q1"]["pairs"], 1)
+        self.assertEqual(result["by_randomized_order_quartile"]["Q4"]["pairs"], 1)
+        self.assertEqual(result["unmatched_pair_count"], 0)
 
     def test_rounds_completed_counts_only_pairs_with_both_finished_games(self):
         with tempfile.TemporaryDirectory() as temp:

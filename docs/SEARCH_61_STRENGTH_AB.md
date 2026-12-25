@@ -27,7 +27,7 @@ Both experiments run:
 - An H1 finish reported below 513 completed pairs or an H0 finish below 511 completed pairs is rejected as inconsistent with the pinned Fastchess statistic. H0 can therefore be accepted two pairs earlier than H1, but neither boundary is accepted below its own reachability floor.
 - The 511/513 thresholds are mathematical reachability floors under the extreme all-losses/all-wins outcomes, not power guarantees. A 640-round run can still finish inconclusive; it must never be described as proof of a strength change unless the SPRT decision is accepted.
 
-The runner validates Fastchess NDJSON events and PGN against legal move replay, verifies color-swapped opening pairs, and retains raw logs and match evidence. A valid completed experiment can still be statistically inconclusive.
+The runner validates Fastchess NDJSON events and PGN against legal move replay, verifies color-swapped opening pairs, and retains raw logs and match evidence. The report also records candidate W/D/L and draw rate, W/D/L split by candidate color, pentanomial-bin counts, stopping pair/time, opening-family strata, and randomized-order quartiles. A valid completed experiment can still be statistically inconclusive.
 
 ## Interpretation
 
@@ -39,4 +39,4 @@ The runner validates Fastchess NDJSON events and PGN against legal move replay, 
 
 ## Execution
 
-After this PR is merged, open Actions → **PyChess SEARCH-61 equal-resource playing-strength A/B** → Run workflow. Keep the default 640 paired rounds. The workflow is manual by design; creating this PR does not start matches. The harness explicitly requests pentanomial reporting, so its reachability calculation and Fastchess's live SPRT use the same paired statistic. The harness independently rejects a round cap that cannot reach the H1 boundary even in the all-wins best case, and it refuses H0/H1 conclusions before the corresponding calculated pentanomial reachability floor is met (511 for H0, 513 for H1). A completed run that does not cross the SPRT boundary remains inconclusive.
+The dedicated workflow remains manual for post-merge reruns. PR #74 also adds a guarded job to the established pull-request CI workflow; it runs only for PR number 74, after Python/browser validation, and checks out the current harness revision separately from the exact baseline and candidate engine commits. This permits the current harness to execute the pinned SEARCH-61 pair before PR #74 is merged. The harness SHA and script checksum are retained in the report. Keep the default 640 paired rounds. A completed run that does not cross the SPRT boundary remains inconclusive.

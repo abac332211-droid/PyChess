@@ -106,6 +106,17 @@ def validate_sha(value: str) -> str:
     return value
 
 
+def validate_harness_checkout(expected_sha: str, checked_out_sha: str) -> str:
+    """Pin the benchmark harness independently from the two engine revisions."""
+    validate_sha(expected_sha)
+    validate_sha(checked_out_sha)
+    if expected_sha != checked_out_sha:
+        raise ValueError(
+            f"Benchmark harness checkout mismatch: HEAD={checked_out_sha}, expected {expected_sha}"
+        )
+    return checked_out_sha
+
+
 def resolve_commit(value: str) -> str:
     validate_sha(value)
     resolved = _run_git("rev-parse", "--verify", f"{value}^{{commit}}")
@@ -157,6 +168,11 @@ def remove_engine_worktrees(
     except (OSError, subprocess.CalledProcessError) as exc:
         warnings.append(f"Could not prune Git worktree metadata: {exc}")
     return warnings
+
+
+def _canonical_fastchess_fen(fen: str) -> str:
+    """Normalize a FEN to Fastchess's legal-en-passant event representation."""
+    return chess.Board(fen).fen(en_passant="legal")
 
 
 def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list[dict[str, object]]]:
@@ -219,6 +235,7 @@ def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list
                     "opening_moves_uci": list(moves),
                     "variant_moves_uci": extra_moves,
                     "fen": fen,
+                    "fastchess_start_fen": board.fen(en_passant="legal"),
                     "epd": epd,
                 })
                 accepted = True
@@ -677,6 +694,137 @@ def validate_replayed_game_outcome(
     )
     return errors
 
+
+def _candidate_game_outcome(
+    started: dict[str, object], finished: dict[str, object],
+) -> tuple[str, str] | None:
+    """Return (candidate color, candidate W/D/L) from Fastchess's White result."""
+    white, black = started.get("white"), started.get("black")
+    result = finished.get("result")
+    if white == "PyChess-candidate":
+        color = "white"
+        outcome = {"1-0": "W", "0-1": "L", "1/2-1/2": "D"}.get(result)
+    elif black == "PyChess-candidate":
+        color = "black"
+        outcome = {"1-0": "L", "0-1": "W", "1/2-1/2": "D"}.get(result)
+    else:
+        return None
+    return (color, outcome) if outcome is not None else None
+
+
+def summarize_paired_results(
+    completed_rounds: dict[int, list[dict[str, object]]],
+    starts_by_id: dict[int, dict[str, object]],
+    finishes_by_id: dict[int, dict[str, object]],
+) -> dict[str, object]:
+    """Summarize candidate W/D/L, color split, and Fastchess pentanomial bins."""
+    game_wdl = {key: 0 for key in ("wins", "draws", "losses")}
+    color_wdl = {
+        color: {key: 0 for key in ("wins", "draws", "losses")}
+        for color in ("white", "black")
+    }
+    outcome_keys = {"W": "wins", "D": "draws", "L": "losses"}
+    for game_id, started in starts_by_id.items():
+        finished = finishes_by_id.get(game_id)
+        if finished is None:
+            continue
+        candidate_result = _candidate_game_outcome(started, finished)
+        if candidate_result is None:
+            continue
+        color, outcome = candidate_result
+        game_wdl[outcome_keys[outcome]] += 1
+        color_wdl[color][outcome_keys[outcome]] += 1
+
+    penta_counts = {key: 0 for key in ("LL", "LD", "WL_DD", "WD", "WW")}
+    pair_results: list[dict[str, object]] = []
+    score = {"L": 0.0, "D": 0.5, "W": 1.0}
+    category_by_score = {0.0: "LL", 0.25: "LD", 0.5: "WL_DD", 0.75: "WD", 1.0: "WW"}
+    for round_number, pair in sorted(completed_rounds.items()):
+        outcomes_by_color: dict[str, str] = {}
+        for started in pair:
+            game_id = started.get("game")
+            if not isinstance(game_id, int):
+                continue
+            finished = finishes_by_id.get(game_id)
+            if finished is None:
+                continue
+            candidate_result = _candidate_game_outcome(started, finished)
+            if candidate_result is None:
+                continue
+            color, outcome = candidate_result
+            if color in outcomes_by_color:
+                continue
+            outcomes_by_color[color] = outcome
+        if set(outcomes_by_color) != {"white", "black"}:
+            continue
+        pair_score = (score[outcomes_by_color["white"]] + score[outcomes_by_color["black"]]) / 2.0
+        category = category_by_score[pair_score]
+        penta_counts[category] += 1
+        pair_results.append({
+            "round": round_number,
+            "start_fen": pair[0].get("start_fen"),
+            "candidate_white": outcomes_by_color["white"],
+            "candidate_black": outcomes_by_color["black"],
+            "pentanomial_bin": category,
+            "candidate_pair_score": pair_score,
+        })
+    total_games = sum(game_wdl.values())
+    candidate_points = game_wdl["wins"] + 0.5 * game_wdl["draws"]
+    return {
+        "candidate_game_wdl": game_wdl,
+        "candidate_color_wdl": color_wdl,
+        "candidate_draw_rate": game_wdl["draws"] / total_games if total_games else None,
+        "candidate_game_score_pct": 100.0 * candidate_points / total_games if total_games else None,
+        "pentanomial_counts": penta_counts,
+        "pair_results": pair_results,
+    }
+
+
+def summarize_opening_strata(
+    pair_results: list[dict[str, object]], opening_metadata: list[dict[str, object]],
+) -> dict[str, object]:
+    """Report per-family and randomized-order quartile outcomes for bias checks."""
+    family_by_fen = {
+        _canonical_fastchess_fen(str(item["fastchess_start_fen"])): str(item["opening_family"])
+        for item in opening_metadata
+    }
+    grouped: dict[str, list[dict[str, object]]] = {}
+    for pair in pair_results:
+        fen = pair.get("start_fen")
+        try:
+            family = family_by_fen.get(_canonical_fastchess_fen(str(fen)), "unmatched")
+        except (TypeError, ValueError):
+            family = "unmatched"
+        grouped.setdefault(family, []).append(pair)
+
+    def summarize(items: list[dict[str, object]]) -> dict[str, object]:
+        counts = {key: 0 for key in ("LL", "LD", "WL_DD", "WD", "WW")}
+        for item in items:
+            category = item.get("pentanomial_bin")
+            if category in counts:
+                counts[category] += 1
+        score_total = sum(float(item.get("candidate_pair_score", 0.0)) for item in items)
+        return {
+            "pairs": len(items),
+            "candidate_score_pct": 100.0 * score_total / len(items) if items else None,
+            "pentanomial_counts": counts,
+        }
+
+    ordered = sorted(pair_results, key=lambda item: int(item["round"]))
+    quartiles: dict[str, object] = {}
+    for index in range(4):
+        chunk = [
+            item for position, item in enumerate(ordered)
+            if min(3, position * 4 // max(1, len(ordered))) == index
+        ]
+        quartiles[f"Q{index + 1}"] = summarize(chunk)
+    return {
+        "by_opening_family": {family: summarize(items) for family, items in sorted(grouped.items())},
+        "by_randomized_order_quartile": quartiles,
+        "unmatched_pair_count": len(grouped.get("unmatched", [])),
+    }
+
+
 def validate_fastchess_result(
     output_dir: Path, *, returncode: int | None, stdout: str, stderr: str,
     minimum_h1_rounds: int | None = None, minimum_h0_rounds: int | None = None,
@@ -923,6 +1071,7 @@ def validate_fastchess_result(
             and pgn_moves == event_moves
         ):
             errors.extend(validate_replayed_game_outcome(replay_board, finished, game_id))
+    pair_metrics = summarize_paired_results(completed_rounds, starts_by_id, finishes_by_id)
     sprt = parse_sprt_summary(stdout)
     sprt["tournament_finish_reason"] = finish_reason
     expected_sprt_decision = {"sprt_h0": "h0_accepted", "sprt_h1": "h1_accepted"}.get(finish_reason)
@@ -958,6 +1107,7 @@ def validate_fastchess_result(
         "games_finished": len(finishes),
         "scheduled_games": total_games,
         "rounds_completed": len(completed_rounds),
+        **pair_metrics,
         "game_results": {str(game_id): event.get("result") for game_id, event in finishes_by_id.items()},
         "game_terminations": {str(game_id): event.get("termination") for game_id, event in finishes_by_id.items()},
         "move_counts": {str(game_id): len(moves_by_game.get(game_id, [])) for game_id in starts_by_id},
@@ -1007,7 +1157,11 @@ def run_experiment(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Full baseline SHA (defaults to PR #23 head)")
-    parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
+    parser.add_argument("--candidate-sha", required=True, help="Full SHA of the candidate engine commit")
+    parser.add_argument(
+        "--harness-sha", default=None,
+        help="Full SHA of the checkout containing this benchmark harness (defaults to current HEAD)",
+    )
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
     parser.add_argument("--rounds", type=int, default=640, help="Maximum paired opening rounds; must make H1 reachable in the all-wins best case")
     parser.add_argument("--nodes-per-move", type=int, default=100_000)
@@ -1032,11 +1186,7 @@ def main() -> int:
         if baseline_sha == candidate_sha:
             raise ValueError("Baseline and candidate commits must be different")
         checked_out_sha = _run_git("rev-parse", "HEAD")
-        if checked_out_sha != candidate_sha:
-            raise ValueError(
-                f"Candidate SHA must equal checked-out HEAD: HEAD={checked_out_sha}, "
-                f"candidate={candidate_sha}"
-            )
+        harness_sha = validate_harness_checkout(args.harness_sha or checked_out_sha, checked_out_sha)
         # Workflow downloads and output directories may be untracked in the
         # orchestration checkout. Engine processes run only from clean, pinned
         # worktrees below, so those files cannot contaminate either revision.
@@ -1103,7 +1253,9 @@ def main() -> int:
         "repository": _run_git("remote", "get-url", "origin"),
         "baseline_sha": baseline_sha,
         "candidate_sha": candidate_sha,
+        "harness_sha": harness_sha,
         "checked_out_sha": checked_out_sha,
+        "harness_script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "changed_files": changed_files,
         "strength_related_files_changed": relevant_changed,
         "decision_logic_files_changed": decision_changed,
@@ -1140,6 +1292,7 @@ def main() -> int:
             "variants_per_family": OPENING_VARIANTS_PER_FAMILY,
             "engine_order": ["candidate", "baseline"],
             "rounds_per_experiment": args.rounds,
+            "games_scheduled_per_experiment": args.rounds * 2,
             "smoke_test": args.smoke_test,
             "minimum_completed_rounds_for_h1_acceptance": minimum_h1_rounds,
             "minimum_completed_rounds_for_h0_acceptance": minimum_h0_rounds,
@@ -1227,6 +1380,9 @@ def main() -> int:
                     )
                     result["decision_logic_changed"] = (
                         report["decision_logic_sha256"]["baseline"] != report["decision_logic_sha256"]["candidate"]
+                    )
+                    result["opening_stratification"] = summarize_opening_strata(
+                        result.get("pair_results", []), opening_metadata
                     )
                     report["experiments"][mode] = result
                     if not result.get("measurement_valid"):
