@@ -7,6 +7,11 @@ on:
       - integration/search-depth-opponent-calibration-2026-12-16
   workflow_dispatch:
     inputs:
+      authorize_benchmarks:
+        description: Explicitly authorize opponent tuning match measurements
+        required: true
+        type: boolean
+        default: false
       stage:
         description: Run the independent holdout confirmation (or choose an exploratory stage)
         required: true
@@ -48,7 +53,7 @@ permissions:
 
 jobs:
   level-2-exploration:
-    if: github.event_name == 'push' || inputs.stage == 'explore-l2'
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true && inputs.stage == 'explore-l2' && (github.ref == 'refs/heads/ops/opponent-level-tuning-protocol-2026-12-16' || github.ref == 'refs/heads/integration/search-depth-opponent-calibration-2026-12-16')
     name: Level 2 candidate loss window ${{ matrix.max_loss_cp }} cp
     strategy:
       fail-fast: false
@@ -78,7 +83,7 @@ jobs:
           retention-days: 30
 
   manual-exploration:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage != 'explore-l2' && inputs.stage != 'confirm'
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true && inputs.stage != 'explore-l2' && inputs.stage != 'confirm' && (github.ref == 'refs/heads/ops/opponent-level-tuning-protocol-2026-12-16' || github.ref == 'refs/heads/integration/search-depth-opponent-calibration-2026-12-16')
     name: Manual ${{ inputs.stage }} candidate
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -110,7 +115,7 @@ jobs:
           retention-days: 30
 
   independent-confirmation:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'confirm'
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true && inputs.stage == 'confirm' && (github.ref == 'refs/heads/ops/opponent-level-tuning-protocol-2026-12-16' || github.ref == 'refs/heads/integration/search-depth-opponent-calibration-2026-12-16')
     name: Independent confirmation ${{ matrix.pair }}
     strategy:
       fail-fast: false
