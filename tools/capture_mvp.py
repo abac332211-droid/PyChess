@@ -59,6 +59,8 @@ def install_uci_search_observer(page):
           requestId: request && request.requestId,
           clientIdPresent: Boolean(request && request.clientId),
           healthSamples: healthSamples.slice(-20),
+          httpResponse: state.httpResponse || null,
+          httpError: state.httpError || null,
           snapshot: window.__PYCHESS_TEST__ ? window.__PYCHESS_TEST__.snapshot() : null
         });
         const fail = (stage, message) => {
@@ -102,9 +104,12 @@ def install_uci_search_observer(page):
           } finally {
             window.clearTimeout(timer);
           }
-          if (health && health.searchPhase === "searching") {
+          if (health && health.searchBusy === true &&
+              (health.searchPhase === "awaiting_info" ||
+               health.searchPhase === "searching")) {
             const snapshot = window.__PYCHESS_TEST__.snapshot();
             if (health.searchBusy !== true ||
+                !["awaiting_info", "searching"].includes(health.searchPhase) ||
                 snapshot.activeAnalysisKind !== expectedKind ||
                 snapshot.busy !== true ||
                 String(snapshot.activeRequestId) !== String(request.requestId)) {
@@ -124,7 +129,7 @@ def install_uci_search_observer(page):
           }
           await new Promise(resolve => window.setTimeout(resolve, 25));
         }
-        fail("search-start-timeout", "UCI did not reach searchPhase=searching within 20 seconds");
+        fail("search-start-timeout", "UCI did not enter an active search phase within 20 seconds");
       };
     }""")
 
@@ -1204,11 +1209,25 @@ def main():
 
             # Reverse isolation: disable whole-position analysis while the
             # selected-piece UCI search is actively running.
+            # Use a fresh, higher-branching legal position so a warmed TT cannot
+            # collapse the repeated two-move pawn search before health polling.
+            reverse_fen = "4k3/8/8/8/3R4/8/8/4K3 w - - 0 1"
+            page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                reverse_fen,
+            )
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.selected === 'd4' && s.legalMoves.length >= 10; }",
+                timeout=15000,
+            )
             page.locator("#depth").select_option("8")
             page.evaluate("""() => {
               const original = window.fetch.bind(window);
               window.__reverseIsolation = {
-                original, paths: [], captured: false, engineBusy: false, release: null
+                original, paths: [], captured: false, engineBusy: false, release: null,
+                httpResponse: null, httpError: null
               };
               window.fetch = async (...args) => {
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
@@ -1216,6 +1235,13 @@ def main():
                   window.__reverseIsolation.paths.push('study');
                   const pending = original(...args);
                   if (!window.__reverseIsolation.captured) {
+                    pending.then(response => {
+                      window.__reverseIsolation.httpResponse = {
+                        status: response.status, ok: response.ok
+                      };
+                    }).catch(error => {
+                      window.__reverseIsolation.httpError = String(error);
+                    });
                     await window.__waitForUciSearch(original, window.__reverseIsolation, "study", args[1]);
                     window.__reverseIsolation.captured = true;
                     await new Promise(resolve => { window.__reverseIsolation.release = resolve; });
