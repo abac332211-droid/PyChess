@@ -110,5 +110,12 @@ class BenchmarkAuthorizationWorkflowTests(unittest.TestCase):
             self.assert_job_is_authorized(source, job)
 
 
+    def test_search_depth_benchmark_cannot_cancel_running_measurements(self) -> None:
+        source = workflow_text("search-depth-benchmark.yml")
+        self.assertIn("  cancel-in-progress: false", source)
+        self.assertNotIn("  cancel-in-progress: true", source)
+
+
+
 if __name__ == "__main__":
     unittest.main()
