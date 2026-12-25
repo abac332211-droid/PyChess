@@ -21,7 +21,9 @@ from tools.benchmark_engine_ab import (
     is_valid_maxmoves_adjudication,
     parse_sprt_summary,
     all_wins_sprt_llr,
+    all_losses_sprt_llr,
     minimum_rounds_for_h1,
+    minimum_rounds_for_h0,
     summarize_strength_status,
     is_fastchess_insufficient_material,
     validate_replayed_game_outcome,
@@ -170,11 +172,17 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertIn("-strict", command)
         self.assertEqual(command[command.index("-report") + 1], "penta=true")
 
-    def test_default_pentanomial_sprt_reachability_floor_is_513_pairs(self):
+    def test_default_pentanomial_h0_and_h1_reachability_floors(self):
+        self.assertEqual(minimum_rounds_for_h0(), 511)
         self.assertEqual(minimum_rounds_for_h1(), 513)
-        upper = __import__("math").log((1 - 0.05) / 0.05)
+        lower = __import__("math").log(0.05 / 0.95)
+        upper = __import__("math").log(0.95 / 0.05)
+        self.assertAlmostEqual(all_losses_sprt_llr(510), -2.9442574141, places=8)
+        self.assertAlmostEqual(all_losses_sprt_llr(511), -2.9500304452, places=8)
         self.assertAlmostEqual(all_wins_sprt_llr(512), 2.9388373633, places=8)
         self.assertAlmostEqual(all_wins_sprt_llr(513), 2.9445772577, places=8)
+        self.assertGreater(all_losses_sprt_llr(510), lower)
+        self.assertLessEqual(all_losses_sprt_llr(511), lower)
         self.assertLess(all_wins_sprt_llr(512), upper)
         self.assertGreaterEqual(all_wins_sprt_llr(513), upper)
 
@@ -244,7 +252,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=2),
-            "not_evaluable_below_h1_reachability_floor",
+            "not_evaluable_below_sprt_reachability_floor",
         )
 
     def test_early_h1_boundary_below_pentanomial_floor_cannot_issue_strength_verdict(self):
@@ -254,7 +262,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
-            "not_evaluable_below_h1_reachability_floor",
+            "not_evaluable_below_sprt_reachability_floor",
         )
 
     def test_missing_completed_round_count_cannot_issue_strength_verdict(self):
@@ -264,7 +272,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
-            "not_evaluable_below_h1_reachability_floor",
+            "not_evaluable_below_sprt_reachability_floor",
         )
 
     def _write_valid_tournament(
@@ -795,7 +803,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             result = validate_fastchess_result(
                 directory, returncode=0,
                 stdout="LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
-                minimum_sprt_rounds=513,
+                minimum_h1_rounds=513, minimum_h0_rounds=511,
             )
             self.assertFalse(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "h1_accepted")
@@ -804,7 +812,7 @@ class TestEngineABBenchmark(unittest.TestCase):
                 for error in result["validation_errors"]
             ))
 
-    def test_early_h0_boundary_is_valid_below_h1_pentanomial_floor(self):
+    def test_h0_boundary_below_pentanomial_h0_floor_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h0")
@@ -815,20 +823,25 @@ class TestEngineABBenchmark(unittest.TestCase):
             result = validate_fastchess_result(
                 directory, returncode=0,
                 stdout="LLR: -3.00 (-3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
-                minimum_sprt_rounds=513,
+                minimum_h1_rounds=513, minimum_h0_rounds=511,
             )
-            self.assertTrue(result["measurement_valid"])
+            self.assertFalse(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "h0_accepted")
+            self.assertTrue(any(
+                "below the pentanomial H0 reachability floor of 511" in error
+                for error in result["validation_errors"]
+            ))
 
-    def test_early_h0_decisions_can_be_evaluated_before_h1_reachability_floor(self):
+    def test_h0_decisions_can_be_evaluated_from_511_pairs_before_h1_floor(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 3},
-            "fixed_time": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 7},
+            "fixed_nodes": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 511},
+            "fixed_time": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 512},
         }
         self.assertEqual(
             summarize_strength_status(
                 experiments, measurement_valid=True, smoke_test=False,
-                decision_logic_changed=True, rounds=640, minimum_completed_rounds=513,
+                decision_logic_changed=True, rounds=640,
+                minimum_h1_rounds=513, minimum_h0_rounds=511,
             ),
             "h0_accepted_in_both_modes",
         )
