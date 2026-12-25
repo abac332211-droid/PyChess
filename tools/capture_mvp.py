@@ -90,10 +90,11 @@ def main():
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
-            page.add_init_script("""() => {
+            page.add_init_script("""(() => {
               window.__PYCHESS_ORIGINAL_FETCH__ = window.fetch.bind(window);
               window.__PYCHESS_TEST_HEALTH_CONTROLLERS__ = [];
-            }""")
+              window.__PYCHESS_TEST_ABORTING__ = false;
+            })();""")
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
 
@@ -1002,7 +1003,7 @@ def main():
                   if (window.__serialAnalysis.holdStudy) {
                     window.__serialAnalysis.holdStudy = false;
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
                       let health;
                     const healthController = new AbortController();
                     window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
@@ -1099,7 +1100,7 @@ def main():
                   const pending = original(...args);
                   if (!window.__toggleIsolation.captured) {
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
                       let health;
                     const healthController = new AbortController();
                     window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
@@ -1194,7 +1195,7 @@ def main():
                   const pending = original(...args);
                   if (!window.__reverseIsolation.captured) {
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
                       let health;
                     const healthController = new AbortController();
                     window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
@@ -1340,7 +1341,7 @@ def main():
                   const pending = original(...args);
                   if (!window.__invalidTap.captured) {
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
                       let health;
                     const healthController = new AbortController();
                     window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
@@ -1435,7 +1436,7 @@ def main():
                   window.__mixedTap.paths.push('study');
                   const pending = original(...args);
                   const deadline = Date.now() + 60000;
-                  while (Date.now() < deadline) {
+                  while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
                     let health;
                     const healthController = new AbortController();
                     window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
@@ -2390,6 +2391,7 @@ def main():
         if page is not None:
             try:
                 page.evaluate("""() => {
+                  window.__PYCHESS_TEST_ABORTING__ = true;
                   const states = [
                     window.__serialAnalysis, window.__toggleIsolation,
                     window.__reverseIsolation, window.__invalidTap,
