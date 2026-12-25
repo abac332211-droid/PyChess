@@ -1,0 +1,103 @@
+name: HCE passed-pawn strength A/B
+
+on:
+  push:
+    branches:
+      - strength/hce-passed-pawns-isolated-2026-12-25
+    paths:
+      - "pychess_engine/constants.py"
+      - "pychess_engine/eval.py"
+      - "tests/test_engine_ab_benchmark.py"
+      - "tools/benchmark_engine_ab.py"
+      - "requirements-test.txt"
+      - ".github/workflows/hce-passed-pawns-strength.yml"
+
+permissions:
+  contents: read
+
+# Never cancel an active strength experiment when a new commit is pushed.
+concurrency:
+  group: hce-passed-pawns-strength-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  passed-pawn-strength:
+    name: Passed-pawn Fixed Nodes and Fixed Time SPRT
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out the exact candidate with full Git history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate exact base and candidate revisions
+        env:
+          BASELINE_SHA: 93b708047d84b58118b005876bbdef5f407c919a
+          CANDIDATE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git cat-file -e "$BASELINE_SHA^{commit}"
+          echo "BASELINE_SHA=$BASELINE_SHA" >> "$GITHUB_ENV"
+          echo "CANDIDATE_SHA=$CANDIDATE_SHA" >> "$GITHUB_ENV"
+
+      - name: Download and verify pinned Fastchess v1.8.3-alpha
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/Disservin/fastchess/releases/download/v1.8.3-alpha/fastchess-linux-x86-64.tar"
+          curl --fail --location --retry 3 "$url" -o fastchess.tar
+          echo "7ab4879eda78de88f210d87c04c65f9ea274d20e18d4f1745c6a3ddd8ef35d7e  fastchess.tar" | sha256sum --check
+          mkdir -p .tools/fastchess
+          tar -xf fastchess.tar -C .tools/fastchess
+          binary="$(find .tools/fastchess -type f -name fastchess -print -quit)"
+          test -n "$binary"
+          chmod +x "$binary"
+          echo "FASTCHESS=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/$binary" -version
+          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-strict'
+
+      - name: Install pinned engine verification dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+
+      - name: Validate A/B harness and opening positions
+        run: python -m unittest tests.test_engine_ab_benchmark -v
+
+      - name: Run paired Fixed Nodes and Fixed Time SPRT tournaments
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/benchmark_engine_ab.py \
+            --baseline-sha "$BASELINE_SHA" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --fastchess "$FASTCHESS" \
+            --rounds 100 \
+            --nodes-per-move 100000 \
+            --time-control 10+1 \
+            --hash-mb 32 \
+            --opening-seed 20261214 \
+            --elo0 0 \
+            --elo1 2 \
+            --alpha 0.05 \
+            --beta 0.05 \
+            --timeout-minutes 150 \
+            --output-dir artifacts/hce-passed-pawns-strength
+
+      - name: Upload complete raw match evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-hce-passed-pawns-strength-${{ github.sha }}
+          path: artifacts/hce-passed-pawns-strength/
+          if-no-files-found: warn
+          retention-days: 30
