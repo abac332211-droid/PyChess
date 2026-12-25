@@ -82,12 +82,6 @@ def main():
                 raise TimeoutError("Browser evidence exceeded its 35-minute total deadline")
             signal.setitimer(signal.ITIMER_REAL, min(float(seconds), remaining))
 
-    if alarm_enabled:
-        previous_alarm_handler = signal.getsignal(signal.SIGALRM)
-        previous_alarm_timer = signal.getitimer(signal.ITIMER_REAL)
-        signal.signal(signal.SIGALRM, browser_timeout_handler)
-        signal.setitimer(signal.ITIMER_REAL, min(180.0, browser_deadline - time.monotonic()))
-
     port = int(os.environ.get("PCHESS_PORT", "8765"))
     base_url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
@@ -97,6 +91,11 @@ def main():
         stderr=subprocess.STDOUT,
         start_new_session=(os.name != "nt"),
     )
+    if alarm_enabled:
+        previous_alarm_handler = signal.getsignal(signal.SIGALRM)
+        previous_alarm_timer = signal.getitimer(signal.ITIMER_REAL)
+        signal.signal(signal.SIGALRM, browser_timeout_handler)
+        signal.setitimer(signal.ITIMER_REAL, min(180.0, browser_deadline - time.monotonic()))
     errors = []
     evidence = {
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
@@ -2486,22 +2485,38 @@ def main():
         if os.name == "nt":
             if server.poll() is None:
                 server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=2)
         else:
             try:
                 os.killpg(server.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        try:
-            server.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            if os.name == "nt":
-                server.kill()
-            else:
+            # Reap the HTTP parent while allowing its engine child a short grace
+            # period; waiting only for the parent can otherwise leave that child.
+            group_deadline = time.monotonic() + 5
+            group_alive = True
+            while time.monotonic() < group_deadline:
+                server.poll()
+                try:
+                    os.killpg(server.pid, 0)
+                except ProcessLookupError:
+                    group_alive = False
+                    break
+                time.sleep(0.1)
+            if group_alive:
                 try:
                     os.killpg(server.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-            server.wait(timeout=2)
+            try:
+                server.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=2)
         if alarm_enabled:
             signal.signal(signal.SIGALRM, previous_alarm_handler)
             if previous_alarm_timer is not None and previous_alarm_timer[0] > 0:
