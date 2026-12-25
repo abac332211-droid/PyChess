@@ -1306,7 +1306,7 @@ def main():
                 return response;
               };
             }""")
-            page.evaluate("() => window.__PYCHESS_TEST__.refreshStatus()")
+            # Do not return this async operation from page.evaluate: Playwright would\n            # await it, while this test deliberately holds its fetch response until\n            # after the selection assertions below, creating a deterministic deadlock.\n            page.evaluate("() => { void window.__PYCHESS_TEST__.refreshStatus(); }")
             page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
             page.locator("#sq-e2").click()
             page.wait_for_function(
