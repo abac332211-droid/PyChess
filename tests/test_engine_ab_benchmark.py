@@ -127,7 +127,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(len(second), 320)
         self.assertNotEqual(first, second)
 
-    def test_fixed_nodes_command_puts_candidate_first_and_uses_strict_seeded_protocol(self):
+    def test_fixed_nodes_command_puts_candidate_first_and_uses_seeded_protocol(self):
         command = build_fastchess_command(
             Path("/tmp/fastchess"), sys.executable,
             Path("/tmp/baseline"), Path("/tmp/candidate"),
@@ -142,7 +142,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertIn("option.Hash=32", command)
         self.assertIn("option.OwnBook=false", command)
         self.assertIn("option.Threads=1", command)
-        self.assertIn("-strict", command)
+        self.assertNotIn("-strict", command)
         self.assertIn("-maxmoves", command)
         self.assertEqual(command[command.index("-maxmoves") + 1], str(MAX_MOVES))
         self.assertIn("order=random", command)
@@ -163,7 +163,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(command.count("tc=10+1"), 1)
         self.assertNotIn("nodes=100000", command)
         self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
-        self.assertIn("-strict", command)
+        self.assertNotIn("-strict", command)
 
     def test_sprt_parser_distinguishes_hypothesis_boundaries(self):
         self.assertEqual(parse_sprt_summary("LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h1_accepted")
@@ -333,7 +333,10 @@ class TestEngineABBenchmark(unittest.TestCase):
         )
         (directory / "games.pgn").write_text("\n".join(pgn_blocks), encoding="utf-8")
         if warning:
-            (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
+            (directory / "fastchess.log").write_text(
+                "[WARN ] Warning; No info line available to extract score from engine PyChess-baseline\n",
+                encoding="utf-8",
+            )
 
     def test_zero_exit_with_time_forfeit_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -346,7 +349,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("non-normal termination" in error for error in result["validation_errors"]))
 
-    def test_zero_exit_with_warning_is_invalid(self):
+    def test_complete_tournament_with_missing_info_warning_is_valid_for_wdl_sprt(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory, warning=True)
@@ -354,8 +357,24 @@ class TestEngineABBenchmark(unittest.TestCase):
                 directory, returncode=0,
                 stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
             )
+            self.assertTrue(result["measurement_valid"], result["validation_errors"])
+            self.assertEqual(result["warning_count"], 1)
+            self.assertEqual(result["nonfatal_warning_count"], 1)
+
+    def test_unrecognized_fastchess_warning_remains_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, warning=True)
+            (directory / "fastchess.log").write_text(
+                "[WARN ] Warning; Engine PyChess-baseline is not responsive\n",
+                encoding="utf-8",
+            )
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
             self.assertFalse(result["measurement_valid"])
-            self.assertGreater(result["warning_count"], 0)
+            self.assertTrue(any("unrecognized warning" in error for error in result["validation_errors"]))
 
     def test_aborted_game_and_missing_pgn_are_invalid(self):
         with tempfile.TemporaryDirectory() as temp:

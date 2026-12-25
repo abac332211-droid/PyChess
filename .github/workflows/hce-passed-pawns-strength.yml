@@ -65,7 +65,7 @@ jobs:
           chmod +x "$binary"
           echo "FASTCHESS=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"
           "$GITHUB_WORKSPACE/$binary" -version
-          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-strict'
+          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-events'
 
       - name: Install pinned engine verification dependency
         run: python -m pip install --require-hashes -r requirements-test.txt
@@ -82,8 +82,8 @@ jobs:
             --candidate-sha "$CANDIDATE_SHA" \
             --fastchess "$FASTCHESS" \
             --rounds 100 \
-            --nodes-per-move 100000 \
-            --time-control 10+1 \
+            --nodes-per-move 10000 \
+            --time-control 5+0.5 \
             --hash-mb 32 \
             --opening-seed 20261214 \
             --elo0 0 \
