@@ -37,6 +37,97 @@ def wait_for_server(url: str, process: subprocess.Popen):
 def wait_analysis(page):
     page.locator("#busy").wait_for(state="hidden", timeout=120000)
 
+def install_uci_search_observer(page):
+    """Install bounded, request-correlated observation for live UCI searches."""
+    page.evaluate("""() => {
+      window.__waitForUciSearch = async (fetchImpl, state, expectedKind, requestInit) => {
+        const startedAt = Date.now();
+        const deadline = startedAt + 20000;
+        const perRequestTimeoutMs = 1500;
+        const healthSamples = [];
+        const body = requestInit && typeof requestInit.body === "string"
+          ? requestInit.body : "{}";
+        let request;
+        try {
+          request = JSON.parse(body);
+        } catch (error) {
+          state.failure = {stage: "request-payload", message: String(error)};
+          throw new Error("Cannot decode analysis request identity");
+        }
+        const diagnostics = () => ({
+          expectedKind,
+          requestId: request && request.requestId,
+          clientIdPresent: Boolean(request && request.clientId),
+          healthSamples: healthSamples.slice(-20),
+          snapshot: window.__PYCHESS_TEST__ ? window.__PYCHESS_TEST__.snapshot() : null
+        });
+        const fail = (stage, message) => {
+          state.failure = {stage, message, ...diagnostics()};
+          throw new Error(message + ": " + JSON.stringify(state.failure));
+        };
+        if (!request || request.requestId === undefined || !request.clientId) {
+          fail("request-identity", "Analysis request is missing clientId/requestId");
+        }
+        let consecutiveHealthFailures = 0;
+        while (Date.now() < deadline) {
+          const controller = new AbortController();
+          const callStarted = Date.now();
+          const timer = window.setTimeout(
+            () => controller.abort(),
+            Math.min(perRequestTimeoutMs, Math.max(1, deadline - callStarted))
+          );
+          let health = null;
+          try {
+            const response = await fetchImpl("/api/health", {
+              signal: controller.signal,
+              cache: "no-store"
+            });
+            if (!response.ok) throw new Error("Health endpoint returned HTTP " + response.status);
+            health = await response.json();
+            consecutiveHealthFailures = 0;
+            healthSamples.push({
+              elapsedMs: Date.now() - startedAt,
+              searchBusy: health.searchBusy,
+              searchPhase: health.searchPhase
+            });
+          } catch (error) {
+            consecutiveHealthFailures += 1;
+            healthSamples.push({
+              elapsedMs: Date.now() - startedAt,
+              error: String(error)
+            });
+            if (consecutiveHealthFailures >= 3) {
+              fail("health-poll", "Three consecutive bounded /api/health requests failed");
+            }
+          } finally {
+            window.clearTimeout(timer);
+          }
+          if (health && health.searchPhase === "searching") {
+            const snapshot = window.__PYCHESS_TEST__.snapshot();
+            if (health.searchBusy !== true ||
+                snapshot.activeAnalysisKind !== expectedKind ||
+                snapshot.busy !== true ||
+                String(snapshot.activeRequestId) !== String(request.requestId)) {
+              fail("request-correlation", "UCI search phase does not match the active browser request");
+            }
+            state.requestIdentity = {
+              clientId: request.clientId,
+              requestId: request.requestId,
+              kind: expectedKind
+            };
+            state.healthAtCapture = health;
+            state.snapshotAtCapture = snapshot;
+            state.healthSamples = healthSamples.slice(-20);
+            state.engineBusy = true;
+            state.captured = true;
+            return health;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 25));
+        }
+        fail("search-start-timeout", "UCI did not reach searchPhase=searching within 20 seconds");
+      };
+    }""")
+
 
 def fake_move(uci, score, short, color="green", label="best"):
     return {
@@ -88,6 +179,7 @@ def main():
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
+            install_uci_search_observer(page)
 
             print("[browser-evidence] browser and storage checks", flush=True)
             # Confirm both the selectable range and the unchanged default in a real browser.
@@ -992,18 +1084,7 @@ def main():
                   const pending = original(...args);
                   if (window.__serialAnalysis.holdStudy) {
                     window.__serialAnalysis.holdStudy = false;
-                    const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
-                      if (health.searchBusy === true) {
-                        window.__serialAnalysis.engineBusy = true;
-                        break;
-                      }
-                      await new Promise(resolve => setTimeout(resolve, 20));
-                    }
-                    if (!window.__serialAnalysis.engineBusy) {
-                      throw new Error('UCI engine did not expose an active selected-piece search');
-                    }
+                    await window.__waitForUciSearch(original, window.__serialAnalysis, "study", args[1]);
                     window.__serialAnalysis.studyCaptured = true;
                     await new Promise(resolve => { window.__serialAnalysis.release = resolve; });
                   }
@@ -1015,8 +1096,7 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => window.__serialAnalysis.studyCaptured === true && " +
-                "window.__serialAnalysis.engineBusy === true", timeout=120000
+                "() => { const s = window.__serialAnalysis; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.studyCaptured === true && s.engineBusy === true; }", timeout=30000
             )
             page.locator("#mode-play").click()
             page.wait_for_timeout(150)
@@ -1077,18 +1157,7 @@ def main():
                   window.__toggleIsolation.paths.push('play');
                   const pending = original(...args);
                   if (!window.__toggleIsolation.captured) {
-                    const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
-                      if (health.searchBusy === true) {
-                        window.__toggleIsolation.engineBusy = true;
-                        break;
-                      }
-                      await new Promise(resolve => setTimeout(resolve, 20));
-                    }
-                    if (!window.__toggleIsolation.engineBusy) {
-                      throw new Error('UCI engine did not expose an active full-position search');
-                    }
+                    await window.__waitForUciSearch(original, window.__toggleIsolation, "play", args[1]);
                     window.__toggleIsolation.captured = true;
                     await new Promise(resolve => { window.__toggleIsolation.release = resolve; });
                   }
@@ -1099,8 +1168,7 @@ def main():
             }""")
             page.locator("#depth").select_option("8")
             page.wait_for_function(
-                "() => window.__toggleIsolation.captured === true && " +
-                "window.__toggleIsolation.engineBusy === true", timeout=120000
+                "() => { const s = window.__toggleIsolation; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
             )
             page.locator("#mode-teach").click()
             page.locator("#mode-teach").click()
@@ -1148,18 +1216,7 @@ def main():
                   window.__reverseIsolation.paths.push('study');
                   const pending = original(...args);
                   if (!window.__reverseIsolation.captured) {
-                    const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
-                      if (health.searchBusy === true) {
-                        window.__reverseIsolation.engineBusy = true;
-                        break;
-                      }
-                      await new Promise(resolve => setTimeout(resolve, 20));
-                    }
-                    if (!window.__reverseIsolation.engineBusy) {
-                      throw new Error('UCI engine did not expose an active selected-piece search');
-                    }
+                    await window.__waitForUciSearch(original, window.__reverseIsolation, "study", args[1]);
                     window.__reverseIsolation.captured = true;
                     await new Promise(resolve => { window.__reverseIsolation.release = resolve; });
                   }
@@ -1171,8 +1228,7 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => window.__reverseIsolation.captured === true && " +
-                "window.__reverseIsolation.engineBusy === true", timeout=120000
+                "() => { const s = window.__reverseIsolation; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
             )
             page.locator("#mode-play").click()
             page.locator("#mode-play").click()
@@ -1270,18 +1326,7 @@ def main():
                 if (url === '/api/best-move') {
                   const pending = original(...args);
                   if (!window.__invalidTap.captured) {
-                    const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
-                      if (health.searchBusy === true) {
-                        window.__invalidTap.engineBusy = true;
-                        break;
-                      }
-                      await new Promise(resolve => setTimeout(resolve, 20));
-                    }
-                    if (!window.__invalidTap.engineBusy) {
-                      throw new Error('UCI engine did not expose an active search for invalid-tap test');
-                    }
+                    await window.__waitForUciSearch(original, window.__invalidTap, "play", args[1]);
                     window.__invalidTap.captured = true;
                     await new Promise(resolve => { window.__invalidTap.release = resolve; });
                   }
@@ -1292,8 +1337,7 @@ def main():
             }""")
             page.locator("#mode-play").click()
             page.wait_for_function(
-                "() => window.__invalidTap.captured === true && " +
-                "window.__invalidTap.engineBusy === true", timeout=120000
+                "() => { const s = window.__invalidTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
             )
             before_invalid_tap = page.evaluate(
                 "() => window.__PYCHESS_TEST__.snapshot()"
@@ -1341,18 +1385,7 @@ def main():
                 if (url === '/api/analyze') {
                   window.__mixedTap.paths.push('study');
                   const pending = original(...args);
-                  const deadline = Date.now() + 60000;
-                  while (Date.now() < deadline) {
-                    const health = await original('/api/health').then(r => r.json());
-                    if (health.searchBusy === true) {
-                      window.__mixedTap.engineBusy = true;
-                      break;
-                    }
-                    await new Promise(resolve => setTimeout(resolve, 20));
-                  }
-                  if (!window.__mixedTap.engineBusy) {
-                    throw new Error('UCI engine did not expose active piece study for mixed-mode tap');
-                  }
+                  await window.__waitForUciSearch(original, window.__mixedTap, "study", args[1]);
                   return pending;
                 }
                 if (url === '/api/cancel') {
@@ -1365,7 +1398,7 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => window.__mixedTap.engineBusy === true", timeout=120000
+                "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.engineBusy === true; }", timeout=30000
             )
             page.locator("#mode-play").click()
             page.locator("#sq-d4").click()
