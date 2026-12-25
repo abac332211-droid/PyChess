@@ -60,3 +60,16 @@ All entries below were associated with candidate head `c3bb2ea17a29571ff7ac79007
 - Workflow run `51717987804` (Android APK/emulator): asset equality, APK build, 16 KiB alignment, checksum, and APK upload passed. Android instrumentation failed at `MainActivitySmokeTest.java:400` with `Replacement WebView did not load after renderer termination`. The log also records transient `adb: device offline` messages during emulator readiness. This PR changes no Android source or instrumentation-test files, so the failure is outside this PR's changed-file scope; its underlying cause is not established by this run.
 
 Accordingly, Python and browser CI passed on this candidate head, but the full acceptance gate is not green because Android instrumentation failed. No Fixed Nodes/Fixed Time passed-pawn match was run, and no HCE Elo or playing-strength conclusion is available.
+
+
+## Follow-up CI snapshot — 2026-12-25 (candidate PR head `f691d701744c0a470a898e4810e9ad1f89f8751d`)
+
+A subsequent validation on the current PR head completed after the earlier Android instrumentation failure:
+
+- Workflow run `51734053128` (educational-arrows-mvp): Python 3.11 and Python 3.12 validation passed, including compile, unittest suite, engine selftest, evaluation/Zobrist verification and Perft. The Python 3.12 TT-history and SEE capture-ordering benchmark steps also passed. Browser integration and evidence generation passed. These are correctness/integration checks and microbenchmarks, not an HCE playing-strength result.
+- Workflow run `51734053007` (Android APK/emulator validation): all steps passed, including embedded web-asset equality, debug/test APK build, 16 KiB native-library alignment, checksum, APK upload, ADB readiness guard, and Android emulator instrumentation. The instrumentation reports artifact was uploaded (artifact ID `17829008547`). This supersedes the earlier failing Android snapshot for this later candidate head; it does not prove the earlier failure's root cause.
+- Workflow run `51734053114` (Search depth and Quiescence validation): all listed jobs passed. This includes Python 3.11/3.12 functional suites; Quiescence generation Legacy versus Selective; Quiescence-only Legacy versus Reused; and full-search Legacy versus Reused trials at requested depths 5, 6, 7 and 8. The depth-8 job completed and uploaded its raw JSON report (artifact ID `17828488946`). These are search implementation/performance comparisons, not a passed-pawn HCE A/B match and not Elo evidence. The uploaded report must be inspected before making any quantitative speed or NPS claim.
+
+The seven-entry passed-pawn table remains unchanged. Index 6 remains unreachable by a legal unpromoted pawn (maximum legal advancement index is 5); its tests are synthetic defensive coverage. No HCE values were changed in response to these CI results.
+
+**Decision:** the previously incomplete CI gate is now green on PR head `f691d701744c0a470a898e4810e9ad1f89f8751d` for Python, Browser, Android and the listed search/Quiescence validation jobs. The HCE acceptance gate is still not complete: no Fixed Nodes/Fixed Time Fastchess match for the passed-pawn candidate has been run, so there is no supported HCE Elo or playing-strength conclusion. Keep this PR unmerged and the HCE values unchanged pending that isolated strength evidence.
