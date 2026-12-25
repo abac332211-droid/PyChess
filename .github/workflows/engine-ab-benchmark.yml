@@ -6,6 +6,11 @@ on:
       - research/engine-ab-baseline-2026-12-14
   workflow_dispatch:
     inputs:
+      authorize_benchmarks:
+        description: Explicitly authorize the external Fastchess match benchmark
+        required: true
+        type: boolean
+        default: false
       baseline_sha:
         description: Full baseline SHA (defaults to PR #23 head)
         required: true
@@ -50,6 +55,7 @@ permissions:
 
 jobs:
   benchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest
     timeout-minutes: 360
