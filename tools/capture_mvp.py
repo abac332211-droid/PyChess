@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -57,6 +58,34 @@ def fake_move(uci, score, short, color="green", label="best"):
 
 
 def main():
+    # Bound the complete browser run and each major scenario phase. The CI job
+    # has a larger outer timeout; these watchdogs fail first with a useful phase.
+    alarm_enabled = hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer")
+    previous_alarm_handler = None
+    previous_alarm_timer = None
+    browser_deadline = time.monotonic() + 35 * 60
+    current_browser_phase = ["startup"]
+    current_phase_timeout_seconds = [180]
+
+    def browser_timeout_handler(_signum, _frame):
+        if time.monotonic() >= browser_deadline:
+            raise TimeoutError("Browser evidence exceeded its 35-minute total deadline")
+        raise TimeoutError(
+            "Browser evidence phase watchdog expired after "
+            + str(current_phase_timeout_seconds[0])
+            + " seconds: "
+            + current_browser_phase[0]
+        )
+
+    def arm_browser_phase(name, seconds=12 * 60):
+        current_browser_phase[0] = name
+        current_phase_timeout_seconds[0] = seconds
+        if alarm_enabled:
+            remaining = browser_deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Browser evidence exceeded its 35-minute total deadline")
+            signal.setitimer(signal.ITIMER_REAL, min(float(seconds), remaining))
+
     port = int(os.environ.get("PCHESS_PORT", "8765"))
     base_url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
@@ -64,7 +93,13 @@ def main():
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
+        start_new_session=(os.name != "nt"),
     )
+    if alarm_enabled:
+        previous_alarm_handler = signal.getsignal(signal.SIGALRM)
+        previous_alarm_timer = signal.getitimer(signal.ITIMER_REAL)
+        signal.signal(signal.SIGALRM, browser_timeout_handler)
+        signal.setitimer(signal.ITIMER_REAL, min(180.0, browser_deadline - time.monotonic()))
     errors = []
     evidence = {
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
@@ -81,14 +116,24 @@ def main():
         "pr_metadata_source": os.environ.get("PYCHESS_PR_METADATA_SOURCE") or None,
         "commit_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA") or os.environ.get("GITHUB_SHA"),
     }
+    browser = None
+    page = None
+    storage_failure_context = None
+    mobile_context = None
     try:
         wait_for_server(base_url + "/api/health", server)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
+            page.add_init_script("""(() => {
+              window.__PYCHESS_ORIGINAL_FETCH__ = window.fetch.bind(window);
+              window.__PYCHESS_TEST_HEALTH_CONTROLLERS__ = [];
+              window.__PYCHESS_TEST_ABORTING__ = false;
+            })();""")
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
 
+            arm_browser_phase("browser-storage")
             print("[browser-evidence] browser and storage checks", flush=True)
             # Confirm both the selectable range and the unchanged default in a real browser.
             depth_options = page.locator("#depth option").evaluate_all(
@@ -141,6 +186,7 @@ def main():
                 "new_game_state_persisted": True,
             }
             storage_failure_context.close()
+            storage_failure_context = None
 
             # Exact board-square parity and accessible row/grid structure.
             colors = page.evaluate("""() => Object.fromEntries(
@@ -901,6 +947,7 @@ def main():
             assert "−30 CP" in bidi_style["text"], bidi_style
             evidence["relative_label_bidi"] = bidi_style
 
+            arm_browser_phase("responsive-layout")
             print("[browser-evidence] responsive and board geometry checks", flush=True)
             # Check the actual touch hit region in CSS pixels on a phone viewport.
             page.set_viewport_size({"width": 390, "height": 844})
@@ -993,8 +1040,29 @@ def main():
                   if (window.__serialAnalysis.holdStudy) {
                     window.__serialAnalysis.holdStudy = false;
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
+                      let health;
+                    const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      window.__serialAnalysis.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__serialAnalysis.engineBusy = true;
                         break;
@@ -1002,6 +1070,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__serialAnalysis.engineBusy) {
+                      window.__serialAnalysis.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active selected-piece search');
                     }
                     window.__serialAnalysis.studyCaptured = true;
@@ -1015,9 +1084,10 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => window.__serialAnalysis.studyCaptured === true && " +
-                "window.__serialAnalysis.engineBusy === true", timeout=120000
+                "() => (window.__serialAnalysis.studyCaptured === true && " +
+                "window.__serialAnalysis.engineBusy === true) || window.__serialAnalysis.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__serialAnalysis.studyCaptured"), page.evaluate("() => window.__serialAnalysis.healthError")
             page.locator("#mode-play").click()
             page.wait_for_timeout(150)
             serial_before_release = page.evaluate(
@@ -1051,6 +1121,7 @@ def main():
             page.evaluate("() => { window.fetch = window.__serialAnalysis.original; }")
             page.locator("#mode-teach").click()  # Keep whole-position analysis on.
 
+            arm_browser_phase("uci-serialization")
             print("[browser-evidence] live UCI serialization and toggle isolation", flush=True)
             # Disabling piece study during a live whole-position UCI search
             # must not abort that independent request.
@@ -1067,8 +1138,29 @@ def main():
                   const pending = original(...args);
                   if (!window.__toggleIsolation.captured) {
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
+                      let health;
+                    const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      window.__toggleIsolation.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__toggleIsolation.engineBusy = true;
                         break;
@@ -1076,6 +1168,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__toggleIsolation.engineBusy) {
+                      window.__toggleIsolation.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active full-position search');
                     }
                     window.__toggleIsolation.captured = true;
@@ -1087,10 +1180,13 @@ def main():
               };
             }""")
             page.locator("#depth").select_option("8")
+            arm_browser_phase("full-position-uci")
+            print("[browser-evidence] waiting for full-position UCI busy state", flush=True)
             page.wait_for_function(
-                "() => window.__toggleIsolation.captured === true && " +
-                "window.__toggleIsolation.engineBusy === true", timeout=120000
+                "() => (window.__toggleIsolation.captured === true && " +
+                "window.__toggleIsolation.engineBusy === true) || window.__toggleIsolation.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__toggleIsolation.captured"), page.evaluate("() => window.__toggleIsolation.healthError")
             page.locator("#mode-teach").click()
             page.locator("#mode-teach").click()
             during_isolated_search = page.evaluate(
@@ -1138,8 +1234,29 @@ def main():
                   const pending = original(...args);
                   if (!window.__reverseIsolation.captured) {
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
+                      let health;
+                    const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      window.__reverseIsolation.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__reverseIsolation.engineBusy = true;
                         break;
@@ -1147,6 +1264,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__reverseIsolation.engineBusy) {
+                      window.__reverseIsolation.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active selected-piece search');
                     }
                     window.__reverseIsolation.captured = true;
@@ -1159,10 +1277,13 @@ def main():
               };
             }""")
             page.locator("#mode-teach").click()
+            arm_browser_phase("selected-piece-uci")
+            print("[browser-evidence] waiting for selected-piece UCI busy state", flush=True)
             page.wait_for_function(
-                "() => window.__reverseIsolation.captured === true && " +
-                "window.__reverseIsolation.engineBusy === true", timeout=120000
+                "() => (window.__reverseIsolation.captured === true && " +
+                "window.__reverseIsolation.engineBusy === true) || window.__reverseIsolation.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__reverseIsolation.captured"), page.evaluate("() => window.__reverseIsolation.healthError")
             page.locator("#mode-play").click()
             page.locator("#mode-play").click()
             reverse_snapshot = page.evaluate(
@@ -1244,6 +1365,7 @@ def main():
             assert page.locator("#sq-e2").is_enabled()
             evidence["play_remains_available_with_analysis_off"] = True
 
+            arm_browser_phase("invalid-tap-regression")
             print("[browser-evidence] invalid-tap and stale-response regression checks", flush=True)
             # An invalid board tap must not invalidate or strand an enabled
             # whole-position search that is already active in the UCI engine.
@@ -1260,8 +1382,29 @@ def main():
                   const pending = original(...args);
                   if (!window.__invalidTap.captured) {
                     const deadline = Date.now() + 60000;
-                    while (Date.now() < deadline) {
-                      const health = await original('/api/health').then(r => r.json());
+                    while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
+                      let health;
+                    const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      window.__invalidTap.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                       if (health.searchBusy === true) {
                         window.__invalidTap.engineBusy = true;
                         break;
@@ -1269,6 +1412,7 @@ def main():
                       await new Promise(resolve => setTimeout(resolve, 20));
                     }
                     if (!window.__invalidTap.engineBusy) {
+                      window.__invalidTap.healthError = 'UCI engine did not become busy within 60000ms';
                       throw new Error('UCI engine did not expose an active search for invalid-tap test');
                     }
                     window.__invalidTap.captured = true;
@@ -1280,10 +1424,13 @@ def main():
               };
             }""")
             page.locator("#mode-play").click()
+            arm_browser_phase("invalid-tap-uci")
+            print("[browser-evidence] waiting for invalid-tap full-position UCI busy state", flush=True)
             page.wait_for_function(
-                "() => window.__invalidTap.captured === true && " +
-                "window.__invalidTap.engineBusy === true", timeout=120000
+                "() => (window.__invalidTap.captured === true && " +
+                "window.__invalidTap.engineBusy === true) || window.__invalidTap.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__invalidTap.captured"), page.evaluate("() => window.__invalidTap.healthError")
             before_invalid_tap = page.evaluate(
                 "() => window.__PYCHESS_TEST__.snapshot()"
             )
@@ -1331,8 +1478,29 @@ def main():
                   window.__mixedTap.paths.push('study');
                   const pending = original(...args);
                   const deadline = Date.now() + 60000;
-                  while (Date.now() < deadline) {
-                    const health = await original('/api/health').then(r => r.json());
+                  while (Date.now() < deadline && !window.__PYCHESS_TEST_ABORTING__) {
+                    let health;
+                    const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
+                    const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
+                    try {
+                      const healthResponse = await original('/api/health', {signal: healthController.signal});
+                      if (healthResponse.status === 503) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        continue;
+                      }
+                      if (!healthResponse.ok) {
+                        throw new Error(`/api/health returned HTTP ${healthResponse.status}`);
+                      }
+                      health = await healthResponse.json();
+                    } catch (error) {
+                      window.__mixedTap.healthError = healthController.signal.aborted
+                        ? '/api/health poll exceeded its 2000ms request deadline'
+                        : (error?.message || String(error));
+                      throw error;
+                    } finally {
+                      clearTimeout(healthRequestTimeout);
+                    }
                     if (health.searchBusy === true) {
                       window.__mixedTap.engineBusy = true;
                       break;
@@ -1340,6 +1508,7 @@ def main():
                     await new Promise(resolve => setTimeout(resolve, 20));
                   }
                   if (!window.__mixedTap.engineBusy) {
+                    window.__mixedTap.healthError = 'UCI engine did not become busy within 60000ms';
                     throw new Error('UCI engine did not expose active piece study for mixed-mode tap');
                   }
                   return pending;
@@ -1354,8 +1523,9 @@ def main():
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => window.__mixedTap.engineBusy === true", timeout=120000
+                "() => window.__mixedTap.engineBusy === true || window.__mixedTap.healthError", timeout=120000
             )
+            assert page.evaluate("() => window.__mixedTap.engineBusy"), page.evaluate("() => window.__mixedTap.healthError")
             page.locator("#mode-play").click()
             page.locator("#sq-d4").click()
             page.wait_for_function(
@@ -1391,6 +1561,7 @@ def main():
             page.locator("#mode-play").click()
             page.locator("#depth").select_option("3")
 
+            arm_browser_phase("mixed-mode-recovery")
             print("[browser-evidence] mixed-mode invalid-tap recovery", flush=True)
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
@@ -2050,6 +2221,7 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
+            arm_browser_phase("game-undo-refresh")
             print("[browser-evidence] game, undo, and automatic refresh checks", flush=True)
             # Full-position analysis stays available as a separate, non-playing
             # action while the user is in live play mode.
@@ -2202,6 +2374,7 @@ def main():
             page.screenshot(path=str(play_screenshot), full_page=True)
             evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
 
+            arm_browser_phase("mobile-touch")
             print("[browser-evidence] final touch interaction checks", flush=True)
             # Emulate a touch-capable phone browser, then tap the SVG hit circle.
             mobile_context = browser.new_context(
@@ -2248,7 +2421,9 @@ def main():
             mobile_page.screenshot(path=str(mobile_screenshot), full_page=True)
             evidence["mobile_screenshot"] = str(mobile_screenshot.relative_to(ROOT))
             mobile_context.close()
+            mobile_context = None
             browser.close()
+            browser = None
 
         evidence["javascript_errors"] = errors
         (ARTIFACTS / "educational-arrows-evidence.json").write_text(
@@ -2256,12 +2431,102 @@ def main():
         )
         print(json.dumps(evidence, ensure_ascii=False, indent=2))
     finally:
-        server.terminate()
-        try:
-            server.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait(timeout=2)
+        if alarm_enabled:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        # Failure-path cleanup: restore the pristine browser fetch, release every
+        # test-held response, abort outstanding health polls, and close contexts.
+        if page is not None:
+            try:
+                page.evaluate("""() => {
+                  window.__PYCHESS_TEST_ABORTING__ = true;
+                  const states = [
+                    window.__serialAnalysis, window.__toggleIsolation,
+                    window.__reverseIsolation, window.__invalidTap,
+                    window.__mixedTap, window.__bestMoveCancelTest,
+                    window.__bestMoveDuringPlay, window.__playDuringPieceAnalysis,
+                    window.__claimRaceTest
+                  ].filter(Boolean);
+                  for (const state of states) {
+                    state.abortRequested = true;
+                    try { state.healthController?.abort(); } catch (_) {}
+                    for (const key of ['release', 'released', 'releasePlay']) {
+                      try { if (typeof state[key] === 'function') state[key](); } catch (_) {}
+                    }
+                  }
+                  for (const key of [
+                    '__releaseDelayedStatus', '__releaseDelayedAnalysis'
+                  ]) {
+                    try { if (typeof window[key] === 'function') window[key](); } catch (_) {}
+                  }
+                  for (const key of ['__pendingAnalyzes', '__pendingCancels']) {
+                    for (const item of (window[key] || [])) {
+                      try { if (typeof item.resolve === 'function') item.resolve(); } catch (_) {}
+                    }
+                  }
+                  for (const controller of (window.__PYCHESS_TEST_HEALTH_CONTROLLERS__ || [])) {
+                    try { controller.abort(); } catch (_) {}
+                  }
+                  if (typeof window.__PYCHESS_ORIGINAL_FETCH__ === 'function') {
+                    window.fetch = window.__PYCHESS_ORIGINAL_FETCH__;
+                  }
+                }""")
+            except Exception:
+                # The page may already be closed or the browser process may have failed.
+                pass
+        for context in (mobile_context, storage_failure_context):
+            if context is not None:
+                try:
+                    context.close()
+                except Exception:
+                    pass
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        # The server owns the UCI engine child. Stop the isolated process group,
+        # not only the HTTP parent, so a failed browser scenario cannot orphan it.
+        if os.name == "nt":
+            if server.poll() is None:
+                server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=2)
+        else:
+            try:
+                os.killpg(server.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            # Reap the HTTP parent while allowing its engine child a short grace
+            # period; waiting only for the parent can otherwise leave that child.
+            group_deadline = time.monotonic() + 5
+            group_alive = True
+            while time.monotonic() < group_deadline:
+                server.poll()
+                try:
+                    os.killpg(server.pid, 0)
+                except ProcessLookupError:
+                    group_alive = False
+                    break
+                time.sleep(0.1)
+            if group_alive:
+                try:
+                    os.killpg(server.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            try:
+                server.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=2)
+        if alarm_enabled:
+            signal.signal(signal.SIGALRM, previous_alarm_handler)
+            if previous_alarm_timer is not None and previous_alarm_timer[0] > 0:
+                signal.setitimer(
+                    signal.ITIMER_REAL, previous_alarm_timer[0], previous_alarm_timer[1]
+                )
 
 
 if __name__ == "__main__":
