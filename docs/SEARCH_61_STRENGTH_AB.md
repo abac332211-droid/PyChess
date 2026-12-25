@@ -24,8 +24,8 @@ Both experiments run:
 - A color-swapped pair is one pentanomial observation across the five bins LL, LD, (WL+DD), WD, WW; the completed-round count is checked against the actual SPRT reachability floor.
 - For these hypotheses, Fastchess v1.8.3-alpha's pentanomial logistic LLR reaches H1 first at **513 paired rounds** in the all-candidate-wins best case: 512 remains below the upper boundary, while 513 crosses it. The workflow therefore defaults to 640 and rejects caps below 513.
 - Every scheduled pair consumes a distinct opening from the 640-position suite; the book does not wrap around before the allowed cap.
-- Any SPRT H0/H1 finish reported below 513 completed pairs is rejected as inconsistent with the pinned Fastchess statistic.
-- 257 is only a mathematical reachability floor under the extreme all-wins outcome, not a power guarantee. A valid 320-round run can still finish inconclusive; it must never be described as proof of a strength change unless the SPRT decision is accepted.
+- An H1 finish reported below 513 completed pairs is rejected as inconsistent with the pinned Fastchess statistic. H0 may be accepted earlier; the H1 reachability floor does not apply to H0.
+- 513 is only a mathematical H1 reachability floor under the extreme all-wins outcome, not a power guarantee. A 640-round run can still finish inconclusive; it must never be described as proof of a strength change unless the SPRT decision is accepted.
 
 The runner validates Fastchess NDJSON events and PGN against legal move replay, verifies color-swapped opening pairs, and retains raw logs and match evidence. A valid completed experiment can still be statistically inconclusive.
 

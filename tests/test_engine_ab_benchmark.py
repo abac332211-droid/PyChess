@@ -105,7 +105,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertIn("pychess_engine/position.py", DECISION_FILES)
         self.assertIn("pychess_engine/search.py", DECISION_FILES)
 
-    def test_openings_are_320_unique_legal_and_deterministic(self):
+    def test_openings_are_640_unique_legal_and_deterministic(self):
         lines, metadata = build_opening_epd(DEFAULT_OPENING_SEED)
         again, again_metadata = build_opening_epd(DEFAULT_OPENING_SEED)
         expected = len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY
@@ -125,8 +125,8 @@ class TestEngineABBenchmark(unittest.TestCase):
     def test_opening_seed_changes_variant_set(self):
         first, _ = build_opening_epd(101)
         second, _ = build_opening_epd(102)
-        self.assertEqual(len(first), 320)
-        self.assertEqual(len(second), 320)
+        self.assertEqual(len(first), 640)
+        self.assertEqual(len(second), 640)
         self.assertNotEqual(first, second)
 
     def test_fixed_nodes_command_puts_candidate_first_and_uses_strict_seeded_protocol(self):
@@ -245,7 +245,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             "not_evaluable_below_minimum_completed_rounds",
         )
 
-    def test_sprt_boundary_below_pentanomial_floor_cannot_issue_strength_verdict(self):
+    def test_early_h1_boundary_below_pentanomial_floor_cannot_issue_strength_verdict(self):
         experiments = {
             "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 512},
             "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 600},
@@ -261,7 +261,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
-            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=320),
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
             "not_evaluable_below_minimum_completed_rounds",
         )
 
@@ -801,6 +801,35 @@ class TestEngineABBenchmark(unittest.TestCase):
                 "below the pentanomial SPRT reachability floor of 513" in error
                 for error in result["validation_errors"]
             ))
+
+    def test_early_h0_boundary_is_valid_below_h1_pentanomial_floor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h0")
+            path = directory / "events.ndjson"
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            events[0]["total_games"] = 100
+            path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: -3.00 (-3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+                minimum_sprt_rounds=513,
+            )
+            self.assertTrue(result["measurement_valid"])
+            self.assertEqual(result["sprt"]["decision"], "h0_accepted")
+
+    def test_early_h0_decisions_can_be_evaluated_before_h1_reachability_floor(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 3},
+            "fixed_time": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 7},
+        }
+        self.assertEqual(
+            summarize_strength_status(
+                experiments, measurement_valid=True, smoke_test=False,
+                decision_logic_changed=True, rounds=640, minimum_completed_rounds=513,
+            ),
+            "h0_accepted_in_both_modes",
+        )
 
     def test_sprt_finish_reason_must_match_last_llr_decision(self):
         with tempfile.TemporaryDirectory() as temp:

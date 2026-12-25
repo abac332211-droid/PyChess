@@ -423,29 +423,33 @@ def summarize_strength_status(
     rounds: int,
     minimum_completed_rounds: int = MIN_STRENGTH_ROUNDS,
 ) -> str:
-    """Issue a strength conclusion only after the completed-pair SPRT reachability floor."""
+    """Gate H1 claims on its reachability floor without suppressing valid early H0 decisions."""
     if not measurement_valid:
         return "not_evaluable_invalid_measurement"
     if smoke_test or not decision_logic_changed:
         return "not_evaluable_smoke_or_no_engine_change"
     if set(experiments) != {"fixed_nodes", "fixed_time"}:
         return "inconclusive_or_unavailable"
+    decisions_by_mode = {
+        mode: experiments[mode].get("sprt", {}).get("decision", "unavailable")
+        for mode in ("fixed_nodes", "fixed_time")
+    }
     completed_by_mode = {
         mode: experiments[mode].get("rounds_completed")
         for mode in ("fixed_nodes", "fixed_time")
     }
-    if (
+    h1_modes = [mode for mode, decision in decisions_by_mode.items() if decision == "h1_accepted"]
+    if h1_modes and (
         rounds < minimum_completed_rounds
         or any(
-            isinstance(value, bool)
-            or not isinstance(value, int)
-            or value < minimum_completed_rounds
-            for value in completed_by_mode.values()
+            isinstance(completed_by_mode[mode], bool)
+            or not isinstance(completed_by_mode[mode], int)
+            or completed_by_mode[mode] < minimum_completed_rounds
+            for mode in h1_modes
         )
     ):
-        return "not_evaluable_below_minimum_completed_rounds"
-    decisions = [experiments[mode].get("sprt", {}).get("decision", "unavailable")
-                 for mode in ("fixed_nodes", "fixed_time")]
+        return "not_evaluable_below_h1_reachability_floor"
+    decisions = [decisions_by_mode[mode] for mode in ("fixed_nodes", "fixed_time")]
     if all(decision == "h1_accepted" for decision in decisions):
         return "candidate_h1_accepted_in_both_modes"
     if all(decision == "h0_accepted" for decision in decisions):
@@ -453,7 +457,6 @@ def summarize_strength_status(
     if "h0_accepted" in decisions and "h1_accepted" in decisions:
         return "conflicting_sprt_decisions_between_modes"
     return "inconclusive_or_unavailable"
-
 
 def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[str]]:
     """Read Fastchess UCI-notation PGN without interpreting UCI tokens as SAN."""
@@ -873,14 +876,13 @@ def validate_fastchess_result(
             f"Fastchess finish reason {finish_reason!r} conflicts with last SPRT summary {sprt['decision']!r}"
         )
     if (
-        expected_sprt_decision
+        expected_sprt_decision == "h1_accepted"
         and minimum_sprt_rounds is not None
         and len(rounds) < minimum_sprt_rounds
     ):
         errors.append(
-            f"Fastchess reported {expected_sprt_decision} after {len(rounds)} completed "
-            f"paired rounds, below the pentanomial SPRT reachability floor of "
-            f"{minimum_sprt_rounds}"
+            f"Fastchess reported H1 after {len(rounds)} completed paired rounds, "
+            f"below the pentanomial H1 reachability floor of {minimum_sprt_rounds}"
         )
     if finish_reason == "completed" and sprt["decision"] in ("h0_accepted", "h1_accepted"):
         errors.append(
@@ -950,7 +952,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Full baseline SHA (defaults to PR #23 head)")
     parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
-    parser.add_argument("--rounds", type=int, default=320, help="Maximum paired opening rounds; must make H1 reachable in the all-wins best case")
+    parser.add_argument("--rounds", type=int, default=640, help="Maximum paired opening rounds; must make H1 reachable in the all-wins best case")
     parser.add_argument("--nodes-per-move", type=int, default=100_000)
     parser.add_argument("--time-control", default="10+1", help="Fastchess time control; 10+1 gives the Python engine more time to complete a scored search iteration")
     parser.add_argument("--hash-mb", type=int, default=32)
@@ -1076,7 +1078,7 @@ def main() -> int:
             "engine_order": ["candidate", "baseline"],
             "rounds_per_experiment": args.rounds,
             "smoke_test": args.smoke_test,
-            "minimum_completed_rounds_for_sprt_decision": minimum_h1_rounds,
+            "minimum_completed_rounds_for_h1_acceptance": minimum_h1_rounds,
             "sprt_pair_statistics": "pentanomial (Fastchess -report penta=true)",
             "minimum_scheduled_rounds_for_h1_reachability": minimum_h1_rounds,
             "all_wins_h1_reachability_llr_at_scheduled_rounds": all_wins_sprt_llr(
@@ -1184,8 +1186,12 @@ def main() -> int:
         strength_exclusion_reasons.append("smoke_test_run")
     if set(completed_rounds_by_mode) != {"fixed_nodes", "fixed_time"}:
         strength_exclusion_reasons.append("both_resource_modes_required")
-    elif any(value < minimum_h1_rounds for value in completed_rounds_by_mode.values()):
-        strength_exclusion_reasons.append("minimum_completed_rounds_not_met")
+    elif any(
+        experiments[mode].get("sprt", {}).get("decision") == "h1_accepted"
+        and completed_rounds_by_mode.get(mode, 0) < minimum_h1_rounds
+        for mode in ("fixed_nodes", "fixed_time")
+    ):
+        strength_exclusion_reasons.append("h1_reachability_floor_not_met")
     if not decision_logic_changed_flag:
         strength_exclusion_reasons.append("no_engine_decision_logic_files_changed")
     strength_eligible = all_valid and not strength_exclusion_reasons
