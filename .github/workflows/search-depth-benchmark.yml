@@ -21,6 +21,12 @@ on:
       - "engine.py"
       - ".github/workflows/search-depth-benchmark.yml"
   workflow_dispatch:
+    inputs:
+      authorize_benchmarks:
+        description: Explicitly authorize Quiescence and full-search performance measurements
+        required: true
+        type: boolean
+        default: false
 
 concurrency:
   group: pychess-quiescence-validation-${{ github.ref }}
@@ -81,6 +87,7 @@ jobs:
         run: python engine.py perft
 
   quiescence-microbenchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true
     name: Quiescence-only Legacy versus Reused
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -138,6 +145,7 @@ jobs:
           retention-days: 30
 
   quiescence-generation-ab:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true
     name: Quiescence generation Legacy versus Selective
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -173,6 +181,7 @@ jobs:
           retention-days: 30
 
   full-search:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true
     name: Full-search A/B depth ${{ matrix.depth }}
     runs-on: ubuntu-latest
     # Deep Kiwipete iterations need a larger engine budget; retain three paired trials.
