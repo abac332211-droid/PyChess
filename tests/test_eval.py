@@ -19,8 +19,77 @@ class TestEval(unittest.TestCase):
     def tearDown(self):
         reset_eval_defaults()
 
+    def test_passed_pawn_bonus_covers_all_advancement_bands_for_both_colours(self):
+        mg = eval_mod.PASSED_PAWN_BONUS_MG_CP
+        eg = eval_mod.PASSED_PAWN_BONUS_EG_CP
+        for advancement in range(7):
+            with self.subTest(colour="white", advancement=advancement):
+                board = ["."] * 64
+                board[7] = "k"
+                board[63] = "K"
+                board[(6 - advancement) * 8 + 3] = "P"
+                self.assertEqual(
+                    eval_mod._passed_pawn_bonus(board),
+                    (mg[advancement], eg[advancement]),
+                )
+            with self.subTest(colour="black", advancement=advancement):
+                board = ["."] * 64
+                board[7] = "k"
+                board[63] = "K"
+                board[(1 + advancement) * 8 + 3] = "p"
+                self.assertEqual(
+                    eval_mod._passed_pawn_bonus(board),
+                    (-mg[advancement], -eg[advancement]),
+                )
+
+    def test_passed_pawn_is_blocked_by_enemy_pawn_on_same_or_adjacent_file_ahead(self):
+        for enemy_file in (2, 3, 4):
+            with self.subTest(colour="white", enemy_file=enemy_file):
+                board = ["."] * 64
+                board[7] = "k"
+                board[63] = "K"
+                board[4 * 8 + 3] = "P"
+                board[3 * 8 + enemy_file] = "p"
+                self.assertEqual(eval_mod._passed_pawn_bonus(board), (0, 0))
+            with self.subTest(colour="black", enemy_file=enemy_file):
+                board = ["."] * 64
+                board[7] = "k"
+                board[63] = "K"
+                board[3 * 8 + 3] = "p"
+                board[4 * 8 + enemy_file] = "P"
+                self.assertEqual(eval_mod._passed_pawn_bonus(board), (0, 0))
+
+    def test_enemy_pawns_behind_do_not_block_and_edge_files_are_bounded(self):
+        white_behind = ["."] * 64
+        white_behind[7] = "k"
+        white_behind[63] = "K"
+        white_behind[4 * 8 + 3] = "P"
+        white_behind[5 * 8 + 3] = "p"
+        self.assertEqual(eval_mod._passed_pawn_bonus(white_behind), (8, 16))
+
+        black_behind = ["."] * 64
+        black_behind[7] = "k"
+        black_behind[63] = "K"
+        black_behind[3 * 8 + 3] = "p"
+        black_behind[2 * 8 + 3] = "P"
+        self.assertEqual(eval_mod._passed_pawn_bonus(black_behind), (-8, -16))
+
+        edge_white = ["."] * 64
+        edge_white[7] = "k"
+        edge_white[63] = "K"
+        edge_white[4 * 8] = "P"
+        edge_white[3 * 8 + 1] = "p"
+        self.assertEqual(eval_mod._passed_pawn_bonus(edge_white), (0, 0))
+
+        edge_black = ["."] * 64
+        edge_black[7] = "k"
+        edge_black[63] = "K"
+        edge_black[3 * 8 + 7] = "p"
+        edge_black[4 * 8 + 6] = "P"
+        self.assertEqual(eval_mod._passed_pawn_bonus(edge_black), (0, 0))
+
     @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
-    def test_tapered_eval_matches_reference_across_18_fens(self):
+    def test_tapered_eval_matches_reference_across_hce_fens(self):
         for fen in VERIFY_FENS:
             with self.subTest(fen=fen):
                 ok, data = verify_tapered_eval(Position, fen)
@@ -121,6 +190,12 @@ class TestEval(unittest.TestCase):
             score = pos.evaluate()
             self.assertLessEqual(abs(score), eval_mod.MAX_STATIC_EVAL_CP)
             self.assertLess(abs(score), 99000)
+
+            # Bound the maximum passed-pawn term on an adversarial board.
+            pos.board = ["P"] * 62 + ["K", "k"]
+            passed_score = pos.evaluate()
+            self.assertLessEqual(abs(passed_score), eval_mod.MAX_STATIC_EVAL_CP)
+            self.assertLess(abs(passed_score), 99000)
         finally:
             (
                 eval_mod.CURRENT_VALUES_MG,
