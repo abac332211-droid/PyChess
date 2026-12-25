@@ -65,17 +65,21 @@ def main():
     previous_alarm_timer = None
     browser_deadline = time.monotonic() + 35 * 60
     current_browser_phase = ["startup"]
+    current_phase_timeout_seconds = [180]
 
     def browser_timeout_handler(_signum, _frame):
         if time.monotonic() >= browser_deadline:
             raise TimeoutError("Browser evidence exceeded its 35-minute total deadline")
         raise TimeoutError(
-            "Browser evidence phase exceeded its 12-minute deadline: "
+            "Browser evidence phase watchdog expired after "
+            + str(current_phase_timeout_seconds[0])
+            + " seconds: "
             + current_browser_phase[0]
         )
 
     def arm_browser_phase(name, seconds=12 * 60):
         current_browser_phase[0] = name
+        current_phase_timeout_seconds[0] = seconds
         if alarm_enabled:
             remaining = browser_deadline - time.monotonic()
             if remaining <= 0:
