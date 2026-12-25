@@ -422,9 +422,9 @@ class TestEngineABBenchmark(unittest.TestCase):
             summary["pentanomial_counts"],
             {"LL": 1, "LD": 1, "WL_DD": 2, "WD": 1, "WW": 1},
         )
-        self.assertEqual(summary["candidate_game_wdl"], {"wins": 6, "draws": 4, "losses": 2})
-        self.assertEqual(summary["candidate_color_wdl"]["white"], {"wins": 3, "draws": 2, "losses": 1})
-        self.assertEqual(summary["candidate_color_wdl"]["black"], {"wins": 3, "draws": 2, "losses": 1})
+        self.assertEqual(summary["candidate_game_wdl"], {"wins": 4, "draws": 4, "losses": 4})
+        self.assertEqual(summary["candidate_color_wdl"]["white"], {"wins": 3, "draws": 1, "losses": 2})
+        self.assertEqual(summary["candidate_color_wdl"]["black"], {"wins": 1, "draws": 3, "losses": 2})
 
     def test_candidate_color_wdl_and_pentanomial_bins_are_reported(self):
         with tempfile.TemporaryDirectory() as temp:
