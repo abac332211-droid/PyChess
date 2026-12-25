@@ -173,6 +173,8 @@ class TestEngineABBenchmark(unittest.TestCase):
     def test_default_pentanomial_sprt_reachability_floor_is_513_pairs(self):
         self.assertEqual(minimum_rounds_for_h1(), 513)
         upper = __import__("math").log((1 - 0.05) / 0.05)
+        self.assertAlmostEqual(all_wins_sprt_llr(512), 2.9388373633, places=8)
+        self.assertAlmostEqual(all_wins_sprt_llr(513), 2.9445772577, places=8)
         self.assertLess(all_wins_sprt_llr(512), upper)
         self.assertGreaterEqual(all_wins_sprt_llr(513), upper)
 
@@ -782,7 +784,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             self.assertFalse(result["measurement_valid"])
 
-    def test_early_sprt_boundary_below_pentanomial_floor_is_invalid(self):
+    def test_early_h1_boundary_below_pentanomial_floor_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h1")
@@ -798,7 +800,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertFalse(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "h1_accepted")
             self.assertTrue(any(
-                "below the pentanomial SPRT reachability floor of 513" in error
+                "below the pentanomial H1 reachability floor of 513" in error
                 for error in result["validation_errors"]
             ))
 
