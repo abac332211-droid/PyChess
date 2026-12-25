@@ -48,3 +48,13 @@ This first isolated term does not yet model the king's distance to the promotion
 4. If either mode is inconclusive, report it as inconclusive; do not claim Elo gain or merge on the basis of unit tests or plausible chess logic.
 
 A successful CI run proves implementation integrity, not increased playing strength. The experiment remains unapproved until the paired match evidence is reviewed.
+
+## Observed CI snapshot — 2026-12-25
+
+All entries below were associated with candidate head `c3bb2ea17a29571ff7ac790076799629385e7263`.
+
+- Workflow run `51717987868` (Python/browser): Python 3.11 and 3.12 validation jobs passed; browser integration and evidence generation passed. The generic Python workflow also ran its TT-history benchmark and Python 3.12 SEE capture-ordering benchmark successfully. These are not passed-pawn playing-strength measurements.
+- Workflow run `51717987901` (search-depth/Quiescence validation): functional tests, full-search depth 5–8 jobs, Quiescence generation comparison, and Quiescence-only microbenchmark jobs completed successfully. These are search/Quiescence validation and performance tasks, not an HCE passed-pawn A/B match.
+- Workflow run `51717987804` (Android APK/emulator): asset equality, APK build, 16 KiB alignment, checksum, and APK upload passed. Android instrumentation failed at `MainActivitySmokeTest.java:400` with `Replacement WebView did not load after renderer termination`. The log also records transient `adb: device offline` messages during emulator readiness. This PR changes no Android source or instrumentation-test files, so the failure is outside this PR's changed-file scope; its underlying cause is not established by this run.
+
+Accordingly, Python and browser CI passed on this candidate head, but the full acceptance gate is not green because Android instrumentation failed. No Fixed Nodes/Fixed Time passed-pawn match was run, and no HCE Elo or playing-strength conclusion is available.
