@@ -449,7 +449,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             for i in range(1, 5)
         ]
         metadata = [{
-            "fastchess_start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+            "fastchess_start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 17 42",
             "opening_family": "test-family",
         }]
         result = summarize_opening_strata(pair_results, metadata)

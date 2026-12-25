@@ -171,8 +171,8 @@ def remove_engine_worktrees(
 
 
 def _canonical_fastchess_fen(fen: str) -> str:
-    """Normalize a FEN to Fastchess's legal-en-passant event representation."""
-    return chess.Board(fen).fen(en_passant="legal")
+    """Normalize an opening identity to Fastchess's first four legal FEN fields."""
+    return " ".join(chess.Board(fen).fen(en_passant="legal").split()[:4])
 
 
 def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list[dict[str, object]]]:
