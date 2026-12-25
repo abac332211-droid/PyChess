@@ -90,3 +90,27 @@ All 12/12 requested-depth trials completed; all 6/6 paired comparisons completed
 **Interpretation:** this supports a measured speed improvement for the reused-quiescence search path on these two fixed positions, with identical search outputs. It is a small fixed-position performance sample, not a general benchmark guarantee, not a playing-strength tournament, and not evidence of any HCE Passed Pawns Elo effect. It must not be used to alter the passed-pawn bonus table.
 
 The separate Passed Pawns strength gate remains pending: no Fixed Nodes/Fixed Time Fastchess tournament has yet been run for base `93b708047d84b58118b005876bbdef5f407c919a` versus the exact PR candidate. Keep all HCE values unchanged and do not merge pending paired-match evidence.
+
+
+## Latest CI snapshot on documentation head — 2026-12-25
+
+The branch head advanced to `e1912b4d83d373d2d44b3e6d803238b9d74337be` with the documentation-only commit `docs: record measured depth-8 search benchmark results`. Base `main` remains `93b708047d84b58118b005876bbdef5f407c919a`.
+
+The exact-head pull_request workflow runs all completed successfully:
+
+- `51782873657` (Python/browser): Python 3.11, Python 3.12, and Browser integration/evidence jobs passed.
+- `51782873723` (Search depth/Quiescence): Python 3.11/3.12 functional jobs, full-search depths 5–8, Quiescence generation Legacy versus Selective, and Quiescence-only Legacy versus Reused all passed.
+- `51782873602` (Android): embedded web-asset equality, APK/test APK build, 16 KiB alignment, and emulator instrumentation job passed.
+
+No jobs in these three runs failed or remained in progress.
+
+The depth-8 artifact `17847189230` from run `51782873723` was downloaded and parsed. It records benchmark source/merge SHA `057c64d6def0df661a2ce9394e1679b6eae524e1`, Python 3.12.16, AMD EPYC 7763, one thread, 32 MB hash, single-PV, three repetitions per mode and position, and fresh isolated processes/TTs.
+
+| Position | Legacy median time | Reused median time | Time reduction | Legacy median NPS | Reused median NPS |
+|---|---:|---:|---:|---:|---:|
+| Opening start | 6.17753 s | 5.77929 s | 6.45% | 10,544.18 | 11,270.77 |
+| Kiwipete middlegame | 171.48816 s | 157.24891 s | 8.30% | 7,308.74 | 7,970.56 |
+
+All 12/12 depth-8 trials and 6/6 paired comparisons completed. Every pair had equal best move, score, PV and node count; there were zero functional mismatches, configuration mismatches, invalid results, or warm-up errors. The paired elapsed-time ratios show the reused path faster in all six observations. This is evidence of a repeatable improvement in this narrow fixed-position search-path comparison only; it is not a general strength measurement and is unrelated to Passed Pawns Elo.
+
+**Current decision:** integration CI is green on exact PR head `e1912b4d83d373d2d44b3e6d803238b9d74337be`. No Fixed Nodes/Fixed Time Fastchess match has been run for the Passed Pawns Base/Candidate pair. Keep the seven HCE table levels unchanged, do not claim Elo gain, and keep PR #73 unmerged pending explicit authorization and the separately defined playing-strength experiment.
