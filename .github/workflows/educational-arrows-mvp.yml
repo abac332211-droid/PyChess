@@ -18,6 +18,12 @@ on:
       - fix/stale-claim-process-reaping-2026-12-11
       - hardening-http-admission-and-storage-2026-12-12
   workflow_dispatch:
+    inputs:
+      authorize_benchmarks:
+        description: Explicitly authorize TT History and SEE performance measurements
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,6 +79,7 @@ jobs:
       - name: Compile all Python sources
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
       - name: TT history benchmark (baseline or post-fix)
+        if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true
         env:
           PYCHESS_EVENT_SHA: ${{ github.sha }}
           PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
@@ -90,7 +97,7 @@ jobs:
       - name: Run unittest suite
         run: python -m unittest discover -v
       - name: SEE capture-ordering benchmark (Python 3.12 only)
-        if: matrix.python-version == '3.12'
+        if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true && matrix.python-version == '3.12'
         env:
           GITHUB_SHA: ${{ github.sha }}
         run: python tools/benchmark_see_ordering.py
