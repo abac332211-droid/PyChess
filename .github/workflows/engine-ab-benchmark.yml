@@ -16,10 +16,10 @@ on:
         required: false
         type: string
       rounds:
-        description: Maximum paired opening rounds (2-320)
+        description: Maximum paired opening rounds (2-640)
         required: true
         type: number
-        default: 100
+        default: 640
       nodes_per_move:
         description: Equal node budget per move
         required: true
@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 320 ))
+          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 640 ))
           [[ "$NODES_PER_MOVE" =~ ^[0-9]+$ ]] && (( NODES_PER_MOVE >= 1000 ))
           [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
           [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( 10#$OPENING_SEED <= 9223372036854775807 ))

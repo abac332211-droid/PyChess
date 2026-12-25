@@ -1221,7 +1221,7 @@ def main() -> int:
             max_rounds=max_available_rounds,
         )
         minimum_required_rounds = max(minimum_h1_rounds, minimum_h0_rounds)
-        if args.rounds < minimum_required_rounds:
+        if args.rounds < minimum_required_rounds and not args.smoke_test:
             raise ValueError(
                 f"--rounds must be at least {minimum_required_rounds}: at {args.elo0:g}/"
                 f"{args.elo1:g} Elo with alpha={args.alpha:g}, beta={args.beta:g}, "
@@ -1391,6 +1391,13 @@ def main() -> int:
                     result["opening_stratification"] = summarize_opening_strata(
                         result.get("pair_results", []), opening_metadata
                     )
+                    if result["opening_stratification"]["unmatched_pair_count"]:
+                        result["validation_errors"].append(
+                            f"{result['opening_stratification']['unmatched_pair_count']} completed pairs "
+                            "could not be matched to the fixed opening-family metadata"
+                        )
+                        result["measurement_valid"] = False
+                        result["validation_status"] = "invalid"
                     report["experiments"][mode] = result
                     if not result.get("measurement_valid"):
                         failed = True
