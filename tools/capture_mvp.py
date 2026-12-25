@@ -58,6 +58,36 @@ def fake_move(uci, score, short, color="green", label="best"):
 
 
 def main():
+    # Bound the complete browser run and each major scenario phase. The CI job
+    # has a larger outer timeout; these watchdogs fail first with a useful phase.
+    alarm_enabled = hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer")
+    previous_alarm_handler = None
+    previous_alarm_timer = None
+    browser_deadline = time.monotonic() + 35 * 60
+    current_browser_phase = ["startup"]
+
+    def browser_timeout_handler(_signum, _frame):
+        if time.monotonic() >= browser_deadline:
+            raise TimeoutError("Browser evidence exceeded its 35-minute total deadline")
+        raise TimeoutError(
+            "Browser evidence phase exceeded its 12-minute deadline: "
+            + current_browser_phase[0]
+        )
+
+    def arm_browser_phase(name, seconds=12 * 60):
+        current_browser_phase[0] = name
+        if alarm_enabled:
+            remaining = browser_deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Browser evidence exceeded its 35-minute total deadline")
+            signal.setitimer(signal.ITIMER_REAL, min(float(seconds), remaining))
+
+    if alarm_enabled:
+        previous_alarm_handler = signal.getsignal(signal.SIGALRM)
+        previous_alarm_timer = signal.getitimer(signal.ITIMER_REAL)
+        signal.signal(signal.SIGALRM, browser_timeout_handler)
+        signal.setitimer(signal.ITIMER_REAL, min(180.0, browser_deadline - time.monotonic()))
+
     port = int(os.environ.get("PCHESS_PORT", "8765"))
     base_url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
@@ -100,6 +130,7 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
 
+            arm_browser_phase("browser-storage")
             print("[browser-evidence] browser and storage checks", flush=True)
             # Confirm both the selectable range and the unchanged default in a real browser.
             depth_options = page.locator("#depth option").evaluate_all(
@@ -913,6 +944,7 @@ def main():
             assert "−30 CP" in bidi_style["text"], bidi_style
             evidence["relative_label_bidi"] = bidi_style
 
+            arm_browser_phase("responsive-layout")
             print("[browser-evidence] responsive and board geometry checks", flush=True)
             # Check the actual touch hit region in CSS pixels on a phone viewport.
             page.set_viewport_size({"width": 390, "height": 844})
@@ -1086,6 +1118,7 @@ def main():
             page.evaluate("() => { window.fetch = window.__serialAnalysis.original; }")
             page.locator("#mode-teach").click()  # Keep whole-position analysis on.
 
+            arm_browser_phase("uci-serialization")
             print("[browser-evidence] live UCI serialization and toggle isolation", flush=True)
             # Disabling piece study during a live whole-position UCI search
             # must not abort that independent request.
@@ -1144,6 +1177,7 @@ def main():
               };
             }""")
             page.locator("#depth").select_option("8")
+            arm_browser_phase("full-position-uci")
             print("[browser-evidence] waiting for full-position UCI busy state", flush=True)
             page.wait_for_function(
                 "() => (window.__toggleIsolation.captured === true && " +
@@ -1240,6 +1274,7 @@ def main():
               };
             }""")
             page.locator("#mode-teach").click()
+            arm_browser_phase("selected-piece-uci")
             print("[browser-evidence] waiting for selected-piece UCI busy state", flush=True)
             page.wait_for_function(
                 "() => (window.__reverseIsolation.captured === true && " +
@@ -1327,6 +1362,7 @@ def main():
             assert page.locator("#sq-e2").is_enabled()
             evidence["play_remains_available_with_analysis_off"] = True
 
+            arm_browser_phase("invalid-tap-regression")
             print("[browser-evidence] invalid-tap and stale-response regression checks", flush=True)
             # An invalid board tap must not invalidate or strand an enabled
             # whole-position search that is already active in the UCI engine.
@@ -1385,6 +1421,7 @@ def main():
               };
             }""")
             page.locator("#mode-play").click()
+            arm_browser_phase("invalid-tap-uci")
             print("[browser-evidence] waiting for invalid-tap full-position UCI busy state", flush=True)
             page.wait_for_function(
                 "() => (window.__invalidTap.captured === true && " +
@@ -1521,6 +1558,7 @@ def main():
             page.locator("#mode-play").click()
             page.locator("#depth").select_option("3")
 
+            arm_browser_phase("mixed-mode-recovery")
             print("[browser-evidence] mixed-mode invalid-tap recovery", flush=True)
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
@@ -2180,6 +2218,7 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
+            arm_browser_phase("game-undo-refresh")
             print("[browser-evidence] game, undo, and automatic refresh checks", flush=True)
             # Full-position analysis stays available as a separate, non-playing
             # action while the user is in live play mode.
@@ -2332,6 +2371,7 @@ def main():
             page.screenshot(path=str(play_screenshot), full_page=True)
             evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
 
+            arm_browser_phase("mobile-touch")
             print("[browser-evidence] final touch interaction checks", flush=True)
             # Emulate a touch-capable phone browser, then tap the SVG hit circle.
             mobile_context = browser.new_context(
@@ -2388,6 +2428,8 @@ def main():
         )
         print(json.dumps(evidence, ensure_ascii=False, indent=2))
     finally:
+        if alarm_enabled:
+            signal.setitimer(signal.ITIMER_REAL, 0)
         # Failure-path cleanup: restore the pristine browser fetch, release every
         # test-held response, abort outstanding health polls, and close contexts.
         if page is not None:
@@ -2460,6 +2502,12 @@ def main():
                 except ProcessLookupError:
                     pass
             server.wait(timeout=2)
+        if alarm_enabled:
+            signal.signal(signal.SIGALRM, previous_alarm_handler)
+            if previous_alarm_timer is not None and previous_alarm_timer[0] > 0:
+                signal.setitimer(
+                    signal.ITIMER_REAL, previous_alarm_timer[0], previous_alarm_timer[1]
+                )
 
 
 if __name__ == "__main__":
