@@ -20,6 +20,7 @@ from tools.benchmark_engine_ab import (
     remove_engine_worktrees,
     validate_harness_checkout,
     summarize_opening_strata,
+    summarize_paired_results,
     is_valid_maxmoves_adjudication,
     parse_sprt_summary,
     all_wins_sprt_llr,
@@ -384,6 +385,46 @@ class TestEngineABBenchmark(unittest.TestCase):
         if warning:
             (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
 
+
+
+    def test_all_pentanomial_bins_follow_candidate_engine_perspective(self):
+        outcomes = [
+            ("W", "W", "WW"),
+            ("W", "D", "WD"),
+            ("W", "L", "WL_DD"),
+            ("D", "D", "WL_DD"),
+            ("L", "D", "LD"),
+            ("L", "L", "LL"),
+        ]
+        completed = {}
+        starts = {}
+        finishes = {}
+        white_result = {"W": "1-0", "D": "1/2-1/2", "L": "0-1"}
+        black_result = {"W": "0-1", "D": "1/2-1/2", "L": "1-0"}
+        for round_number, (candidate_white, candidate_black, _) in enumerate(outcomes, start=1):
+            first_id, second_id = round_number * 2 - 1, round_number * 2
+            first = {
+                "game": first_id, "round": round_number,
+                "white": "PyChess-candidate", "black": "PyChess-baseline",
+                "start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+            }
+            second = {
+                "game": second_id, "round": round_number,
+                "white": "PyChess-baseline", "black": "PyChess-candidate",
+                "start_fen": first["start_fen"],
+            }
+            starts[first_id], starts[second_id] = first, second
+            finishes[first_id] = {"result": white_result[candidate_white]}
+            finishes[second_id] = {"result": black_result[candidate_black]}
+            completed[round_number] = [first, second]
+        summary = summarize_paired_results(completed, starts, finishes)
+        self.assertEqual(
+            summary["pentanomial_counts"],
+            {"LL": 1, "LD": 1, "WL_DD": 2, "WD": 1, "WW": 1},
+        )
+        self.assertEqual(summary["candidate_game_wdl"], {"wins": 6, "draws": 4, "losses": 2})
+        self.assertEqual(summary["candidate_color_wdl"]["white"], {"wins": 3, "draws": 2, "losses": 1})
+        self.assertEqual(summary["candidate_color_wdl"]["black"], {"wins": 3, "draws": 2, "losses": 1})
 
     def test_candidate_color_wdl_and_pentanomial_bins_are_reported(self):
         with tempfile.TemporaryDirectory() as temp:

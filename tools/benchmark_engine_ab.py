@@ -1144,9 +1144,16 @@ def run_experiment(
         validation["validation_errors"].append(f"Fastchess exceeded {timeout_seconds}-second timeout")
         validation["measurement_valid"] = False
         validation["validation_status"] = "invalid"
+    elapsed_seconds = round(time.monotonic() - started, 3)
+    decision = validation.get("sprt", {}).get("decision")
+    finish_reason = validation.get("sprt", {}).get("tournament_finish_reason")
     return {
         "returncode": returncode, "run_succeeded": returncode == 0 and not timed_out, "timed_out": timed_out,
-        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "elapsed_seconds": elapsed_seconds,
+        "stopping_elapsed_seconds": elapsed_seconds,
+        "sprt_decision_time_seconds": elapsed_seconds if decision in ("h0_accepted", "h1_accepted") else None,
+        "stopping_round": validation.get("rounds_completed", 0),
+        "no_decision_at_cap": finish_reason == "completed" and decision == "inconclusive",
         "stdout_file": "stdout.txt", "stderr_file": "stderr.txt",
         "pgn_file": "games.pgn" if (output_dir / "games.pgn").exists() else None,
         "events_file": "events.ndjson" if (output_dir / "events.ndjson").exists() else None,
