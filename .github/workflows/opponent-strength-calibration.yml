@@ -8,6 +8,11 @@ on:
       - integration/search-depth-opponent-calibration-2026-12-16
   workflow_dispatch:
     inputs:
+      authorize_benchmarks:
+        description: Explicitly authorize real-engine calibration matches
+        required: true
+        type: boolean
+        default: false
       pair:
         description: Adjacent difficulty levels to compare
         required: true
@@ -36,7 +41,7 @@ jobs:
   calibration:
     # Keep this legacy bounded comparison on its original branch only.
     # The integration branch runs the separate unbounded full-matrix job below.
-    if: github.ref == 'refs/heads/feat/opponent-levels-undo-2026-12-11'
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true && github.ref == 'refs/heads/feat/opponent-levels-undo-2026-12-11'
     name: Paired-opening engine match
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -95,7 +100,7 @@ jobs:
           retention-days: 30
 
   full-matrix:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/ops/calibration-unbounded-auto-draw-2026-12-15' || github.ref == 'refs/heads/integration/search-depth-opponent-calibration-2026-12-16')
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_benchmarks == true && (github.ref == 'refs/heads/ops/calibration-unbounded-auto-draw-2026-12-15' || github.ref == 'refs/heads/integration/search-depth-opponent-calibration-2026-12-16')
     name: Full calibration ${{ matrix.pair }}
     strategy:
       fail-fast: false
