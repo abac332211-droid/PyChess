@@ -109,7 +109,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         lines, metadata = build_opening_epd(DEFAULT_OPENING_SEED)
         again, again_metadata = build_opening_epd(DEFAULT_OPENING_SEED)
         expected = len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY
-        self.assertEqual(expected, 320)
+        self.assertEqual(expected, 640)
         self.assertEqual(len(lines), expected)
         self.assertEqual(len(set(lines)), expected)
         self.assertEqual(lines, again)
@@ -149,6 +149,8 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(command[command.index("-maxmoves") + 1], str(MAX_MOVES))
         self.assertIn("order=random", command)
         self.assertEqual(command[command.index("-srand") + 1], "1234")
+        self.assertIn("-report", command)
+        self.assertEqual(command[command.index("-report") + 1], "penta=true")
         self.assertIn("-sprt", command)
         self.assertNotIn("tc=10+0.1", command)
 
@@ -166,13 +168,13 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertNotIn("nodes=100000", command)
         self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
         self.assertIn("-strict", command)
+        self.assertEqual(command[command.index("-report") + 1], "penta=true")
 
-    def test_default_sprt_pair_cap_can_reach_plus_two_elo_h1_only_from_257_rounds(self):
-        self.assertEqual(minimum_rounds_for_h1(), 257)
+    def test_default_pentanomial_sprt_reachability_floor_is_513_pairs(self):
+        self.assertEqual(minimum_rounds_for_h1(), 513)
         upper = __import__("math").log((1 - 0.05) / 0.05)
-        self.assertLess(all_wins_sprt_llr(100), upper)
-        self.assertLess(all_wins_sprt_llr(256), upper)
-        self.assertGreaterEqual(all_wins_sprt_llr(257), upper)
+        self.assertLess(all_wins_sprt_llr(512), upper)
+        self.assertGreaterEqual(all_wins_sprt_llr(513), upper)
 
     def test_sprt_parser_distinguishes_hypothesis_boundaries(self):
         self.assertEqual(parse_sprt_summary("LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h1_accepted")
@@ -193,11 +195,11 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_strength_summary_requires_valid_both_modes(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 600},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 600},
         }
         self.assertEqual(
-            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=320),
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
             "candidate_h1_accepted_in_both_modes",
         )
     def test_sprt_parser_uses_last_summary_not_intermediate_summary(self):
@@ -243,13 +245,13 @@ class TestEngineABBenchmark(unittest.TestCase):
             "not_evaluable_below_minimum_completed_rounds",
         )
 
-    def test_sprt_boundary_before_twenty_completed_rounds_cannot_issue_strength_verdict(self):
+    def test_sprt_boundary_below_pentanomial_floor_cannot_issue_strength_verdict(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 1},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 20},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 512},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 600},
         }
         self.assertEqual(
-            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=320),
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
             "not_evaluable_below_minimum_completed_rounds",
         )
 
@@ -780,7 +782,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             self.assertFalse(result["measurement_valid"])
 
-    def test_early_sprt_boundary_allows_complete_pair_before_scheduled_limit(self):
+    def test_early_sprt_boundary_below_pentanomial_floor_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h1")
@@ -791,20 +793,14 @@ class TestEngineABBenchmark(unittest.TestCase):
             result = validate_fastchess_result(
                 directory, returncode=0,
                 stdout="LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+                minimum_sprt_rounds=513,
             )
-            self.assertTrue(result["measurement_valid"])
+            self.assertFalse(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "h1_accepted")
-            early_experiments = {
-                "fixed_nodes": {"sprt": result["sprt"], "rounds_completed": result["rounds_completed"]},
-                "fixed_time": {"sprt": result["sprt"], "rounds_completed": result["rounds_completed"]},
-            }
-            self.assertEqual(
-                summarize_strength_status(
-                    early_experiments, measurement_valid=True, smoke_test=False,
-                    decision_logic_changed=True, rounds=100,
-                ),
-                "not_evaluable_below_minimum_completed_rounds",
-            )
+            self.assertTrue(any(
+                "below the pentanomial SPRT reachability floor of 513" in error
+                for error in result["validation_errors"]
+            ))
 
     def test_sprt_finish_reason_must_match_last_llr_decision(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: Paired opening rounds (minimum 257 for +2 Elo H1 reachability in the all-wins best case)
+        description: Paired opening rounds (minimum 513 for +2 Elo pentanomial H1 reachability; maximum 640 unique openings)
         required: true
         type: number
-        default: 320
+        default: 640
       nodes_per_move:
         description: Identical node budget per move in Fixed Nodes mode
         required: true
@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 257 && ROUNDS <= 320 ))
+          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 513 && ROUNDS <= 640 ))
           [[ "$NODES_PER_MOVE" =~ ^[0-9]+$ ]] && (( NODES_PER_MOVE >= 1000 ))
           [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
           [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( 10#$OPENING_SEED <= 9223372036854775807 ))

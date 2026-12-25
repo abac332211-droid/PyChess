@@ -19,10 +19,12 @@ Both experiments run:
 - **Fixed Nodes:** identical per-move node budget (default 100,000).
 - **Fixed Time:** identical UCI time control (default `10+1`).
 - One thread and 32 MB hash for both engines, as configured by the harness.
-- The same deterministic 320-position opening corpus and seed; color-swapped games; candidate is SPRT H1.
-- SPRT hypotheses: Elo0=0, Elo1=2 by default, alpha=0.05, beta=0.05.
-- A strength conclusion is gated on **at least 20 completed paired opening rounds in each resource mode**; the report uses completed rounds, never the requested cap, for this check.
-- For the fixed SPRT hypotheses (Elo0=0, Elo1=+2, alpha=beta=0.05), the Fastchess logistic all-wins calculation shows that **257 paired rounds** are the minimum cap at which H1 can be reached at all. The workflow therefore defaults to 320 and rejects caps below 257.
+- The same deterministic 640-position opening corpus and seed; color-swapped games; candidate is SPRT H1.
+- SPRT hypotheses: Elo0=0, Elo1=+2, alpha=0.05, beta=0.05, with Fastchess logistic pentanomial statistics explicitly enabled via `-report penta=true`.
+- A color-swapped pair is one pentanomial observation across the five bins LL, LD, (WL+DD), WD, WW; the completed-round count is checked against the actual SPRT reachability floor.
+- For these hypotheses, Fastchess v1.8.3-alpha's pentanomial logistic LLR reaches H1 first at **513 paired rounds** in the all-candidate-wins best case: 512 remains below the upper boundary, while 513 crosses it. The workflow therefore defaults to 640 and rejects caps below 513.
+- Every scheduled pair consumes a distinct opening from the 640-position suite; the book does not wrap around before the allowed cap.
+- Any SPRT H0/H1 finish reported below 513 completed pairs is rejected as inconsistent with the pinned Fastchess statistic.
 - 257 is only a mathematical reachability floor under the extreme all-wins outcome, not a power guarantee. A valid 320-round run can still finish inconclusive; it must never be described as proof of a strength change unless the SPRT decision is accepted.
 
 The runner validates Fastchess NDJSON events and PGN against legal move replay, verifies color-swapped opening pairs, and retains raw logs and match evidence. A valid completed experiment can still be statistically inconclusive.
@@ -37,4 +39,4 @@ The runner validates Fastchess NDJSON events and PGN against legal move replay, 
 
 ## Execution
 
-After this PR is merged, open Actions → **PyChess SEARCH-61 equal-resource playing-strength A/B** → Run workflow. Keep the default 320 paired rounds. The workflow is manual by design; creating this PR does not start matches. The harness independently rejects a round cap that cannot reach the H1 boundary even in the all-wins best case, and it refuses a strength conclusion unless both modes actually complete at least 20 paired rounds. A completed run that does not cross the SPRT boundary remains inconclusive.
+After this PR is merged, open Actions → **PyChess SEARCH-61 equal-resource playing-strength A/B** → Run workflow. Keep the default 640 paired rounds. The workflow is manual by design; creating this PR does not start matches. The harness explicitly requests pentanomial reporting, so its reachability calculation and Fastchess's live SPRT use the same paired statistic. The harness independently rejects a round cap that cannot reach the H1 boundary even in the all-wins best case, and it refuses a strength conclusion unless both modes actually complete at least the calculated pentanomial reachability floor. A completed run that does not cross the SPRT boundary remains inconclusive.
