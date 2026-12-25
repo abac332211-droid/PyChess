@@ -81,11 +81,19 @@ def main():
         "pr_metadata_source": os.environ.get("PYCHESS_PR_METADATA_SOURCE") or None,
         "commit_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA") or os.environ.get("GITHUB_SHA"),
     }
+    browser = None
+    page = None
+    storage_failure_context = None
+    mobile_context = None
     try:
         wait_for_server(base_url + "/api/health", server)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
+            page.add_init_script("""() => {
+              window.__PYCHESS_ORIGINAL_FETCH__ = window.fetch.bind(window);
+              window.__PYCHESS_TEST_HEALTH_CONTROLLERS__ = [];
+            }""")
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
 
@@ -141,6 +149,7 @@ def main():
                 "new_game_state_persisted": True,
             }
             storage_failure_context.close()
+            storage_failure_context = None
 
             # Exact board-square parity and accessible row/grid structure.
             colors = page.evaluate("""() => Object.fromEntries(
@@ -996,6 +1005,7 @@ def main():
                     while (Date.now() < deadline) {
                       let health;
                     const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
                     const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
                     try {
                       const healthResponse = await original('/api/health', {signal: healthController.signal});
@@ -1092,6 +1102,7 @@ def main():
                     while (Date.now() < deadline) {
                       let health;
                     const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
                     const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
                     try {
                       const healthResponse = await original('/api/health', {signal: healthController.signal});
@@ -1186,6 +1197,7 @@ def main():
                     while (Date.now() < deadline) {
                       let health;
                     const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
                     const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
                     try {
                       const healthResponse = await original('/api/health', {signal: healthController.signal});
@@ -1331,6 +1343,7 @@ def main():
                     while (Date.now() < deadline) {
                       let health;
                     const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
                     const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
                     try {
                       const healthResponse = await original('/api/health', {signal: healthController.signal});
@@ -1425,6 +1438,7 @@ def main():
                   while (Date.now() < deadline) {
                     let health;
                     const healthController = new AbortController();
+                    window.__PYCHESS_TEST_HEALTH_CONTROLLERS__.push(healthController);
                     const healthRequestTimeout = setTimeout(() => healthController.abort(), 2000);
                     try {
                       const healthResponse = await original('/api/health', {signal: healthController.signal});
@@ -2361,7 +2375,9 @@ def main():
             mobile_page.screenshot(path=str(mobile_screenshot), full_page=True)
             evidence["mobile_screenshot"] = str(mobile_screenshot.relative_to(ROOT))
             mobile_context.close()
+            mobile_context = None
             browser.close()
+            browser = None
 
         evidence["javascript_errors"] = errors
         (ARTIFACTS / "educational-arrows-evidence.json").write_text(
@@ -2369,6 +2385,56 @@ def main():
         )
         print(json.dumps(evidence, ensure_ascii=False, indent=2))
     finally:
+        # Failure-path cleanup: restore the pristine browser fetch, release every
+        # test-held response, abort outstanding health polls, and close contexts.
+        if page is not None:
+            try:
+                page.evaluate("""() => {
+                  const states = [
+                    window.__serialAnalysis, window.__toggleIsolation,
+                    window.__reverseIsolation, window.__invalidTap,
+                    window.__mixedTap, window.__bestMoveCancelTest,
+                    window.__bestMoveDuringPlay, window.__playDuringPieceAnalysis,
+                    window.__claimRaceTest
+                  ].filter(Boolean);
+                  for (const state of states) {
+                    state.abortRequested = true;
+                    try { state.healthController?.abort(); } catch (_) {}
+                    for (const key of ['release', 'released', 'releasePlay']) {
+                      try { if (typeof state[key] === 'function') state[key](); } catch (_) {}
+                    }
+                  }
+                  for (const key of [
+                    '__releaseDelayedStatus', '__releaseDelayedAnalysis'
+                  ]) {
+                    try { if (typeof window[key] === 'function') window[key](); } catch (_) {}
+                  }
+                  for (const key of ['__pendingAnalyzes', '__pendingCancels']) {
+                    for (const item of (window[key] || [])) {
+                      try { if (typeof item.resolve === 'function') item.resolve(); } catch (_) {}
+                    }
+                  }
+                  for (const controller of (window.__PYCHESS_TEST_HEALTH_CONTROLLERS__ || [])) {
+                    try { controller.abort(); } catch (_) {}
+                  }
+                  if (typeof window.__PYCHESS_ORIGINAL_FETCH__ === 'function') {
+                    window.fetch = window.__PYCHESS_ORIGINAL_FETCH__;
+                  }
+                }""")
+            except Exception:
+                # The page may already be closed or the browser process may have failed.
+                pass
+        for context in (mobile_context, storage_failure_context):
+            if context is not None:
+                try:
+                    context.close()
+                except Exception:
+                    pass
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
         server.terminate()
         try:
             server.wait(timeout=5)
