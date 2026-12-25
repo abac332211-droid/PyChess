@@ -1669,6 +1669,9 @@ function toggleAnalysis(kind) {
   state.analysisScheduleId += 1;
   if (kind === "study" && !state.studyAnalysisEnabled) {
     cancelActiveRequest("study", true);
+    // A disabled automatic search must not be treated as completed when the
+    // user turns the switch back on at the same position and depth.
+    state.studyAnalysisKey = null;
     setPieceAnalysisInactive("دراسة القطعة متوقفة؛ يمكنك متابعة اللعب وتحليل الموقف كاملًا.");
   } else if (kind === "play" && !state.playAnalysisEnabled) {
     cancelActiveRequest("play", true);
