@@ -1,6 +1,16 @@
 name: SEARCH-61 resumability and UCI Strict validation
 
 on:
+  push:
+    branches:
+      - benchmark/search-61-equal-resource-strength-2026-12-25
+    paths:
+      - "tools/benchmark_engine_ab.py"
+      - "tools/benchmark_engine_ab_resume.py"
+      - "tests/test_engine_ab_benchmark.py"
+      - "tests/test_engine_ab_resume.py"
+      - "pychess_engine/uci.py"
+      - ".github/workflows/search-61-resume-validation.yml"
   pull_request:
     branches: [main]
     paths:
