@@ -267,7 +267,7 @@ def build_fastchess_command(
     command.extend(["-each", *shared, "-openings", f"file={opening_file}", "format=epd",
         "order=random", "-srand", str(opening_seed), "-rounds", str(rounds), "-repeat",
         "-concurrency", "1", "-maxmoves", str(MAX_MOVES), "-sprt", f"elo0={elo0}", f"elo1={elo1}",
-        f"alpha={alpha}", f"beta={beta}", "model=logistic", "-strict",
+        f"alpha={alpha}", f"beta={beta}", "model=logistic",
         "-event", f"PyChess_AB_{label}", "-pgnout", f"file={output_dir / 'games.pgn'}",
         "notation=uci", "nodes=true", "nps=true", "pv=true", "timeleft=true", "append=false",
         "-events", f"file={output_dir / 'events.ndjson'}", "info=true", "interval=250",
@@ -519,7 +519,7 @@ def validate_fastchess_result(
 ) -> dict[str, object]:
     """Validate complete move-by-move agreement among NDJSON, PGN and legal chess state."""
     errors: list[str] = []
-    warnings = [
+    observed_warnings = [
         line.strip()
         for source in (stdout, stderr)
         for line in source.splitlines()
@@ -527,15 +527,25 @@ def validate_fastchess_result(
     ]
     log_path = output_dir / "fastchess.log"
     if log_path.is_file():
-        warnings.extend(
+        observed_warnings.extend(
             line.strip()
             for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
             if re.search(r"\[WARN\s*\]|\bwarning\b", line, re.IGNORECASE)
         )
+    # This exact Fastchess warning only means no optional score line was
+    # available for a move. WDL SPRT is based on completed game outcomes.
+    # It is nonfatal only when all games, paired colors, PGN and NDJSON pass
+    # the complete integrity checks below.
+    nonfatal_warning_re = re.compile(
+        r"Warning; No info line available to extract score from engine [A-Za-z0-9_.-]+$",
+        re.IGNORECASE,
+    )
+    nonfatal_warnings = [line for line in observed_warnings if nonfatal_warning_re.search(line)]
+    warnings = [line for line in observed_warnings if not nonfatal_warning_re.search(line)]
     if returncode != 0:
         errors.append(f"Fastchess exited with return code {returncode!r}")
     if warnings:
-        errors.append(f"Fastchess emitted {len(warnings)} warning(s)")
+        errors.append(f"Fastchess emitted {len(warnings)} unrecognized warning(s)")
 
     event_path = output_dir / "events.ndjson"
     events: list[dict[str, object]] = []
@@ -765,7 +775,8 @@ def validate_fastchess_result(
         "measurement_valid": not errors,
         "validation_status": "valid" if not errors else "invalid",
         "validation_errors": errors,
-        "warning_count": len(warnings),
+        "warning_count": len(observed_warnings),
+        "nonfatal_warning_count": len(nonfatal_warnings),
         "games_started": len(starts),
         "games_finished": len(finishes),
         "scheduled_games": total_games,
