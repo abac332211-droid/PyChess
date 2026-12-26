@@ -1,16 +1,13 @@
 name: HCE passed-pawn strength A/B
 
 on:
-  push:
-    branches:
-      - strength/hce-passed-pawns-isolated-2026-12-25
-    paths:
-      - "pychess_engine/constants.py"
-      - "pychess_engine/eval.py"
-      - "tests/test_engine_ab_benchmark.py"
-      - "tools/benchmark_engine_ab.py"
-      - "requirements-test.txt"
-      - ".github/workflows/hce-passed-pawns-strength.yml"
+  workflow_dispatch:
+    inputs:
+      confirm_experiment:
+        description: "Explicitly authorize the paired Fixed Nodes and Fixed Time strength experiment"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +19,7 @@ concurrency:
 
 jobs:
   passed-pawn-strength:
+    if: ${{ inputs.confirm_experiment == true }}
     name: Passed-pawn Fixed Nodes and Fixed Time SPRT
     runs-on: ubuntu-latest
     timeout-minutes: 360
