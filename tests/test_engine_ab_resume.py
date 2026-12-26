@@ -10,11 +10,21 @@ from tools.benchmark_engine_ab_resume import (
     BASELINE_SHA, CANDIDATE_SHA, UCI_BLOB_SHA, PROTOCOL, REQUIRED_FILES, fastchess_opening_order, build_experiment_identity,
     ResumeError, aggregate_pairs, append_event, atomic_write_json,
     create_batch_manifest, get_experiment_id, load_state, make_fastchess_stats_config,
-    new_state, pentanomial_llr, quarantine_pair, record_pair_game, register_batch,
+    new_state, pentanomial_llr, quarantine_pair, record_pair_game, record_pair_attempt, register_batch, reconcile_event_chain,
     sha256_bytes, verify_batch_manifest, verify_event_chain,
 )
 
 A, B, C = "a"*64, "b"*64, "c"*64
+FIXTURE_MANIFEST = {
+    "schema_version": 1,
+    "experiment_id": None,
+    "batch_id": "batch-fixture",
+    "required_files": [],
+    "files": {},
+    "missing_files": [],
+    "unexpected_files": [],
+    "complete": True,
+}
 
 def identity(mode="fixed_nodes"):
     order=[sha256_bytes(f"opening-{i}".encode()) for i in range(1,641)]
@@ -28,7 +38,17 @@ def identity(mode="fixed_nodes"):
         "opening_count":640,"mode":mode,"protocol":copy.deepcopy(PROTOCOL),
     }
 
+def ensure_fixture_batch(state):
+    if not any(item.get("batch_id") == "batch-fixture" for item in state["batches"]):
+        manifest = dict(FIXTURE_MANIFEST)
+        manifest["experiment_id"] = state["experiment_id"]
+        register_batch(state, "batch-fixture", manifest, "unit-test")
+
+
 def game(gid, result, label):
+    manifest = dict(FIXTURE_MANIFEST)
+    # The digest is deterministic and matches the manifest registered by ensure_fixture_batch.
+    manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     return {
         "status":"complete",
         "game_id":gid,
@@ -38,11 +58,13 @@ def game(gid, result, label):
         "evidence":{
             "pgn_sha256":sha256_bytes((label+"pgn").encode()),
             "events_sha256":sha256_bytes((label+"events").encode()),
-            "manifest_sha256":sha256_bytes(b"batch-fixture-manifest"),
+            "manifest_sha256":sha256_bytes(manifest_bytes),
         },
     }
 
+
 def add_pair(state, pair_id, outcomes):
+    ensure_fixture_batch(state)
     opening=state["identity"]["opening_order"][pair_id-1]
     record_pair_game(state,pair_id,opening,"candidate_white",game(2*pair_id-1,outcomes[0],f"{pair_id}w"))
     record_pair_game(state,pair_id,opening,"candidate_black",game(2*pair_id,outcomes[1],f"{pair_id}b"))
@@ -122,6 +144,38 @@ class EventChainTests(unittest.TestCase):
             append_event(path,state,{"kind":"batch_finished"})
             self.assertEqual(len(verify_event_chain(path,state)),2)
 
+    def test_reconcile_batch_commit_after_snapshot_before_final_state_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            state=new_state(identity())
+            manifest={"schema_version":1,"experiment_id":state["experiment_id"],
+                      "batch_id":"batch-journal","files":{},"required_files":[],
+                      "missing_files":[],"unexpected_files":[],"complete":True}
+            register_batch(state,"batch-journal",manifest,"producer-run")
+            path=root/"events.chain.ndjson"
+            append_event(path,state,{"kind":"batch_committed","batch_id":"batch-journal",
+                                     "manifest_sha256":hash_manifest(manifest),
+                                     "completed_pairs":0})
+            # Simulate power loss after durable NDJSON append but before the last Snapshot write.
+            stale=new_state(identity())
+            stale["batches"]=copy.deepcopy(state["batches"])
+            entries=reconcile_event_chain(path,stale)
+            self.assertEqual(len(entries),1)
+            self.assertEqual(stale["event_chain_count"],1)
+            atomic_write_json(root/"state.json",stale)
+            self.assertEqual(load_state(root/"state.json",identity())["event_chain_count"],1)
+
+    def test_uncommitted_or_foreign_journal_tail_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            state=new_state(identity())
+            path=root/"events.chain.ndjson"
+            append_event(path,state,{"kind":"batch_committed","batch_id":"missing",
+                                     "manifest_sha256":"f"*64,"completed_pairs":0})
+            stale=new_state(identity())
+            with self.assertRaises(ResumeError):
+                reconcile_event_chain(path,stale)
+
     def test_torn_or_tampered_event_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"events.ndjson"; state=new_state(identity())
@@ -170,6 +224,29 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ResumeError):
                 verify_batch_manifest(d,state["experiment_id"])
 
+    def test_import_verified_batch_registers_pair_evidence_once(self):
+        from tools.benchmark_engine_ab_resume import import_verified_batch
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            state=new_state(identity())
+            batch=root/"batch-0001"
+            batch.mkdir()
+            for name in REQUIRED_FILES:
+                (batch/name).write_text("actual evidence fixture: "+name+"\n")
+            manifest=create_batch_manifest(batch,state["experiment_id"],"batch-0001")
+            leg={
+                "pair_id":1,"candidate_color":"candidate_white","candidate_result":"W",
+                "canonical_game_id":1,"fastchess_game_id":1,
+                "opening_sha256":state["identity"]["opening_order"][0],
+            }
+            import_verified_batch(state,batch,"batch-0001","producer-run",[leg])
+            self.assertEqual(state["completed_pairs"],0)
+            self.assertEqual(state["pairs"]["1"]["games"]["candidate_white"]["evidence"]["manifest_sha256"],
+                             hash_manifest(manifest))
+            import_verified_batch(state,batch,"batch-0001","consumer-run",[leg])
+            self.assertEqual(len(state["batches"]),1)
+            self.assertEqual(len(state["pairs"]["1"]["games"]),1)
+
     def test_incomplete_evidence_is_marked_and_not_accepted_as_complete(self):
         with tempfile.TemporaryDirectory() as temp:
             d=Path(temp)/"batch"; d.mkdir()
@@ -189,8 +266,24 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ResumeError): register_batch(state,"batch-0001",second,"2")
 
 class PairLedgerTests(unittest.TestCase):
+    def test_aborted_attempt_is_preserved_but_not_counted(self):
+        state=new_state(identity())
+        ensure_fixture_batch(state)
+        opening=state["identity"]["opening_order"][0]
+        self.assertTrue(record_pair_attempt(
+            state,1,opening,"candidate_white","batch-fixture","started",
+            fastchess_game_id=1,
+        ))
+        self.assertTrue(record_pair_attempt(
+            state,1,opening,"candidate_white","batch-fixture","aborted",
+            fastchess_game_id=1,reason="SIGTERM after first complete leg",
+        ))
+        self.assertEqual(aggregate_pairs(state)["completed_pairs"],0)
+        self.assertEqual(aggregate_pairs(state)["games"],0)
+        self.assertEqual(len(state["pairs"]["1"]["attempts"]),2)
+
     def test_single_finished_leg_is_not_a_pair(self):
-        state=new_state(identity()); opening=state["identity"]["opening_order"][0]
+        state=new_state(identity()); ensure_fixture_batch(state); opening=state["identity"]["opening_order"][0]
         record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
         result=aggregate_pairs(state)
         self.assertEqual((result["completed_pairs"],result["games"]),(0,0))
@@ -205,7 +298,7 @@ class PairLedgerTests(unittest.TestCase):
             record_pair_game(state,1,opening,"candidate_white",game(1,"L","conflict"))
 
     def test_duplicate_game_id_and_changed_opening_fail(self):
-        state=new_state(identity()); opening=state["identity"]["opening_order"][0]
+        state=new_state(identity()); ensure_fixture_batch(state); opening=state["identity"]["opening_order"][0]
         record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
         with self.assertRaises(ResumeError):
             record_pair_game(state,1,opening,"candidate_black",game(1,"D","duplicate"))
