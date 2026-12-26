@@ -36,7 +36,7 @@ Its aggregation of final per-move search records is:
 
 The report states that neither engine exceeded 100,000 recorded nodes in the examined records.
 
-These figures are a **material warning**: the recorded node consumption differs substantially between the engines, while the candidate's recorded NPS is about 2.05 times the baseline's. The observed match score (45 wins, 5 draws, 14 losses from the candidate perspective; 74.2% score) therefore cannot presently be attributed solely to better search/evaluation quality under demonstrated equal search effort.
+These figures are a **material diagnostic signal**: the recorded node consumption differs substantially between the engines, while the candidate's recorded NPS is about 2.05 times the baseline's. However, the presence of both a node limit and a time control in Fastchess configuration is not by itself evidence that the node limit was ignored. The official Fastchess manual documents a usage pattern combining per-engine `nodes=N` with a shared `tc=...` setting (see [Fastchess manual](https://github.com/Disservin/fastchess/blob/master/man.md#examples)). The exact behavior of the pinned v1.8.3-alpha binary and PyChess UCI handling still need source-level confirmation. The observed match score (45 wins, 5 draws, 14 losses from the candidate perspective; 74.2% score) therefore cannot yet be attributed solely to better search/evaluation quality, but the reason for the node-count difference remains unresolved.
 
 ### Important qualification
 
