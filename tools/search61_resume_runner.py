@@ -503,9 +503,11 @@ def write_artifact_manifest(root: Path) -> dict[str, Any]:
     for path in sorted(root.rglob("*")):
         if path.name == ARTIFACT_MANIFEST:
             continue
-        if path.is_symlink() or not path.is_file():
-            if path.is_dir():
-                continue
+        if path.is_symlink():
+            raise ResumeError(f"Artifact contains a symbolic link: {path}")
+        if path.is_dir():
+            continue
+        if not path.is_file():
             raise ResumeError(f"Artifact contains a non-regular path: {path}")
         relative = path.relative_to(root).as_posix()
         files[relative] = {"sha256": file_sha256(path), "size": path.stat().st_size}
@@ -521,9 +523,12 @@ def verify_artifact_manifest(root: Path) -> dict[str, Any]:
         raise ResumeError(f"Cannot read root Artifact Manifest: {exc}") from exc
     if manifest.get("schema_version") != 1 or not isinstance(manifest.get("files"), dict):
         raise ResumeError("Invalid root Artifact Manifest schema")
+    entries = list(root.rglob("*"))
+    if any(path.is_symlink() for path in entries):
+        raise ResumeError("Root Artifact contains a symbolic link")
     actual = {
         path.relative_to(root).as_posix(): path
-        for path in root.rglob("*") if path.is_file() and path.name != ARTIFACT_MANIFEST
+        for path in entries if path.is_file() and path.name != ARTIFACT_MANIFEST
     }
     if set(actual) != set(manifest["files"]):
         raise ResumeError("Root Artifact Manifest inventory mismatch")
@@ -534,15 +539,18 @@ def verify_artifact_manifest(root: Path) -> dict[str, Any]:
     return manifest
 
 
-def _record_batch_event(state: dict[str, Any], chain: Path, batch_id: str, manifest: dict[str, Any]) -> None:
-    atomic_write_json(state["_state_path"], state)
+def _record_batch_event(
+    state: dict[str, Any], chain: Path, state_path: Path,
+    batch_id: str, manifest: dict[str, Any],
+) -> None:
+    atomic_write_json(state_path, state)
     append_event(chain, state, {
         "kind": "batch_committed",
         "batch_id": batch_id,
         "manifest_sha256": hash_manifest(manifest),
         "completed_pairs": state["completed_pairs"],
     })
-    atomic_write_json(state["_state_path"], state)
+    atomic_write_json(state_path, state)
 
 
 def _prepare_trial(binary: Path, root: Path, harness_sha: str):
@@ -606,7 +614,6 @@ def produce_cross_run_artifact(
     state = new_state(identity)
     chain = output_root / "events.chain.ndjson"
     chain.write_bytes(b"")
-    state["_state_path"] = str(output_root / "state.json")
     worktree_root = Path(tempfile.mkdtemp(prefix="search61-producer-worktrees-"))
     worktrees: list[Path] = []
     try:
@@ -631,11 +638,10 @@ def produce_cross_run_artifact(
         )
         if ref_process["returncode"] != 0 or ref_parsed["finished_games"] != 2 or len(ref_parsed["legs"]) != 2:
             raise ResumeError("Continuous Fastchess reference pair did not finish exactly two games")
+        _json_write(reference_dir / "validation.json", ref_parsed)
         ref_manifest = create_batch_manifest(reference_dir, identity["experiment_id"], "batch-reference")
         import_verified_batch(reference_state, reference_dir, "batch-reference", run_id, ref_parsed["legs"])
         reference_summary = aggregate_pairs(reference_state)
-        _json_write(reference_dir / "reference-summary.json", reference_summary)
-        ref_manifest = create_batch_manifest(reference_dir, identity["experiment_id"], "batch-reference")
         _json_write(output_root / "reference-summary.json", reference_summary)
         _json_write(output_root / "overlay.json", overlay)
 
@@ -653,7 +659,7 @@ def produce_cross_run_artifact(
         partial_manifest = _batch_commit(
             state, partial_dir, "batch-partial-0001", run_id, partial_parsed
         )
-        _record_batch_event(state, chain, "batch-partial-0001", partial_manifest)
+        _record_batch_event(state, chain, output_root / "state.json", "batch-partial-0001", partial_manifest)
         atomic_write_json(output_root / "state.json", state)
         verify_event_chain(chain, state)
         if aggregate_pairs(state)["completed_pairs"] != 0:
@@ -715,9 +721,14 @@ def consume_cross_run_artifact(
 ) -> None:
     artifact_root, output_root = Path(artifact_root), Path(output_root)
     verify_artifact_manifest(artifact_root)
+    if output_root.exists() and any(output_root.iterdir()):
+        raise FileExistsError(f"Refusing to overwrite consumer Artifact directory: {output_root}")
+    shutil.copytree(artifact_root, output_root, dirs_exist_ok=True)
+    root = output_root
+    verify_artifact_manifest(root)
     try:
-        producer_report = json.loads((artifact_root / "producer-report.json").read_text(encoding="utf-8"))
-        original_state = json.loads((artifact_root / "state.json").read_text(encoding="utf-8"))
+        producer_report = json.loads((root / "producer-report.json").read_text(encoding="utf-8"))
+        original_state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ResumeError(f"Producer Artifact metadata is unreadable: {exc}") from exc
     identity = original_state["identity"]
@@ -732,7 +743,7 @@ def consume_cross_run_artifact(
             ["git", "diff", "--exit-code", identity["harness_sha"], current_sha, "--", path],
             cwd=ROOT, check=True, capture_output=True, text=True,
         )
-    openings_file = artifact_root / "openings.epd"
+    openings_file = root / "openings.epd"
     opening_lines = openings_file.read_text(encoding="utf-8").splitlines()
     reconstructed = build_experiment_identity(
         harness_sha=identity["harness_sha"],
@@ -744,13 +755,13 @@ def consume_cross_run_artifact(
     )
     if reconstructed != identity:
         raise ResumeError("Reconstructed Baseline/Candidate/Harness/UCI/opening/Fastchess identity differs")
-    state_path = artifact_root / "state.json"
+    state_path = root / "state.json"
     state = load_state(state_path, reconstructed)
-    chain = artifact_root / "events.chain.ndjson"
+    chain = root / "events.chain.ndjson"
     verify_event_chain(chain, state)
-    partial_dir = artifact_root / "batches" / "batch-partial-0001"
+    partial_dir = root / "batches" / "batch-partial-0001"
     verify_batch_manifest(partial_dir, state["experiment_id"])
-    reference_dir = artifact_root / "reference"
+    reference_dir = root / "reference"
     reference_manifest = verify_batch_manifest(reference_dir, state["experiment_id"])
     reference_state = _state_from_reference(identity, reference_dir, producer_report["producer_run_id"])
     reference_summary = aggregate_pairs(reference_state)
@@ -805,8 +816,7 @@ def consume_cross_run_artifact(
         repair_manifest = _batch_commit(
             state, repair_dir, repair_id, run_id, repair_parsed
         )
-        _record_batch_event(state, chain, repair_id, repair_manifest)
-        atomic_write_json(state_path, state)
+        _record_batch_event(state, chain, state_path, repair_id, repair_manifest)
         after = aggregate_pairs(state)
         if after["completed_pairs"] != 1 or after["games"] != 2:
             raise ResumeError("Repaired pair was not committed exactly once")
