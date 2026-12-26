@@ -15,6 +15,8 @@ from tools.benchmark_engine_ab import (
     OPENING_VARIANTS_PER_FAMILY,
     MAX_MOVES,
     add_verified_worktree,
+    apply_shared_protocol_overlay,
+    git_blob_sha,
     build_fastchess_command,
     build_opening_epd,
     remove_engine_worktrees,
@@ -42,6 +44,54 @@ class TestEngineABBenchmark(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     validate_sha(value)
+
+    def test_shared_protocol_overlay_replaces_both_identical_pinned_protocols(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            baseline = root / "baseline"
+            candidate = root / "candidate"
+            overlay = root / "overlay-uci.py"
+            for worktree in (baseline, candidate):
+                (worktree / "pychess_engine").mkdir(parents=True)
+                (worktree / "pychess_engine" / "uci.py").write_bytes(b"original shared UCI")
+            overlay.write_bytes(b"repaired shared UCI")
+
+            original_blob = git_blob_sha(b"original shared UCI")
+            result = apply_shared_protocol_overlay(
+                baseline,
+                candidate,
+                overlay,
+                baseline_uci_blob_sha=original_blob,
+                candidate_uci_blob_sha=original_blob,
+            )
+
+            baseline_bytes = (baseline / "pychess_engine" / "uci.py").read_bytes()
+            candidate_bytes = (candidate / "pychess_engine" / "uci.py").read_bytes()
+            self.assertEqual(baseline_bytes, b"repaired shared UCI")
+            self.assertEqual(candidate_bytes, baseline_bytes)
+            self.assertTrue(result["original_blobs_identical"])
+            self.assertTrue(result["applied_to_both"])
+            self.assertEqual(result["overlay_blob_sha"], git_blob_sha(b"repaired shared UCI"))
+
+    def test_shared_protocol_overlay_refuses_different_pinned_protocols(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            baseline = root / "baseline"
+            candidate = root / "candidate"
+            overlay = root / "overlay-uci.py"
+            for worktree in (baseline, candidate):
+                (worktree / "pychess_engine").mkdir(parents=True)
+                (worktree / "pychess_engine" / "uci.py").write_bytes(b"shared UCI")
+            overlay.write_bytes(b"new UCI")
+
+            with self.assertRaisesRegex(ValueError, "pinned baseline and candidate UCI blobs differ"):
+                apply_shared_protocol_overlay(
+                    baseline,
+                    candidate,
+                    overlay,
+                    baseline_uci_blob_sha=git_blob_sha(b"shared UCI"),
+                    candidate_uci_blob_sha=git_blob_sha(b"different UCI"),
+                )
 
     def test_baseline_defaults_to_integrated_pr23_head(self):
         self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")

@@ -170,6 +170,62 @@ def remove_engine_worktrees(
     return warnings
 
 
+
+def git_blob_sha(content: bytes) -> str:
+    """Return the Git SHA-1 for a blob payload."""
+    header = b"blob " + str(len(content)).encode("ascii") + bytes((0,))
+    return hashlib.sha1(header + content).hexdigest()
+
+
+def apply_shared_protocol_overlay(
+    baseline_worktree: Path,
+    candidate_worktree: Path,
+    overlay_source: Path,
+    *,
+    baseline_uci_blob_sha: str,
+    candidate_uci_blob_sha: str,
+) -> dict[str, object]:
+    """Apply the exact same UCI-only repair to two pinned, originally identical protocols."""
+    if baseline_uci_blob_sha != candidate_uci_blob_sha:
+        raise ValueError(
+            "Refusing protocol overlay: pinned baseline and candidate UCI blobs differ"
+        )
+
+    relative_path = Path("pychess_engine/uci.py")
+    targets = [
+        baseline_worktree / relative_path,
+        candidate_worktree / relative_path,
+    ]
+    for target in targets:
+        if not target.is_file():
+            raise FileNotFoundError(f"Pinned engine protocol file is missing: {target}")
+        actual_blob = git_blob_sha(target.read_bytes())
+        if actual_blob != baseline_uci_blob_sha:
+            raise ValueError(
+                f"Pinned protocol content mismatch at {target}: "
+                f"{actual_blob} != {baseline_uci_blob_sha}"
+            )
+
+    overlay_content = Path(overlay_source).read_bytes()
+    if not overlay_content:
+        raise ValueError("Protocol overlay source is empty")
+    overlay_blob_sha = git_blob_sha(overlay_content)
+    overlay_sha256 = hashlib.sha256(overlay_content).hexdigest()
+
+    for target in targets:
+        target.write_bytes(overlay_content)
+        if target.read_bytes() != overlay_content:
+            raise ValueError(f"Protocol overlay verification failed at {target}")
+
+    return {
+        "path": relative_path.as_posix(),
+        "baseline_original_blob_sha": baseline_uci_blob_sha,
+        "candidate_original_blob_sha": candidate_uci_blob_sha,
+        "original_blobs_identical": True,
+        "overlay_blob_sha": overlay_blob_sha,
+        "overlay_sha256": overlay_sha256,
+        "applied_to_both": True,
+    }
 def _canonical_fastchess_fen(fen: str) -> str:
     """Normalize an opening identity to Fastchess's first four legal FEN fields."""
     return " ".join(chess.Board(fen).fen(en_passant="legal").split()[:4])
@@ -1359,6 +1415,21 @@ def main() -> int:
 
                 if not (baseline_worktree / "engine.py").is_file() or not (candidate_worktree / "engine.py").is_file():
                     raise FileNotFoundError("Both commits must contain engine.py")
+
+                baseline_uci_blob_sha = _run_git(
+                    "rev-parse", f"{baseline_sha}:pychess_engine/uci.py"
+                )
+                candidate_uci_blob_sha = _run_git(
+                    "rev-parse", f"{candidate_sha}:pychess_engine/uci.py"
+                )
+                protocol_overlay = apply_shared_protocol_overlay(
+                    baseline_worktree,
+                    candidate_worktree,
+                    ROOT / "pychess_engine" / "uci.py",
+                    baseline_uci_blob_sha=baseline_uci_blob_sha,
+                    candidate_uci_blob_sha=candidate_uci_blob_sha,
+                )
+                report["protocol_overlay"] = protocol_overlay
 
                 report["strength_source_sha256"]["baseline"] = _hash_files(baseline_worktree, STRENGTH_FILES)
                 report["strength_source_sha256"]["candidate"] = _hash_files(candidate_worktree, STRENGTH_FILES)
