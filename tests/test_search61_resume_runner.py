@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+import unittest
+
+from tests.test_engine_ab_resume import add_pair, ensure_fixture_batch, game, identity
+from tools.benchmark_engine_ab_resume import new_state, record_pair_game, sha256_bytes, ResumeError
+from tools.search61_resume_runner import plan_next_batch
+
+
+class NextBatchPlanningTests(unittest.TestCase):
+    def test_empty_trial_starts_at_pair_one_and_keeps_cumulative_round_number(self):
+        plan = plan_next_batch(new_state(identity()), batch_pairs=8)
+        self.assertEqual(plan, {
+            "start_pair": 1,
+            "end_pair": 8,
+            "fastchess_rounds": 8,
+            "new_pairs": 8,
+            "expected_new_games": 16,
+        })
+
+    def test_next_batch_is_derived_from_complete_pair_ledger(self):
+        state = new_state(identity())
+        for pair_id, outcomes in enumerate(
+            [("W", "D"), ("L", "D"), ("D", "W")], start=1
+        ):
+            add_pair(state, pair_id, outcomes)
+        plan = plan_next_batch(state, batch_pairs=5)
+        self.assertEqual(plan["start_pair"], 4)
+        self.assertEqual(plan["end_pair"], 8)
+        self.assertEqual(plan["fastchess_rounds"], 8)
+        self.assertEqual(plan["expected_new_games"], 10)
+
+    def test_next_batch_refuses_to_skip_an_unresolved_partial_pair(self):
+        state = new_state(identity())
+        ensure_fixture_batch(state)
+        opening = state["identity"]["opening_order"][0]
+        record_pair_game(
+            state, 1, opening, "candidate_white", game(state, 1, "W", "partial")
+        )
+        with self.assertRaises(ResumeError):
+            plan_next_batch(state, batch_pairs=10)
+
+    def test_next_batch_stops_after_an_sprt_boundary(self):
+        state = new_state(identity())
+        for pair_id in range(1, 514):
+            add_pair(state, pair_id, ("W", "W"))
+        self.assertEqual(plan_next_batch(state, batch_pairs=10), None)
+
+
+if __name__ == "__main__":
+    unittest.main()

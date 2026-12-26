@@ -7,8 +7,10 @@ on:
     paths:
       - "tools/benchmark_engine_ab.py"
       - "tools/benchmark_engine_ab_resume.py"
+      - "tools/search61_resume_runner.py"
       - "tests/test_engine_ab_benchmark.py"
       - "tests/test_engine_ab_resume.py"
+      - "tests/test_search61_resume_runner.py"
       - "pychess_engine/uci.py"
       - ".github/workflows/search-61-resume-validation.yml"
   pull_request:
@@ -47,6 +49,7 @@ jobs:
       - name: Run resume and evidence-preservation tests
         run: |
           python -m unittest tests.test_engine_ab_resume -v
+          python -m unittest tests.test_search61_resume_runner -v
           python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
 
   artifact-checkpoint:
