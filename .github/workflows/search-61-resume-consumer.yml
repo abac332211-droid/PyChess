@@ -44,18 +44,18 @@ jobs:
         run: |
           set -euo pipefail
           auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
-          wf_json="$(curl --fail --silent --show-error "\${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/search-61-resume-producer.yml")"
+          wf_json="$(curl --fail --silent --show-error "${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/search-61-resume-producer.yml")"
           wf_id="$(jq -r '.id // empty' <<<"$wf_json")"
           test -n "$wf_id"
           branch_q="$(jq -rn --arg v "$BRANCH_NAME" '$v|@uri')"
-          runs_json="$(curl --fail --silent --show-error "\${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/$wf_id/runs?branch=$branch_q&per_page=100")"
+          runs_json="$(curl --fail --silent --show-error "${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/$wf_id/runs?branch=$branch_q&per_page=100")"
           selected_id=""
           selected_sha=""
           selected_artifact=""
           while IFS=$'\t' read -r run_id run_sha; do
             [ -n "$run_id" ] || continue
             git merge-base --is-ancestor "$run_sha" "$CONSUMER_SHA" || continue
-            artifact_json="$(curl --fail --silent --show-error "\${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100")"
+            artifact_json="$(curl --fail --silent --show-error "${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100")"
             artifact_name="search61-crossrun-producer-$run_id"
             artifact_id="$(jq -r --arg n "$artifact_name" '.artifacts[] | select(.name==$n and .expired==false) | .id' <<<"$artifact_json" | head -n1)"
             if [ -n "$artifact_id" ]; then
