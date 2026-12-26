@@ -111,8 +111,11 @@ jobs:
         run: |
           set -euo pipefail
           expected_pair="$(sed -n 's/^expected_pair=//p' search61-multibatch-trigger.txt)"
-          [[ "$expected_pair" =~ ^[2-4]$ ]]
+          pairs_per_batch="$(sed -n 's/^pairs_per_batch=//p' search61-multibatch-trigger.txt)"
+          [[ "$expected_pair" =~ ^[0-9]+$ ]] && (( expected_pair >= 3 && expected_pair <= 40 ))
+          [[ "$pairs_per_batch" =~ ^[0-9]+$ ]] && (( pairs_per_batch >= 1 && pairs_per_batch <= 10 ))
           echo "value=$expected_pair" >> "$GITHUB_OUTPUT"
+          echo "pairs=$pairs_per_batch" >> "$GITHUB_OUTPUT"
 
       - name: Execute one real Fastchess batch through the durable scheduler
         env:
@@ -122,7 +125,7 @@ jobs:
           python -m py_compile tools/search61_multibatch_orchestrator.py
           python tools/search61_multibatch_orchestrator.py \
             --fastchess "$FASTCHESS" --root search61-multibatch-state \
-            --run-id "$MULTIBATCH_RUN_ID" --batch-pairs 1 \
+            --run-id "$MULTIBATCH_RUN_ID" --batch-pairs "${{ steps.pair.outputs.pairs }}" \
             --expected-start-pair "${{ steps.pair.outputs.value }}"
       - name: Upload durable state and every raw batch
         if: always()
@@ -140,6 +143,7 @@ jobs:
             echo "- Run: $GITHUB_RUN_ID"
             echo "- Tested HEAD: $GITHUB_SHA"
             echo "- Parent run: ${{ steps.parent.outputs.run_id || 'accepted Consumer seed 51914843176' }}"
-            echo "- Batch: one new pair / two real Fastchess games"
+            echo "- Batch pairs: ${{ steps.pair.outputs.pairs }}"
+            echo "- New real Fastchess games: $(( ${{ steps.pair.outputs.pairs }} * 2 ))"
             echo "- Full 640-pair tournament: NOT RUN"
           } >> "$GITHUB_STEP_SUMMARY"

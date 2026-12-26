@@ -1,1 +1,2 @@
-expected_pair=2
+expected_pair=3
+pairs_per_batch=10
