@@ -17,7 +17,9 @@ const CLIENT_ID = (typeof crypto !== "undefined" && crypto.randomUUID)
 
 const state = {
   fen: START_FEN,
-  mode: "teach",
+  mode: "play",
+  studyAnalysisEnabled: false,
+  playAnalysisEnabled: false,
   selected: null,
   moves: [],
   legalMoves: [],
@@ -26,7 +28,13 @@ const state = {
   requestId: 0,
   activeRequestId: null,
   requestController: null,
+  activeAnalysisKind: null,
+  analysisScheduleId: 0,
+  analysisQueue: Promise.resolve(),
+  studyAnalysisKey: null,
+  playAnalysisKey: null,
   busy: false,
+  analysisBusy: false,
   undoBusy: false,
   opponentLevel: 3,
   bestMoveBusy: false,
@@ -70,14 +78,16 @@ function normalizeSavedClaim(claim) {
 }
 
 function applySavedGameUi() {
-  $("mode-teach").classList.toggle("active", state.mode === "teach");
-  $("mode-play").classList.toggle("active", state.mode === "play");
-  $("mode-teach").setAttribute("aria-pressed", String(state.mode === "teach"));
-  $("mode-play").setAttribute("aria-pressed", String(state.mode === "play"));
-  $("board-title").textContent = state.mode === "teach" ? "دراسة وضعية" : "اللعب والتحليل";
-  $("play-help").hidden = state.mode !== "play";
-  // Full-position analysis and its independent search-depth control remain
-  // available when a saved live game is restored after reload.
+  const studyActive = state.studyAnalysisEnabled;
+  const playAnalysisActive = state.playAnalysisEnabled;
+  $("mode-teach").classList.toggle("active", studyActive);
+  $("mode-play").classList.toggle("active", playAnalysisActive);
+  $("mode-teach").setAttribute("aria-pressed", String(studyActive));
+  $("mode-play").setAttribute("aria-pressed", String(playAnalysisActive));
+  $("mode-teach").textContent = studyActive ? "إيقاف دراسة الوضعية" : "دراسة الوضعية: قطعة واحدة";
+  $("mode-play").textContent = playAnalysisActive ? "إيقاف تحليل اللعب" : "تحليل اللعب: كل النقلات";
+  $("board-title").textContent = "اللعب مستمر دائمًا";
+  $("play-help").hidden = false;
   $("best-move-panel").hidden = false;
   $("depth-settings").hidden = false;
   const levelPicker = $("opponent-level");
@@ -89,6 +99,7 @@ function lockUntrustedSavedPlay(message) {
   // whose history or terminal result cannot be confirmed by the server.
   state.playHistoryUnavailable = true;
   state.mode = "teach";
+  state.studyAnalysisEnabled = true;
   state.gameClaim = null;
   state.gameStatus = null;
   state.claimOptions = [];
@@ -112,6 +123,8 @@ function persistGameState() {
     localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify({
       fen: state.fen,
       mode: state.mode,
+      studyAnalysisEnabled: state.studyAnalysisEnabled,
+      playAnalysisEnabled: state.playAnalysisEnabled,
       opponentLevel: state.opponentLevel,
       lastMove: state.lastMove,
       history: state.history,
@@ -157,7 +170,9 @@ function restoreGameState() {
     state.fen = savedV2.fen;
     const savedLevel = Number(savedV2.opponentLevel);
     state.opponentLevel = Number.isInteger(savedLevel) && savedLevel >= 1 && savedLevel <= 5 ? savedLevel : 3;
-    state.mode = validMode ? savedV2.mode : "teach";
+    state.mode = validMode && savedV2.mode === "play" ? "play" : "teach";
+    state.studyAnalysisEnabled = savedV2.studyAnalysisEnabled === true || savedV2.mode === "teach";
+    state.playAnalysisEnabled = savedV2.playAnalysisEnabled === true;
     // Keep malformed history as a recovery copy. The play lock below prevents
     // unverified data from reaching the engine or repetition adjudication.
     state.history = Object.prototype.hasOwnProperty.call(savedV2, "history")
@@ -169,8 +184,16 @@ function restoreGameState() {
     state.restoreNotice = typeof savedV2.restoreNotice === "string" ? savedV2.restoreNotice : null;
     if (state.playHistoryUnavailable) {
       state.mode = "teach";
+      // An untrusted game history must not resume play, but the preserved
+      // position must remain available for study analysis.
+      state.studyAnalysisEnabled = true;
       state.restoreNotice = state.restoreNotice ||
         "حُفظت الوضعية، لكن سجل النقلات غير مكتمل أو غير متوفر؛ استُعيدت للدراسة ولا يمكن متابعة المباراة السابقة بأمان.";
+    } else if (validMode && Array.isArray(state.history)) {
+      // Old versions used "teach" as a mode that stopped gameplay. In the
+      // independent-toggle model, a verified history always restores live play;
+      // the saved study-analysis preference remains enabled independently.
+      state.mode = "play";
     }
     state.gameClaim = normalizeSavedClaim(savedV2.gameClaim);
     state.gameStatus = typeof savedV2.gameStatus === "string" ? savedV2.gameStatus : null;
@@ -210,9 +233,13 @@ function restoreGameState() {
 
   state.fen = legacy.fen;
   state.gameStartFen = startFen;
-  state.mode = replayable && legacy.mode === "play" ? "play" : "teach";
+  state.mode = replayable ? "play" : "teach";
   state.history = replayable ? moves.slice() : null;
   state.playHistoryUnavailable = !replayable;
+  // Keep the old study preference, but never let a replayable legacy game
+  // remain trapped in the former non-playing teaching mode.
+  state.studyAnalysisEnabled = legacy.mode === "teach" || !replayable;
+  state.playAnalysisEnabled = false;
   state.restoreNotice = replayable
     ? "تم ترحيل المباراة القديمة مع سجل نقلاتها؛ احتُفظ بنسخة v1 الأصلية للاسترداد."
     : "استُعيدت الوضعية القديمة للدراسة فقط؛ سجل النقلات أو نقطة بدايته غير صالحين أو غير مكتملين، ولذلك لم تُستكمل المباراة.";
@@ -326,9 +353,12 @@ async function postJson(url, payload, signal) {
   return data;
 }
 
-function cancelActiveRequest() {
+function cancelActiveRequest(kind = null, preserveSchedule = false) {
+  if (kind && state.activeAnalysisKind !== kind) return state.requestId;
+  if (!preserveSchedule) state.analysisScheduleId += 1;
   const activeId = state.activeRequestId;
   state.activeRequestId = null;
+  state.activeAnalysisKind = null;
   if (state.requestController) {
     state.requestController.abort();
     state.requestController = null;
@@ -337,6 +367,7 @@ function cancelActiveRequest() {
   state.statusRequestId += 1;
   state.requestId += 1;
   state.busy = false;
+  state.analysisBusy = false;
   state.undoBusy = false;
   $("busy").hidden = true;
   updateUndoButton();
@@ -499,7 +530,7 @@ function groupedArrowMoves(moves) {
 }
 function drawArrows() {
   arrowsEl.innerHTML = "";
-  const visible = state.arrowsVisible && state.mode === "teach";
+  const visible = state.arrowsVisible && isPieceAnalysisEnabled();
   const bestMoveVisible = Boolean(state.bestMoveResult);
   const overlayVisible = visible || bestMoveVisible;
   arrowLayer.style.display = overlayVisible ? "block" : "none";
@@ -610,8 +641,8 @@ function updateArrowToggle() {
   const button = $("toggle-arrows");
   button.textContent = state.arrowsVisible ? "إخفاء الأسهم" : "إظهار الأسهم";
   button.setAttribute("aria-pressed", String(state.arrowsVisible));
-  button.hidden = state.mode === "play";
-  button.disabled = state.mode !== "teach" || state.moves.length === 0;
+  button.hidden = !isPieceAnalysisEnabled();
+  button.disabled = !isPieceAnalysisEnabled() || state.moves.length === 0;
   drawArrows();
   drawBestMoveMarker();
 }
@@ -620,7 +651,7 @@ function updateBestMoveButton() {
   if (!button) return;
   button.textContent = state.bestMoveBusy ? "إلغاء تحليل أفضل نقلة" : "تحليل أفضل نقلة للموقف";
   button.setAttribute("aria-pressed", String(state.bestMoveBusy));
-  button.disabled = state.busy && !state.bestMoveBusy;
+  button.disabled = state.busy && !state.analysisBusy && !state.bestMoveBusy;
 }
 function drawBestMoveMarker() {
   if (!bestMoveLayer) return;
@@ -680,6 +711,7 @@ function drawBestMoveMarker() {
   bestMoveLayer.appendChild(target);
 }
 function clearBestMove(message) {
+  state.playAnalysisKey = null;
   state.bestMoveResult = null;
   const result = $("best-move-result");
   result.className = "best-move-result empty";
@@ -789,7 +821,8 @@ function updateUndoButton() {
   const button = $("undo-move");
   if (!button) return;
   const hasKnownHistory = Array.isArray(state.history) && state.history.length > 0;
-  button.disabled = state.mode !== "play" || state.busy || state.undoBusy ||
+  button.disabled = state.mode !== "play" ||
+    (state.busy && !state.analysisBusy && !state.bestMoveBusy) || state.undoBusy ||
     state.playHistoryUnavailable || !hasKnownHistory;
   button.textContent = state.undoBusy ? "يجري التراجع..." : "↶ تراجع عن آخر دور";
 }
@@ -802,6 +835,7 @@ function setBusy(value) {
   updateUndoButton();
 }
 function clearAnalysis(message) {
+  state.studyAnalysisKey = null;
   state.moves = [];
   state.selectedMove = null;
   state.legalMoves = [];
@@ -834,19 +868,28 @@ function setPieceAnalysisInactive(message) {
     $("move-list").className = "move-list empty";
     $("move-list").textContent = "اختر أحد المربعات المعلّمة على الرقعة";
   }
-  $("analysis-depth").textContent = terminal ? "انتهى اللعب" : "متوقف أثناء اللعب";
+  $("analysis-depth").textContent = terminal
+    ? "انتهى اللعب"
+    : state.studyAnalysisEnabled
+      ? "دراسة القطعة مفعّلة؛ اختر قطعة"
+      : state.playAnalysisEnabled
+        ? "دراسة القطعة متوقفة؛ تحليل الموقف مفعّل"
+        : "دراسة القطعة متوقفة أثناء اللعب";
 }
 
-async function analyzeBestMove() {
+async function analyzeBestMove(options = {}) {
+  const cancelIfBusy = options.cancelIfBusy !== false;
+  const source = options.source === "play" ? "play" : "manual";
   if (state.bestMoveBusy) {
+    if (!cancelIfBusy) return false;
     cancelActiveRequest();
     clearBestMove("تم إلغاء تحليل أفضل نقلة.");
     $("status").textContent = "أُلغي تحليل الوضعية كاملة.";
     setBusy(false);
-    return;
+    return false;
   }
 
-  cancelActiveRequest();
+  cancelActiveRequest(null, true);
   const request = ++state.requestId;
   const fenAtStart = state.fen;
   const modeAtStart = state.mode;
@@ -855,6 +898,7 @@ async function analyzeBestMove() {
   state.requestController = controller;
   state.activeRequestId = request;
   state.bestMoveBusy = true;
+  state.activeAnalysisKind = source;
   clearBestMove("يجري البحث في جميع النقلات القانونية للموقف...");
   $("status").textContent = "يبحث PyChess عن أفضل نقلة من كامل الوضعية...";
   setBusy(true);
@@ -872,6 +916,7 @@ async function analyzeBestMove() {
     if (result.stale) return;
     if (result.noRecommendation) {
       state.bestMoveResult = null;
+      state.playAnalysisKey = JSON.stringify([fenAtStart, Number($("depth").value)]);
       renderBestMoveResult(result);
       updateArrowToggle();
       $("status").textContent = result.message ||
@@ -880,6 +925,7 @@ async function analyzeBestMove() {
     }
     if (result.terminal) {
       state.bestMoveResult = null;
+      state.playAnalysisKey = JSON.stringify([fenAtStart, Number($("depth").value)]);
       renderBestMoveResult(result);
       updateArrowToggle();
       $("status").textContent = result.terminalText || "الوضعية منتهية.";
@@ -889,6 +935,7 @@ async function analyzeBestMove() {
       throw new Error("لم يُرجع المحرك نقلة مكتملة ومتسقة.");
     }
     state.bestMoveResult = result;
+    state.playAnalysisKey = JSON.stringify([fenAtStart, Number($("depth").value)]);
     renderBestMoveResult(result);
     updateArrowToggle();
     $("status").textContent = "أفضل نقلة للموقف كله: " + result.uci +
@@ -903,14 +950,51 @@ async function analyzeBestMove() {
       if (state.activeRequestId === request) state.activeRequestId = null;
       if (state.requestController === controller) state.requestController = null;
       state.bestMoveBusy = false;
+      state.activeAnalysisKind = null;
       setBusy(false);
+      if (source === "manual" && (state.studyAnalysisEnabled || state.playAnalysisEnabled)) {
+        scheduleEnabledAnalyses();
+      }
     }
   }
 }
 
+function isPieceAnalysisEnabled() {
+  return state.studyAnalysisEnabled;
+}
+
+function scheduleEnabledAnalyses() {
+  const scheduleId = ++state.analysisScheduleId;
+  const fenAtSchedule = state.fen;
+  const selectedAtSchedule = state.selected;
+  const depthAtSchedule = Number($("depth").value);
+  const run = async () => {
+    if (scheduleId !== state.analysisScheduleId || fenAtSchedule !== state.fen) return;
+    // One UCI process: serialize independent piece and full-position searches.
+    // A user-requested one-shot search has priority and is never interrupted by
+    // a switch change; its finally block resumes any enabled automatic work.
+    if (state.activeAnalysisKind === "manual") return;
+    if (state.busy && !state.analysisBusy && !state.bestMoveBusy) return;
+    if (state.studyAnalysisEnabled && selectedAtSchedule &&
+        selectedAtSchedule === state.selected) {
+      const key = JSON.stringify([fenAtSchedule, selectedAtSchedule, depthAtSchedule]);
+      if (state.studyAnalysisKey !== key) await analyzeSelected();
+    }
+    if (scheduleId !== state.analysisScheduleId || fenAtSchedule !== state.fen) return;
+    if (state.playAnalysisEnabled) {
+      const key = JSON.stringify([fenAtSchedule, depthAtSchedule]);
+      if (state.playAnalysisKey !== key) {
+        await analyzeBestMove({cancelIfBusy: false, source: "play"});
+      }
+    }
+  };
+  state.analysisQueue = state.analysisQueue.catch(() => {}).then(run);
+  return state.analysisQueue;
+}
+
 async function analyzeSelected() {
-  if (!state.selected || state.mode !== "teach") return;
-  cancelActiveRequest();
+  if (!state.selected || !state.studyAnalysisEnabled) return false;
+  cancelActiveRequest(null, true);
   const request = ++state.requestId;
   const fenAtStart = state.fen;
   const squareAtStart = state.selected;
@@ -918,6 +1002,8 @@ async function analyzeSelected() {
   const controller = new AbortController();
   state.requestController = controller;
   state.activeRequestId = request;
+  state.analysisBusy = true;
+  state.activeAnalysisKind = "study";
   state.moves = [];
   state.selectedMove = null;
   $("move-list").className = "move-list empty";
@@ -939,6 +1025,7 @@ async function analyzeSelected() {
     if (!isCurrentRequest(request, fenAtStart, modeAtStart, squareAtStart)) return;
     if (result.stale) return;
     if (result.terminal) {
+      state.studyAnalysisKey = JSON.stringify([fenAtStart, squareAtStart, Number($("depth").value)]);
       state.moves = [];
       state.selectedMove = null;
       $("move-count").textContent = "0";
@@ -955,6 +1042,7 @@ async function analyzeSelected() {
       return;
     }
     state.moves = result.moves || [];
+    state.studyAnalysisKey = JSON.stringify([fenAtStart, squareAtStart, Number($("depth").value)]);
     $("move-count").textContent = String(state.moves.length);
     const actualAnalysisDepth = Number.isInteger(result.depth) ? result.depth : 0;
     const requestedAnalysisDepth = Number.isInteger(result.requestedDepth)
@@ -995,6 +1083,8 @@ async function analyzeSelected() {
     if (request === state.requestId) {
       if (state.activeRequestId === request) state.activeRequestId = null;
       if (state.requestController === controller) state.requestController = null;
+      state.analysisBusy = false;
+      state.activeAnalysisKind = null;
       setBusy(false);
     }
   }
@@ -1073,7 +1163,7 @@ async function selectEducationalPiece(square) {
   clearAnalysis("يستعد المحرك لتحليل هذه القطعة...");
   $("status").textContent = "تم تحديد " + square + "؛ يجري استخراج النقلات القانونية وتحليلها";
   renderBoard();
-  await analyzeSelected();
+  await scheduleEnabledAnalyses();
 }
 function choosePromotion(moves) {
   if (!promotionDialog || typeof promotionDialog.showModal !== "function") {
@@ -1130,15 +1220,24 @@ async function selectPlayPiece(square) {
       return;
     }
   }
-  state.requestId += 1;
-  const request = state.requestId;
   if (!isOwnPiece(piece)) {
+    if (state.activeAnalysisKind === "study") {
+      cancelActiveRequest("study", true);
+    }
     state.selected = null;
     state.legalMoves = [];
+    clearAnalysis("اختر قطعة بيضاء لعرض نقلاتها القانونية");
     renderBoard();
+    $("move-count").textContent = "0";
     $("move-list").textContent = "اختر قطعة بيضاء لعرض نقلاتها القانونية";
+    $("status").textContent = "اختر قطعة من صاحب الدور الحالي";
+    // If the cancelled piece search was ahead of an enabled whole-position
+    // search in the serial queue, resume that remaining independent search.
+    if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
     return;
   }
+  state.requestId += 1;
+  const request = state.requestId;
   state.selected = square;
   state.legalMoves = [];
   clearAnalysis("اختر مربعًا مضاءً لإتمام النقلة");
@@ -1158,16 +1257,35 @@ async function selectPlayPiece(square) {
       ? "تم استخراج " + formatMoveCount(state.legalMoves.length)
       : "لا توجد نقلات قانونية لهذه القطعة";
     renderBoard();
+    if (state.legalMoves.length &&
+        (state.studyAnalysisEnabled || state.playAnalysisEnabled)) {
+      await scheduleEnabledAnalyses();
+    }
   } catch (error) {
     if (request === state.requestId && !error.stale) $("status").textContent = error.message;
   }
 }
 async function onSquareClick(square) {
-  if (state.busy) return;
+  if (state.busy && !state.analysisBusy && !state.bestMoveBusy) return;
+  const squarePiece = state.mode === "play"
+    ? fenPieces(state.fen)[squareIndex(square)] : null;
+  const isLegalDestination = state.mode === "play" && state.selected &&
+    state.legalMoves.some(move => move.to === square);
+  const invalidPlayTap = state.mode === "play" &&
+    !isLegalDestination && !isOwnPiece(squarePiece);
+  if (state.analysisBusy || state.bestMoveBusy) {
+    if (!invalidPlayTap) cancelActiveRequest();
+    else if (state.activeAnalysisKind === "study") {
+      cancelActiveRequest("study", true);
+    }
+  }
   if (state.mode === "play" &&
       (state.gameStatus !== null || state.playHistoryUnavailable || !Array.isArray(state.history))) return;
-  if (state.mode === "teach") await selectEducationalPiece(square);
-  else await selectPlayPiece(square);
+  if (state.mode === "teach") {
+    if (state.studyAnalysisEnabled) await selectEducationalPiece(square);
+  } else {
+    await selectPlayPiece(square);
+  }
 }
 
 async function playMove(uci) {
@@ -1195,6 +1313,7 @@ async function playMove(uci) {
   setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
   $("status").textContent = "ينفّذ المحرك النقلة ويرد بالأسود...";
   renderBoard();
+  let positionCommitted = false;
   try {
     const result = await postJson("/api/play", {
       fen: oldFen,
@@ -1235,6 +1354,7 @@ async function playMove(uci) {
     renderClaimOptions(state.claimOptions);
     renderBoard();
     persistGameState();
+    positionCommitted = true;
   } catch (error) {
     if (request === state.requestId && !error.stale && error.name !== "AbortError") {
       $("status").textContent = error.message;
@@ -1245,6 +1365,7 @@ async function playMove(uci) {
       if (state.activeRequestId === request) state.activeRequestId = null;
       if (state.requestController === controller) state.requestController = null;
       setBusy(false);
+      if (positionCommitted && state.playAnalysisEnabled) scheduleEnabledAnalyses();
     }
   }
 }
@@ -1252,10 +1373,12 @@ async function playMove(uci) {
 
 
 async function undoLastTurn() {
-  if (state.mode !== "play" || state.busy || state.undoBusy ||
+  if (state.mode !== "play" ||
+      (state.busy && !state.analysisBusy && !state.bestMoveBusy) || state.undoBusy ||
       state.playHistoryUnavailable || !Array.isArray(state.history) ||
       state.history.length === 0) return;
 
+  if (state.analysisBusy || state.bestMoveBusy) cancelActiveRequest();
   state.statusRequestId += 1;
   clearBestMove();
   const request = ++state.requestId;
@@ -1272,6 +1395,7 @@ async function undoLastTurn() {
   $("status").textContent = "يجري التراجع عن آخر دور...";
   setBusy(true);
   renderBoard();
+  let positionRestored = false;
 
   try {
     const result = await postJson("/api/undo", {
@@ -1307,6 +1431,7 @@ async function undoLastTurn() {
     renderClaimOptions(state.claimOptions);
     renderBoard();
     persistGameState();
+    positionRestored = true;
     $("status").textContent = result.message || "تمت استعادة الوضعية السابقة.";
   } catch (error) {
     if (error.name === "AbortError" || error.stale) return;
@@ -1318,6 +1443,7 @@ async function undoLastTurn() {
       if (state.requestController === controller) state.requestController = null;
       state.undoBusy = false;
       setBusy(false);
+      if (positionRestored && state.playAnalysisEnabled) scheduleEnabledAnalyses();
     }
   }
 }
@@ -1454,13 +1580,14 @@ async function claimDraw() {
     !picker ||
     !picker.value ||
     state.mode !== "play" ||
-    state.busy ||
+    (state.busy && !state.analysisBusy && !state.bestMoveBusy) ||
     state.undoBusy ||
     state.gameStatus !== null ||
     state.playHistoryUnavailable ||
     !Array.isArray(state.history)
   ) return;
 
+  if (state.analysisBusy || state.bestMoveBusy) cancelActiveRequest();
   const [claim, move] = picker.value.split("|");
   const request = ++state.statusRequestId;
   const fenAtStart = state.fen;
@@ -1500,6 +1627,7 @@ async function claimDraw() {
 }
 
 function setMode(mode) {
+  if (mode !== "teach" && mode !== "play") return;
   if (mode === "play" && (state.playHistoryUnavailable || !Array.isArray(state.history))) {
     $("status").textContent = state.restoreNotice ||
       "لا يمكن متابعة المباراة لأن سجل النقلات الموثوق غير متوفر؛ ابدأ مباراة جديدة.";
@@ -1508,36 +1636,63 @@ function setMode(mode) {
   cancelActiveRequest();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.mode = mode;
+  if (mode === "teach") state.studyAnalysisEnabled = true;
   state.selected = null;
   state.moves = [];
   state.legalMoves = [];
   state.selectedMove = null;
   state.arrowsVisible = true;
-  if (mode === "teach") clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
-  else setPieceAnalysisInactive(state.gameStatus
-    ? "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
-    : "تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
+  clearAnalysis(isPieceAnalysisEnabled()
+    ? "اختر قطعة من صاحب الدور لبدء التحليل"
+    : "التحليل متوقف؛ يمكنك متابعة اللعب بصورة طبيعية.");
   clearBestMove();
-  $("best-move-panel").hidden = false;
-  $("mode-teach").classList.toggle("active", mode === "teach");
-  $("mode-play").classList.toggle("active", mode === "play");
-  $("mode-teach").setAttribute("aria-pressed", String(mode === "teach"));
-  $("mode-play").setAttribute("aria-pressed", String(mode === "play"));
-  $("board-title").textContent = mode === "teach" ? "دراسة وضعية" : "اللعب والتحليل";
-  $("play-help").hidden = mode !== "play";
-  $("depth-settings").hidden = false;
+  applySavedGameUi();
   state.claimOptions = [];
   $("status").textContent = mode === "teach"
-    ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
-    : "أنت تلعب بالأبيض؛ يمكنك تحليل أفضل نقلة من الزر المستقل دون تنفيذها."; 
+    ? "شغّل تحليل دراسة الوضعية لعرض تحليل القطع؛ اللعب لا يتوقف."
+    : "اللعب مستمر دائمًا؛ شغّل التحليل عند الحاجة.";
   renderClaimOptions([]);
   updateArrowToggle();
   updateBestMoveButton();
   renderBoard();
+  persistGameState();
   if (mode === "play") refreshGameStatus();
+}
+
+function toggleAnalysis(kind) {
+  if (kind !== "study" && kind !== "play") return;
+  if (kind === "study") state.studyAnalysisEnabled = !state.studyAnalysisEnabled;
+  else state.playAnalysisEnabled = !state.playAnalysisEnabled;
+
+  // Invalidate pending queue work, but stop only the search owned by the
+  // switch being disabled. The other search can finish and keep its result.
+  state.analysisScheduleId += 1;
+  if (kind === "study" && !state.studyAnalysisEnabled) {
+    cancelActiveRequest("study", true);
+    // A disabled automatic search must not be treated as completed when the
+    // user turns the switch back on at the same position and depth.
+    state.studyAnalysisKey = null;
+    setPieceAnalysisInactive("دراسة القطعة متوقفة؛ يمكنك متابعة اللعب وتحليل الموقف كاملًا.");
+  } else if (kind === "play" && !state.playAnalysisEnabled) {
+    cancelActiveRequest("play", true);
+    // A disabled automatic search must not be treated as a completed run when
+    // the user turns the switch back on at the same position and depth.
+    state.playAnalysisKey = null;
+  }
+
+  applySavedGameUi();
+  if (state.studyAnalysisEnabled || state.playAnalysisEnabled) {
+    scheduleEnabledAnalyses();
+  } else if (kind === "study") {
+    $("analysis-depth").textContent = "دراسة القطعة متوقفة";
+  }
+  updateArrowToggle();
+  renderBoard();
+  persistGameState();
 }
 function resetBoard() {
   cancelActiveRequest();
+  state.mode = "play";
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.fen = START_FEN;
   state.gameStartFen = START_FEN;
@@ -1553,20 +1708,29 @@ function resetBoard() {
   state.legalMoves = [];
   state.selectedMove = null;
   state.arrowsVisible = true;
-  if (state.mode === "teach") clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
-  else setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
+  if (state.mode === "teach") {
+    clearAnalysis("اختر قطعة من الرقعة لبدء التحليل");
+  } else if (state.mode === "play") {
+    setPieceAnalysisInactive("تحليل نقلات القطعة المحددة غير نشط أثناء اللعب.");
+  } else {
+    setPieceAnalysisInactive("الوضع متوقف. شغّل أحد الوضعين من زر التحكم الخاص به.");
+  }
   clearBestMove();
   $("status").textContent = state.mode === "teach"
     ? "اختر قطعة من صاحب الدور لعرض نقلاتها القانونية وتحليلها"
-    : "مباراة جديدة؛ يمكنك تحليل أفضل نقلة قبل اللعب أو أثناءه";
+    : state.mode === "play"
+      ? "مباراة جديدة؛ يمكنك تحليل أفضل نقلة قبل اللعب أو أثناءه"
+      : "الوضع متوقف؛ اختر أحد زري التحكم لتفعيله.";
   updateArrowToggle();
   renderClaimOptions([]);
   renderBoard();
+  persistGameState();
   if (state.mode === "play") refreshGameStatus();
+  if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
 }
 
-$("mode-teach").addEventListener("click", () => setMode("teach"));
-$("mode-play").addEventListener("click", () => setMode("play"));
+$("mode-teach").addEventListener("click", () => toggleAnalysis("study"));
+$("mode-play").addEventListener("click", () => toggleAnalysis("play"));
 $("toggle-arrows").addEventListener("click", () => {
   state.arrowsVisible = !state.arrowsVisible;
   updateArrowToggle();
@@ -1584,11 +1748,16 @@ $("opponent-level").addEventListener("change", () => {
   persistGameState();
 });
 $("claim-draw").addEventListener("click", claimDraw);
-$("best-move-button").addEventListener("click", analyzeBestMove);
+$("best-move-button").addEventListener("click", () => {
+  // Manual full-position search is independent of both switches.
+  state.analysisScheduleId += 1;
+  analyzeBestMove({source: "manual"});
+});
 $("depth").addEventListener("change", () => {
-  if (state.bestMoveBusy) cancelActiveRequest();
+  cancelActiveRequest();
+  clearAnalysis("تغيّر عمق البحث؛ أعد تحليل القطعة.");
   if (state.bestMoveResult) clearBestMove("تغيّر عمق البحث؛ أعد تحليل الوضعية.");
-  if (state.mode === "teach" && state.selected) analyzeSelected();
+  if (state.studyAnalysisEnabled || state.playAnalysisEnabled) scheduleEnabledAnalyses();
 });
 
 
@@ -1637,19 +1806,24 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     },
     choosePromotion,
     selectPiece(square) { return selectEducationalPiece(square); },
+    refreshStatus() { return refreshGameStatus(); },
     snapshot() {
       return {
         fen: state.fen,
         mode: state.mode,
+        studyAnalysisEnabled: state.studyAnalysisEnabled,
+        playAnalysisEnabled: state.playAnalysisEnabled,
         opponentLevel: state.opponentLevel,
         selected: state.selected,
         moves: state.moves.map(move => ({uci: move.uci, scoreText: move.scoreText, color: move.color})),
         legalMoves: state.legalMoves.map(move => move.uci),
         arrowsVisible: state.arrowsVisible,
         activeRequestId: state.activeRequestId,
+        activeAnalysisKind: state.activeAnalysisKind,
         requestId: state.requestId,
         selectedMove: state.selectedMove,
         busy: state.busy,
+        analysisBusy: state.analysisBusy,
         undoBusy: state.undoBusy,
         lastMove: state.lastMove,
         history: state.history,
@@ -1676,6 +1850,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
 }
 
 restoreGameState();
+applySavedGameUi();
 renderBoard();
 updateArrowToggle();
 updateBestMoveButton();
@@ -1684,6 +1859,7 @@ if (
   !state.playHistoryUnavailable &&
   Array.isArray(state.history)
 ) refreshGameStatus();
+if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
 fetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
 }).catch(() => {

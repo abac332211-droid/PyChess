@@ -37,6 +37,102 @@ def wait_for_server(url: str, process: subprocess.Popen):
 def wait_analysis(page):
     page.locator("#busy").wait_for(state="hidden", timeout=120000)
 
+def install_uci_search_observer(page):
+    """Install bounded, request-correlated observation for live UCI searches."""
+    page.evaluate("""() => {
+      window.__waitForUciSearch = async (fetchImpl, state, expectedKind, requestInit) => {
+        const startedAt = Date.now();
+        const deadline = startedAt + 20000;
+        const perRequestTimeoutMs = 1500;
+        const healthSamples = [];
+        const body = requestInit && typeof requestInit.body === "string"
+          ? requestInit.body : "{}";
+        let request;
+        try {
+          request = JSON.parse(body);
+        } catch (error) {
+          state.failure = {stage: "request-payload", message: String(error)};
+          throw new Error("Cannot decode analysis request identity");
+        }
+        const diagnostics = () => ({
+          expectedKind,
+          requestId: request && request.requestId,
+          clientIdPresent: Boolean(request && request.clientId),
+          healthSamples: healthSamples.slice(-20),
+          httpResponse: state.httpResponse || null,
+          httpError: state.httpError || null,
+          snapshot: window.__PYCHESS_TEST__ ? window.__PYCHESS_TEST__.snapshot() : null
+        });
+        const fail = (stage, message) => {
+          state.failure = {stage, message, ...diagnostics()};
+          throw new Error(message + ": " + JSON.stringify(state.failure));
+        };
+        if (!request || request.requestId === undefined || !request.clientId) {
+          fail("request-identity", "Analysis request is missing clientId/requestId");
+        }
+        let consecutiveHealthFailures = 0;
+        while (Date.now() < deadline) {
+          const controller = new AbortController();
+          const callStarted = Date.now();
+          const timer = window.setTimeout(
+            () => controller.abort(),
+            Math.min(perRequestTimeoutMs, Math.max(1, deadline - callStarted))
+          );
+          let health = null;
+          try {
+            const response = await fetchImpl("/api/health", {
+              signal: controller.signal,
+              cache: "no-store"
+            });
+            if (!response.ok) throw new Error("Health endpoint returned HTTP " + response.status);
+            health = await response.json();
+            consecutiveHealthFailures = 0;
+            healthSamples.push({
+              elapsedMs: Date.now() - startedAt,
+              searchBusy: health.searchBusy,
+              searchPhase: health.searchPhase
+            });
+          } catch (error) {
+            consecutiveHealthFailures += 1;
+            healthSamples.push({
+              elapsedMs: Date.now() - startedAt,
+              error: String(error)
+            });
+            if (consecutiveHealthFailures >= 3) {
+              fail("health-poll", "Three consecutive bounded /api/health requests failed");
+            }
+          } finally {
+            window.clearTimeout(timer);
+          }
+          if (health && health.searchBusy === true &&
+              (health.searchPhase === "awaiting_info" ||
+               health.searchPhase === "searching")) {
+            const snapshot = window.__PYCHESS_TEST__.snapshot();
+            if (health.searchBusy !== true ||
+                !["awaiting_info", "searching"].includes(health.searchPhase) ||
+                snapshot.activeAnalysisKind !== expectedKind ||
+                snapshot.busy !== true ||
+                String(snapshot.activeRequestId) !== String(request.requestId)) {
+              fail("request-correlation", "UCI search phase does not match the active browser request");
+            }
+            state.requestIdentity = {
+              clientId: request.clientId,
+              requestId: request.requestId,
+              kind: expectedKind
+            };
+            state.healthAtCapture = health;
+            state.snapshotAtCapture = snapshot;
+            state.healthSamples = healthSamples.slice(-20);
+            state.engineBusy = true;
+            state.captured = true;
+            return health;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 25));
+        }
+        fail("search-start-timeout", "UCI did not enter an active search phase within 20 seconds");
+      };
+    }""")
+
 
 def fake_move(uci, score, short, color="green", label="best"):
     return {
@@ -88,7 +184,9 @@ def main():
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
+            install_uci_search_observer(page)
 
+            print("[browser-evidence] browser and storage checks", flush=True)
             # Confirm both the selectable range and the unchanged default in a real browser.
             depth_options = page.locator("#depth option").evaluate_all(
                 "(options) => options.map(option => option.value)"
@@ -149,31 +247,39 @@ def main():
             assert page.locator("#board > [role=row]").count() == 8
             assert page.locator("#board [role=gridcell]").count() == 64
 
-            # The analysis panel sits beside the board when there is room,
-            # then stacks without shrinking the board on narrow phones.
+            # Keep the Best Move explanation directly beside the board where
+            # there is room; on a narrow phone it stacks below the board.
             page.set_viewport_size({"width": 800, "height": 1050})
             tablet_layout = page.evaluate("""() => {
-              const section = document.querySelector('.board-section').getBoundingClientRect();
               const board = document.querySelector('.board-wrap').getBoundingClientRect();
-              const panel = document.querySelector('.side-panel').getBoundingClientRect();
+              const panel = document.querySelector('#best-move-panel').getBoundingClientRect();
               return {
-                section: {left: section.left, right: section.right, top: section.top, bottom: section.bottom},
                 board: {left: board.left, right: board.right, top: board.top, bottom: board.bottom, width: board.width},
                 panel: {left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom},
-                horizontallyAdjacent: panel.right <= section.left + 1 || section.right <= panel.left + 1,
-                sameGridRow: Math.abs(section.top - panel.top) < 8
+                horizontallyAdjacent: panel.right <= board.left + 1 || board.right <= panel.left + 1,
+                sameGridRow: Math.abs(board.top - panel.top) < 12,
+                panelVisible: getComputedStyle(document.querySelector('#best-move-panel')).display !== 'none'
               };
             }""")
             assert tablet_layout["horizontallyAdjacent"], tablet_layout
             assert tablet_layout["sameGridRow"], tablet_layout
+            assert tablet_layout["panelVisible"], tablet_layout
 
             page.set_viewport_size({"width": 760, "height": 1050})
             breakpoint_layout = page.evaluate("""() => {
+              const board = document.querySelector('.board-wrap').getBoundingClientRect();
+              const panel = document.querySelector('#best-move-panel').getBoundingClientRect();
               const section = document.querySelector('.board-section').getBoundingClientRect();
-              const panel = document.querySelector('.side-panel').getBoundingClientRect();
-              return {sectionBottom: section.bottom, panelTop: panel.top};
+              const utilities = document.querySelector('.side-panel').getBoundingClientRect();
+              return {
+                boardBottom: board.bottom, analysisPanelTop: panel.top,
+                sectionBottom: section.bottom, utilitiesTop: utilities.top,
+                analysisStacksBelowBoard: board.bottom <= panel.top,
+                utilitiesBelowBoardSection: section.bottom <= utilities.top
+              };
             }""")
-            assert breakpoint_layout["sectionBottom"] <= breakpoint_layout["panelTop"], breakpoint_layout
+            assert breakpoint_layout["analysisStacksBelowBoard"], breakpoint_layout
+            assert breakpoint_layout["utilitiesBelowBoardSection"], breakpoint_layout
 
             page.set_viewport_size({"width": 286, "height": 1536})
             phone_layout = page.evaluate("""() => ({
@@ -256,6 +362,7 @@ def main():
             assert legacy_snapshot["mode"] == "teach", legacy_snapshot
             assert legacy_snapshot["history"] is None, legacy_snapshot
             assert legacy_snapshot["playHistoryUnavailable"] is True, legacy_snapshot
+            assert legacy_snapshot["studyAnalysisEnabled"] is True, legacy_snapshot
             assert legacy_page.evaluate("() => Boolean(localStorage.getItem('pychess.game.v1'))")
             legacy_page.locator("#mode-play").click()
             assert legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
@@ -295,6 +402,7 @@ def main():
             invalid_history_snapshot = invalid_history_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert invalid_history_snapshot["mode"] == "teach", invalid_history_snapshot
             assert invalid_history_snapshot["playHistoryUnavailable"] is True, invalid_history_snapshot
+            assert invalid_history_snapshot["studyAnalysisEnabled"] is True, invalid_history_snapshot
             assert invalid_history_snapshot["history"] == ["e2e5"], invalid_history_snapshot
             invalid_history_persisted = invalid_history_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
             assert invalid_history_persisted["history"] == ["e2e5"], invalid_history_persisted
@@ -401,14 +509,56 @@ def main():
             assert v2_snapshot["mode"] == "teach", v2_snapshot
             assert v2_snapshot["history"] is None, v2_snapshot
             assert v2_snapshot["playHistoryUnavailable"] is True, v2_snapshot
+            assert v2_snapshot["studyAnalysisEnabled"] is True, v2_snapshot
             v2_page.locator("#mode-play").click()
             assert v2_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            v2_page.locator("#sq-e2").click()
+            v2_page.locator("#move-list .move-option").first.wait_for(timeout=120000)
             evidence["v2_missing_history_recovery"] = {
                 "fen_preserved": True,
                 "mode": "teach",
                 "play_blocked": True
             }
             v2_context.close()
+
+            # A legacy V2 save that used the old teaching mode but contains a
+            # complete verified game history must restore live play, while
+            # preserving its independent study-analysis preference.
+            v2_study_context = browser.new_context()
+            v2_study_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2',
+                mode: 'teach',
+                studyAnalysisEnabled: true,
+                playAnalysisEnabled: false,
+                startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                history: ['e2e4', 'e7e5'],
+                gameStatus: null,
+                gameClaim: null
+              }));
+              localStorage.removeItem('pychess.game.v1');
+            })();""")
+            v2_study_page = v2_study_context.new_page()
+            v2_study_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            v2_study_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.mode === 'play' && !s.playHistoryUnavailable && " +
+                "s.history.length === 2 && s.studyAnalysisEnabled; }",
+                timeout=15000,
+            )
+            v2_study_snapshot = v2_study_page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert v2_study_snapshot["fen"] == (
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"
+            ), v2_study_snapshot
+            assert v2_study_snapshot["playAnalysisEnabled"] is False, v2_study_snapshot
+            evidence["v2_verified_study_save_restores_live_play"] = {
+                "mode_restored_to_play": True,
+                "history_preserved": True,
+                "study_analysis_preference_preserved": True,
+            }
+            v2_study_context.close()
 
             # Full-position recommendation must work with no selected piece,
             # return a matching legal PV, and draw its own distinct arrow.
@@ -655,6 +805,68 @@ def main():
             assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
             evidence["best_move_cancelled_without_stale_render"] = True
 
+            # A pending full-position search must not freeze the live board.
+            page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setGameHistory(fen, [], 'play')",
+                START_FEN,
+            )
+            current_flags = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            if current_flags["studyAnalysisEnabled"]:
+                page.locator("#mode-teach").click()
+            if current_flags["playAnalysisEnabled"]:
+                page.locator("#mode-play").click()
+            # This scenario also exercises the independent piece-study switch.
+            page.locator("#mode-teach").click()
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__bestMoveDuringPlay = {
+                hold: true, intercepted: false, release: null, cancelPosted: false
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/best-move' && window.__bestMoveDuringPlay.hold) {
+                  window.__bestMoveDuringPlay.hold = false;
+                  window.__bestMoveDuringPlay.intercepted = true;
+                  await new Promise(resolve => {
+                    window.__bestMoveDuringPlay.release = resolve;
+                  });
+                }
+                const response = await originalFetch(...args);
+                if (url === '/api/cancel') window.__bestMoveDuringPlay.cancelPosted = true;
+                return response;
+              };
+            }""")
+            page.locator("#best-move-button").click()
+            page.wait_for_function(
+                "() => window.__bestMoveDuringPlay.intercepted === true", timeout=15000
+            )
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__bestMoveDuringPlay.cancelPosted === true", timeout=15000
+            )
+            page.evaluate(
+                "() => window.__bestMoveDuringPlay.release && window.__bestMoveDuringPlay.release()"
+            )
+            page.locator("#sq-e4 .legal-dot").wait_for(state="visible", timeout=15000)
+            page.locator("#sq-e4").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 2 && !s.busy && !s.bestMoveResult; }",
+                timeout=120000,
+            )
+            moved_during_best_move = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert moved_during_best_move["history"][0] == "e2e4", moved_during_best_move
+            assert moved_during_best_move["fen"] != START_FEN, moved_during_best_move
+            evidence["move_cancels_pending_best_move"] = {
+                "best_move_cancel_posted": True,
+                "human_move_committed": "e2e4",
+                "engine_reply_committed": True,
+                "stale_recommendation_not_rendered": True,
+            }
+            page.locator("#reset-board").click()
+
             page.locator("#sq-e2").click()
             page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
             wait_analysis(page)
@@ -786,6 +998,7 @@ def main():
             assert "−30 CP" in bidi_style["text"], bidi_style
             evidence["relative_label_bidi"] = bidi_style
 
+            print("[browser-evidence] responsive and board geometry checks", flush=True)
             # Check the actual touch hit region in CSS pixels on a phone viewport.
             page.set_viewport_size({"width": 390, "height": 844})
             page.evaluate(
@@ -827,74 +1040,362 @@ def main():
             # Custom analysis FENs intentionally carry no complete move history,
             # so the UI correctly refuses to switch those positions into play.
             page.locator("#reset-board").click()
+            # Analysis switches are independent and never stop move input.
+            page.locator("#reset-board").click()
+            current_flags = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            if current_flags["studyAnalysisEnabled"]:
+                page.locator("#mode-teach").click()
+            if current_flags["playAnalysisEnabled"]:
+                page.locator("#mode-play").click()
+            initial = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert initial["mode"] == "play", initial
+            assert initial["studyAnalysisEnabled"] is False, initial
+            assert initial["playAnalysisEnabled"] is False, initial
+            page.locator("#mode-teach").click()
+            study_on = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert study_on["mode"] == "play" and study_on["studyAnalysisEnabled"], study_on
             page.locator("#mode-play").click()
-            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "play"
-            assert page.locator("#toggle-arrows").is_hidden()
-            arrow_debug = page.evaluate("""() => {
-              const layer = document.querySelector("#arrow-layer");
-              const snapshot = window.__PYCHESS_TEST__.snapshot();
-              return {
-                mode: snapshot.mode,
-                style: layer && layer.getAttribute("style"),
-                display: layer && getComputedStyle(layer).display,
-                visibility: layer && getComputedStyle(layer).visibility,
-                ariaHidden: layer && layer.getAttribute("aria-hidden"),
-                svgVisibility: layer && layer.getAttribute("visibility")
+            both_on = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert both_on["mode"] == "play" and both_on["studyAnalysisEnabled"] and both_on["playAnalysisEnabled"], both_on
+            page.locator("#mode-teach").click()
+            play_only = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert play_only["mode"] == "play" and not play_only["studyAnalysisEnabled"] and play_only["playAnalysisEnabled"], play_only
+            page.locator("#mode-play").click()
+            both_off = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert both_off["mode"] == "play" and not both_off["studyAnalysisEnabled"] and not both_off["playAnalysisEnabled"], both_off
+            page.locator("#sq-e2").click()
+            page.wait_for_function("() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')", timeout=15000)
+            assert page.locator("#sq-e4 .legal-dot").is_visible()
+            evidence["independent_analysis_toggles"] = {
+                "study_analysis_independent": True,
+                "play_analysis_independent": True,
+                "both_off_without_stopping_game": True,
+                "board_still_accepts_moves": True,
+            }
+
+            # Hold the first request only after the HTTP server confirms a
+            # live UCI search. The second endpoint must not start beforehand.
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__serialAnalysis = {
+                original, paths: [], holdStudy: true, studyCaptured: false,
+                engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__serialAnalysis.paths.push('study');
+                  const pending = original(...args);
+                  if (window.__serialAnalysis.holdStudy) {
+                    window.__serialAnalysis.holdStudy = false;
+                    await window.__waitForUciSearch(original, window.__serialAnalysis, "study", args[1]);
+                    window.__serialAnalysis.studyCaptured = true;
+                    await new Promise(resolve => { window.__serialAnalysis.release = resolve; });
+                  }
+                  return pending;
+                }
+                if (url === '/api/best-move') window.__serialAnalysis.paths.push('play');
+                return original(...args);
               };
             }""")
-            assert page.locator("#arrow-layer").is_hidden(), arrow_debug
-            page.locator("#reset-board").click()
             page.locator("#mode-teach").click()
-            assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
-            evidence["toggle_mode_reset_consistent"] = True
+            page.wait_for_function(
+                "() => { const s = window.__serialAnalysis; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.studyCaptured === true && s.engineBusy === true; }", timeout=30000
+            )
+            page.locator("#mode-play").click()
+            page.wait_for_timeout(150)
+            serial_before_release = page.evaluate(
+                "() => window.__serialAnalysis.paths.slice()"
+            )
+            assert serial_before_release == ["study"], serial_before_release
+            page.evaluate(
+                "() => window.__serialAnalysis.release && window.__serialAnalysis.release()"
+            )
+            page.wait_for_function(
+                "() => window.__serialAnalysis.paths.includes('play')", timeout=30000
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.moves.length > 0 && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
+            serial_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert serial_snapshot["studyAnalysisEnabled"] and serial_snapshot["playAnalysisEnabled"]
+            assert serial_snapshot["moves"], serial_snapshot
+            assert serial_snapshot["bestMoveResult"], serial_snapshot
+            assert serial_snapshot["activeAnalysisKind"] is None, serial_snapshot
+            assert serial_snapshot["fen"] == START_FEN, serial_snapshot
+            assert serial_snapshot["history"] == [], serial_snapshot
+            evidence["independent_searches_serialized"] = {
+                "request_order": ["selected_piece_study", "whole_position_play_analysis"],
+                "study_result_retained": True,
+                "whole_position_result_retained": True,
+                "single_engine_searches_not_overlapped": True,
+            }
+            page.evaluate("() => { window.fetch = window.__serialAnalysis.original; }")
+            page.locator("#mode-teach").click()  # Keep whole-position analysis on.
 
-            # Hold both an old analysis response and the play-mode status response.
-            # The latter is released only after a legal move for the selected piece exists.
+            print("[browser-evidence] live UCI serialization and toggle isolation", flush=True)
+            # Disabling piece study during a live whole-position UCI search
+            # must not abort that independent request.
+            # The serial-search check above already completed this position at
+            # depth 8. Select a different depth and wait for its result before
+            # installing the interceptor; selecting 8 again would be a no-op
+            # and would leave no fresh full-position request to hold.
+            page.locator("#depth").select_option("7")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && " +
+                "s.bestMoveResult.requestedDepth === 7; }",
+                timeout=120000,
+            )
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__toggleIsolation = {
+                original, paths: [], captured: false, engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') window.__toggleIsolation.paths.push('study');
+                if (url === '/api/best-move') {
+                  window.__toggleIsolation.paths.push('play');
+                  const pending = original(...args);
+                  if (!window.__toggleIsolation.captured) {
+                    await window.__waitForUciSearch(original, window.__toggleIsolation, "play", args[1]);
+                    window.__toggleIsolation.captured = true;
+                    await new Promise(resolve => { window.__toggleIsolation.release = resolve; });
+                  }
+                  return pending;
+                }
+                return original(...args);
+              };
+            }""")
+            page.locator("#depth").select_option("8")
+            page.wait_for_function(
+                "() => { const s = window.__toggleIsolation; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
+            )
+            page.locator("#mode-teach").click()
+            page.locator("#mode-teach").click()
+            during_isolated_search = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert during_isolated_search["playAnalysisEnabled"], during_isolated_search
+            assert not during_isolated_search["studyAnalysisEnabled"], during_isolated_search
+            assert during_isolated_search["activeAnalysisKind"] == "play", during_isolated_search
+            page.evaluate(
+                "() => window.__toggleIsolation.release && window.__toggleIsolation.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
+            isolated_paths = page.evaluate(
+                "() => window.__toggleIsolation.paths.slice()"
+            )
+            assert isolated_paths == ["play"], isolated_paths
+            isolated_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert isolated_snapshot["fen"] == START_FEN, isolated_snapshot
+            assert isolated_snapshot["history"] == [], isolated_snapshot
+            evidence["toggling_study_off_preserves_play_search"] = {
+                "play_search_completed": True,
+                "study_search_not_started": True,
+                "position_and_history_unchanged": True,
+                "engine_was_busy_when_study_was_disabled": True,
+            }
+            page.evaluate("() => { window.fetch = window.__toggleIsolation.original; }")
+            page.locator("#mode-play").click()
+
+            # Reverse isolation: disable whole-position analysis while the
+            # selected-piece UCI search is actively running.
+            # Use a fresh, higher-branching legal position so a warmed TT cannot
+            # collapse the repeated two-move pawn search before health polling.
+            reverse_fen = "4k3/8/8/8/3R4/8/8/4K3 w - - 0 1"
+            page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                reverse_fen,
+            )
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.selected === 'd4' && s.legalMoves.length >= 10; }",
+                timeout=15000,
+            )
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__reverseIsolation = {
+                original, paths: [], captured: false, engineBusy: false, release: null,
+                httpResponse: null, httpError: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__reverseIsolation.paths.push('study');
+                  const pending = original(...args);
+                  if (!window.__reverseIsolation.captured) {
+                    pending.then(response => {
+                      window.__reverseIsolation.httpResponse = {
+                        status: response.status, ok: response.ok
+                      };
+                    }).catch(error => {
+                      window.__reverseIsolation.httpError = String(error);
+                    });
+                    await window.__waitForUciSearch(original, window.__reverseIsolation, "study", args[1]);
+                    window.__reverseIsolation.captured = true;
+                    await new Promise(resolve => { window.__reverseIsolation.release = resolve; });
+                  }
+                  return pending;
+                }
+                if (url === '/api/best-move') window.__reverseIsolation.paths.push('play');
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-teach").click()
+            page.wait_for_function(
+                "() => { const s = window.__reverseIsolation; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
+            )
+            page.locator("#mode-play").click()
+            page.locator("#mode-play").click()
+            reverse_snapshot = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert reverse_snapshot["studyAnalysisEnabled"], reverse_snapshot
+            assert not reverse_snapshot["playAnalysisEnabled"], reverse_snapshot
+            assert reverse_snapshot["activeAnalysisKind"] == "study", reverse_snapshot
+            page.evaluate(
+                "() => window.__reverseIsolation.release && window.__reverseIsolation.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.moves.length > 0 && s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            reverse_paths = page.evaluate(
+                "() => window.__reverseIsolation.paths.slice()"
+            )
+            assert reverse_paths == ["study"], reverse_paths
+            evidence["toggling_play_off_preserves_study_search"] = {
+                "study_search_completed": True,
+                "play_search_not_started": True,
+                "position_and_history_unchanged": True,
+                "engine_was_busy_when_play_was_disabled": True,
+            }
+            page.evaluate("() => { window.fetch = window.__reverseIsolation.original; }")
+            page.locator("#mode-teach").click()
+            page.locator("#depth").select_option("3")
+            page.wait_for_timeout(100)
+
+            # The reverse-isolation scenario intentionally leaves a custom rook
+            # position. Restore the initial game before asserting e2e4 below.
+            page.locator("#reset-board").click()
+            reset_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert reset_snapshot["mode"] == "play", reset_snapshot
+            assert reset_snapshot["fen"] == START_FEN, reset_snapshot
+            assert reset_snapshot["history"] == [], reset_snapshot
+            assert not reset_snapshot["playHistoryUnavailable"], reset_snapshot
+            assert reset_snapshot["gameStatus"] is None, reset_snapshot
+
+            # Hold status revalidation only after the browser has actually issued
+            # the request and the server has returned its HTTP response. Recording
+            # request-start separately prevents a missing request from being
+            # misreported as a server response timeout.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
-              window.__delayNextAnalysis = true;
-              window.__analysisResponseCaptured = false;
-              window.__releaseDelayedAnalysis = null;
-              window.__delayNextStatus = false;
+              window.__delayNextStatus = true;
+              window.__statusRequestStarted = false;
               window.__statusResponseCaptured = false;
               window.__statusResponseReturned = false;
+              window.__statusResponseStatus = null;
+              window.__statusResponseError = null;
               window.__releaseDelayedStatus = null;
               window.fetch = async (...args) => {
-                const response = await originalFetch(...args);
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
-                if (url === '/api/analyze' && window.__delayNextAnalysis) {
-                  window.__delayNextAnalysis = false;
-                  window.__analysisResponseCaptured = true;
-                  await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
+                if (url !== '/api/status' || !window.__delayNextStatus) {
+                  return originalFetch(...args);
                 }
-                if (url === '/api/status' && window.__delayNextStatus) {
-                  window.__delayNextStatus = false;
-                  window.__statusResponseCaptured = true;
-                  await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
-                  window.__statusResponseReturned = true;
+                window.__delayNextStatus = false;
+                window.__statusRequestStarted = true;
+                let response;
+                try {
+                  response = await originalFetch(...args);
+                } catch (error) {
+                  window.__statusResponseError = String(error);
+                  throw error;
                 }
+                window.__statusResponseStatus = {
+                  status: response.status, ok: response.ok
+                };
+                window.__statusResponseCaptured = true;
+                await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
+                window.__statusResponseReturned = true;
                 return response;
               };
             }""")
-            page.locator("#sq-e2").click()
-            page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
-            page.evaluate("() => { window.__delayNextStatus = true; }")
-            page.locator("#mode-play").click()
-            page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
+            status_before = page.evaluate("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return {
+                mode: s.mode, fen: s.fen, history: s.history,
+                playHistoryUnavailable: s.playHistoryUnavailable,
+                gameStatus: s.gameStatus
+              };
+            }""")
+            assert status_before["mode"] == "play", status_before
+            assert isinstance(status_before["history"], list), status_before
+            assert not status_before["playHistoryUnavailable"], status_before
+            assert status_before["gameStatus"] is None, status_before
+
+            # Do not return this async operation from page.evaluate: Playwright
+            # would await it, while this test deliberately holds its response
+            # until after the selected-piece assertions below.
+            page.evaluate("() => { void window.__PYCHESS_TEST__.refreshStatus(); }")
+            try:
+                page.wait_for_function(
+                    "() => window.__statusRequestStarted === true", timeout=15000
+                )
+            except Exception as error:
+                diagnostics = page.evaluate("""() => ({
+                  requestStarted: window.__statusRequestStarted,
+                  responseCaptured: window.__statusResponseCaptured,
+                  responseError: window.__statusResponseError,
+                  snapshot: window.__PYCHESS_TEST__.snapshot()
+                })""")
+                raise AssertionError(
+                    "The status revalidation path did not issue /api/status: " +
+                    json.dumps(diagnostics, ensure_ascii=False)
+                ) from error
+            try:
+                page.wait_for_function(
+                    "() => window.__statusResponseCaptured === true || " +
+                    "window.__statusResponseError !== null",
+                    timeout=15000,
+                )
+            except Exception as error:
+                diagnostics = page.evaluate("""() => ({
+                  requestStarted: window.__statusRequestStarted,
+                  responseCaptured: window.__statusResponseCaptured,
+                  responseReturned: window.__statusResponseReturned,
+                  responseStatus: window.__statusResponseStatus,
+                  responseError: window.__statusResponseError,
+                  snapshot: window.__PYCHESS_TEST__.snapshot()
+                })""")
+                raise AssertionError(
+                    "The /api/status request started but no HTTP response was captured: " +
+                    json.dumps(diagnostics, ensure_ascii=False)
+                ) from error
+            status_response = page.evaluate("""() => ({
+              status: window.__statusResponseStatus,
+              error: window.__statusResponseError
+            })""")
+            assert status_response["error"] is None, status_response
+            assert status_response["status"] == {"status": 200, "ok": True}, status_response
             page.locator("#sq-e2").click()
             page.wait_for_function(
                 "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
                 timeout=15000,
             )
-            page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
-            page.wait_for_timeout(250)
-            assert page.locator("#arrows .arrow-path").count() == 0
-            # Legal-move facts are ready before the independent status request.
-            assert page.locator("#analysis-depth").inner_text() == "قانونية فقط"
             selected_legal_moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
-            assert "e2e4" in selected_legal_moves
-            assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
-            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             page.evaluate("() => window.__releaseDelayedStatus && window.__releaseDelayedStatus()")
             page.wait_for_function(
                 "() => window.__statusResponseReturned === true && " +
@@ -902,20 +1403,153 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#sq-e4 .legal-dot").is_visible()
-            assert page.locator("#analysis-depth").inner_text() == "متوقف أثناء اللعب"
+            assert page.locator("#analysis-depth").inner_text() == "دراسة القطعة متوقفة أثناء اللعب"
             assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
-            assert page.locator("#move-count").inner_text() == str(len(page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")))
+            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             evidence["status_revalidation_preserves_selected_piece_moves"] = {
-                "held_status_request": True,
+                "http_request_issued": True,
+                "http_status": status_response["status"]["status"],
+                "held_status_response": True,
                 "legal_move_after_status_response": "e2e4",
                 "selected_move_preserved": True,
             }
-            evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
+            # Both analysis switches remain off while gameplay remains available.
+            after_analysis_off = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert after_analysis_off["mode"] == "play", after_analysis_off
+            assert not after_analysis_off["studyAnalysisEnabled"] and not after_analysis_off["playAnalysisEnabled"], after_analysis_off
+            assert page.locator("#sq-e2").is_enabled()
+            evidence["play_remains_available_with_analysis_off"] = True
+
+            print("[browser-evidence] invalid-tap and stale-response regression checks", flush=True)
+            # An invalid board tap must not invalidate or strand an enabled
+            # whole-position search that is already active in the UCI engine.
+            page.locator("#reset-board").click()
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__invalidTap = {
+                original, captured: false, engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/best-move') {
+                  const pending = original(...args);
+                  if (!window.__invalidTap.captured) {
+                    await window.__waitForUciSearch(original, window.__invalidTap, "play", args[1]);
+                    window.__invalidTap.captured = true;
+                    await new Promise(resolve => { window.__invalidTap.release = resolve; });
+                  }
+                  return pending;
+                }
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__invalidTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
+            )
+            before_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            page.locator("#sq-d4").click()
+            after_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert after_invalid_tap["activeAnalysisKind"] == "play", after_invalid_tap
+            assert after_invalid_tap["activeRequestId"] == before_invalid_tap["activeRequestId"], after_invalid_tap
+            assert after_invalid_tap["requestId"] == before_invalid_tap["requestId"], after_invalid_tap
+            page.evaluate(
+                "() => window.__invalidTap.release && window.__invalidTap.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            assert page.evaluate("() => window.__PYCHESS_TEST__.snapshot().playAnalysisEnabled")
+            evidence["invalid_tap_preserves_auto_play_analysis"] = {
+                "search_was_active_before_tap": True,
+                "request_identity_unchanged": True,
+                "full_position_result_retained": True,
+            }
+            page.evaluate("() => { window.fetch = window.__invalidTap.original; }")
+            page.locator("#mode-play").click()
+
+            # Mixed-mode regression: if a bad board tap cancels the active
+            # piece study, the queued whole-position search must still run.
+            page.locator("#reset-board").click()
+            page.locator("#depth").select_option("8")
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
+                timeout=15000,
+            )
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__mixedTap = {
+                original, paths: [], engineBusy: false, cancelPosted: false
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__mixedTap.paths.push('study');
+                  const pending = original(...args);
+                  await window.__waitForUciSearch(original, window.__mixedTap, "study", args[1]);
+                  return pending;
+                }
+                if (url === '/api/cancel') {
+                  window.__mixedTap.cancelPosted = true;
+                  return original(...args);
+                }
+                if (url === '/api/best-move') window.__mixedTap.paths.push('play');
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-teach").click()
+            page.wait_for_function(
+                "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.engineBusy === true; }", timeout=30000
+            )
+            page.locator("#mode-play").click()
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => window.__mixedTap.paths.includes('play')", timeout=30000
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && " +
+                "s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            mixed_snapshot = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            mixed_paths = page.evaluate(
+                "() => window.__mixedTap.paths.slice()"
+            )
+            assert mixed_paths == ["study", "play"], mixed_paths
+            assert mixed_snapshot["studyAnalysisEnabled"], mixed_snapshot
+            assert mixed_snapshot["playAnalysisEnabled"], mixed_snapshot
+            assert mixed_snapshot["fen"] == START_FEN, mixed_snapshot
+            assert mixed_snapshot["history"] == [], mixed_snapshot
+            assert mixed_snapshot["bestMoveResult"] is not None, mixed_snapshot
+            assert page.evaluate("() => window.__mixedTap.cancelPosted")
+            evidence["invalid_tap_cancels_study_and_resumes_queued_play_analysis"] = {
+                "active_study_cancelled": True,
+                "queued_full_position_search_started": True,
+                "both_switches_remained_enabled": True,
+                "position_and_history_unchanged": True,
+            }
+            page.evaluate("() => { window.fetch = window.__mixedTap.original; }")
+            page.locator("#mode-teach").click()
+            page.locator("#mode-play").click()
+            page.locator("#depth").select_option("3")
+
+            print("[browser-evidence] mixed-mode invalid-tap recovery", flush=True)
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
             # The previous scenario deliberately persisted play mode across reload;
-            # switch back to teaching mode so the next square selection starts /api/analyze.
+            # Enable piece analysis so the next live-play selection starts /api/analyze.
             page.locator("#mode-teach").click()
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
@@ -963,6 +1597,59 @@ def main():
                 "busy_hidden": True,
                 "toggle_disabled_without_moves": True,
             }
+
+            # A live move must be accepted while selected-piece analysis is
+            # pending; the stale analysis is cancelled before /api/play begins.
+            page.reload(wait_until="networkidle")
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__playDuringPieceAnalysis = {
+                hold: true, intercepted: false, release: null, cancelPosted: false
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze' && window.__playDuringPieceAnalysis.hold) {
+                  window.__playDuringPieceAnalysis.hold = false;
+                  window.__playDuringPieceAnalysis.intercepted = true;
+                  await new Promise(resolve => {
+                    window.__playDuringPieceAnalysis.release = resolve;
+                  });
+                }
+                const response = await originalFetch(...args);
+                if (url === '/api/cancel') window.__playDuringPieceAnalysis.cancelPosted = true;
+                return response;
+              };
+            }""")
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__playDuringPieceAnalysis.intercepted === true", timeout=120000
+            )
+            page.locator("#sq-e4 .legal-dot").wait_for(state="visible", timeout=15000)
+            page.locator("#sq-e4").click()
+            page.wait_for_function(
+                "() => window.__playDuringPieceAnalysis.cancelPosted === true", timeout=15000
+            )
+            page.evaluate(
+                "() => window.__playDuringPieceAnalysis.release && window.__playDuringPieceAnalysis.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 2 && !s.busy && !s.analysisBusy; }",
+                timeout=120000,
+            )
+            moved_during_piece_analysis = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert moved_during_piece_analysis["history"][0] == "e2e4", moved_during_piece_analysis
+            assert moved_during_piece_analysis["fen"] != START_FEN, moved_during_piece_analysis
+            assert moved_during_piece_analysis["bestMoveResult"] is None, moved_during_piece_analysis
+            evidence["move_cancels_pending_piece_analysis"] = {
+                "analysis_cancel_posted": True,
+                "human_move_committed": "e2e4",
+                "engine_reply_committed": True,
+                "stale_analysis_did_not_block_gameplay": True,
+            }
+            page.locator("#reset-board").click()
 
             # Force deterministic out-of-order responses for A/B. The older
             # request's cancel and body are released after the newer B response.
@@ -1219,8 +1906,8 @@ def main():
             )
             assert page.locator("#claim-draw").is_visible()
 
-            # A delayed claim response must be ignored after the originating
-            # play session is invalidated by switching into teaching mode.
+            # Analysis toggles do not change game mode. Reset is the game
+            # transition that must invalidate a delayed draw-claim response.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__claimRaceTest = {
@@ -1256,23 +1943,22 @@ def main():
                 "() => window.__claimRaceTest.intercepted === true", timeout=15000
             )
             page.locator("#mode-teach").click()
-            mode_switched = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert mode_switched["mode"] == "teach", mode_switched
-            assert mode_switched["fen"] == mode_before_claim["fen"], mode_switched
-            assert mode_switched["history"] == mode_before_claim["history"], mode_switched
-            assert mode_switched["gameStatus"] is None, mode_switched
-            # Return to play before releasing the old response. The fresh
-            # /api/status generation must invalidate the earlier claim.
-            page.locator("#mode-play").click()
-            page.wait_for_function(
-                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
-                "return s.mode === 'play' && s.gameStatus === null && " +
-                "s.claimOptions.some(option => option.claim === 'threefold_repetition'); }",
-                timeout=15000,
-            )
-            returned_to_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert returned_to_play["fen"] == mode_switched["fen"], returned_to_play
-            assert returned_to_play["history"] == mode_switched["history"], returned_to_play
+            toggled_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert toggled_analysis["mode"] == "play", toggled_analysis
+            assert toggled_analysis["studyAnalysisEnabled"] == (
+                not mode_before_claim["studyAnalysisEnabled"]
+            ), toggled_analysis
+            assert toggled_analysis["fen"] == mode_before_claim["fen"], toggled_analysis
+            assert toggled_analysis["history"] == mode_before_claim["history"], toggled_analysis
+            assert toggled_analysis["gameStatus"] is None, toggled_analysis
+
+            page.locator("#reset-board").click()
+            reset_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert reset_snapshot["mode"] == "play", reset_snapshot
+            assert reset_snapshot["fen"] == START_FEN, reset_snapshot
+            assert reset_snapshot["history"] == [], reset_snapshot
+            assert reset_snapshot["gameStatus"] is None, reset_snapshot
+
             page.evaluate("() => window.__claimRaceTest.release()")
             page.wait_for_function(
                 "() => window.__claimRaceTest.released === true", timeout=15000
@@ -1280,18 +1966,19 @@ def main():
             page.wait_for_timeout(100)
             stale_claim_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert stale_claim_snapshot["mode"] == "play", stale_claim_snapshot
-            assert stale_claim_snapshot["fen"] == returned_to_play["fen"], stale_claim_snapshot
-            assert stale_claim_snapshot["history"] == returned_to_play["history"], stale_claim_snapshot
+            assert stale_claim_snapshot["fen"] == reset_snapshot["fen"], stale_claim_snapshot
+            assert stale_claim_snapshot["history"] == reset_snapshot["history"], stale_claim_snapshot
             assert stale_claim_snapshot["gameStatus"] is None, stale_claim_snapshot
             assert stale_claim_snapshot["gameClaim"] is None, stale_claim_snapshot
-            assert any(
+            assert not any(
                 option["claim"] == "threefold_repetition"
                 for option in stale_claim_snapshot["claimOptions"]
             ), stale_claim_snapshot
-            evidence["stale_draw_claim_after_mode_round_trip"] = {
-                "delayed_response_released_after_return_to_play": True,
-                "fen_and_history_preserved": True,
-                "fresh_status_claim_options_preserved": True,
+            evidence["stale_draw_claim_after_reset"] = {
+                "analysis_toggle_preserved_play_mode": True,
+                "reset_invalidated_old_claim": True,
+                "fresh_position_and_history_preserved": True,
+                "stale_terminal_state_not_applied": True,
             }
 
             # A pending claim must not mutate the old position while a legal human
@@ -1517,6 +2204,7 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
+            print("[browser-evidence] game, undo, and automatic refresh checks", flush=True)
             # Full-position analysis stays available as a separate, non-playing
             # action while the user is in live play mode.
             start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -1555,6 +2243,15 @@ def main():
                 "depth_selector_visible": True
             }
             page.locator("#opponent-level").select_option("1")
+            # Change depth to invalidate the preceding manual result; the play
+            # toggle must start its own automatic whole-position analysis.
+            page.locator("#depth").select_option("3")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
@@ -1565,6 +2262,22 @@ def main():
             level_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert level_snapshot["opponentLevel"] == 1, level_snapshot
             assert len(level_snapshot["history"]) == 2, level_snapshot
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen !== startFen && s.history.length === 2 && " +
+                "!s.busy && s.bestMoveResult !== null; }",
+                arg=start_fen,
+                timeout=120000,
+            )
+            after_move_auto = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert after_move_auto["fen"] != start_fen, after_move_auto
+            evidence["automatic_play_analysis_after_committed_move"] = {
+                "new_position_analyzed": True,
+                "history_preserved": len(after_move_auto["history"]) == 2,
+                "recommendation_present": after_move_auto["bestMoveResult"] is not None,
+            }
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
             evidence["opponent_level_separate_from_analysis_depth"] = {
                 "level": level_snapshot["opponentLevel"],
@@ -1584,6 +2297,19 @@ def main():
             undone_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert undone_play["gameClaim"] is None, undone_play
             assert page.locator("#undo-move").is_disabled()
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && " +
+                "!s.busy && s.bestMoveResult !== null; }",
+                arg=start_fen,
+                timeout=120000,
+            )
+            evidence["automatic_play_analysis_after_undo"] = {
+                "restored_position_analyzed": True,
+                "empty_history_preserved": True,
+                "recommendation_present": True,
+            }
+            page.locator("#mode-play").click()
             page.reload(wait_until="networkidle")
             page.wait_for_function(
                 "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
@@ -1593,7 +2319,7 @@ def main():
             )
             assert page.locator("#best-move-panel").is_visible()
             assert page.locator("#depth-settings").is_visible()
-            assert page.locator("#board-title").inner_text() == "اللعب والتحليل"
+            assert page.locator("#board-title").inner_text() == "اللعب مستمر دائمًا"
             # A restored live game must retain the independent full-position
             # analysis action and render its recommendation without playing it.
             page.locator("#best-move-button").click()
@@ -1630,6 +2356,7 @@ def main():
             page.screenshot(path=str(play_screenshot), full_page=True)
             evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
 
+            print("[browser-evidence] final touch interaction checks", flush=True)
             # Emulate a touch-capable phone browser, then tap the SVG hit circle.
             mobile_context = browser.new_context(
                 viewport={"width": 390, "height": 844},

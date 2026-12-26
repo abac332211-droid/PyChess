@@ -83,6 +83,9 @@ for raw in sys.stdin:
                 (mode == "first_ignore_then_success" and starts == 1)
             )
             if slow_this:
+                # Emit UCI progress before holding the search so tests can
+                # distinguish real search output from a dispatched "go".
+                emit(f"info depth 1 multipv 1 score cp {30 - 1} pv e2e4")
                 while not stop_event.is_set() and not os.path.exists(release_path):
                     time.sleep(0.005)
             else:
@@ -225,6 +228,38 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         ready_index = log.index("CMD:isready", log.index("CMD:go depth 1") + 1)
         self.assertLess(best_index, ready_index, log)
         self.assertEqual(output[0][2], "e2e4")
+
+
+    def test_search_phase_tracks_go_dispatch_and_returns_idle(self):
+        self.set_mode("slow")
+        token = self.bridge._begin_request()
+        output, errors = [], []
+        thread = threading.Thread(
+            target=self.run_search_thread,
+            args=(token, output, errors),
+            daemon=True,
+        )
+        thread.start()
+        self.wait_for_log("CMD:go depth 1")
+        self.wait_for_log("OUT:info depth 1 multipv 1 score cp 29 pv e2e4")
+        deadline = time.monotonic() + 1.0
+        phase = None
+        while time.monotonic() < deadline:
+            with self.bridge.state_lock:
+                phase = self.bridge.search_phase
+            if phase == "searching":
+                break
+            time.sleep(0.005)
+        self.assertEqual(phase, "searching")
+
+        self.release_path.write_text("release", encoding="utf-8")
+        thread.join(timeout=3.0)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(errors, errors)
+        with self.bridge.state_lock:
+            self.assertFalse(self.bridge.busy)
+            self.assertIsNone(self.bridge.active_search_id)
+            self.assertEqual(self.bridge.search_phase, "idle")
 
     def test_late_cancel_of_search_a_does_not_stop_search_b(self):
         self.set_mode("slow_second")

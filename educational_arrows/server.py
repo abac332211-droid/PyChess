@@ -346,6 +346,8 @@ class EngineBridge:
         self.state_lock = threading.Lock()
         self.generation = 0
         self.busy = False
+        # UCI lifecycle: idle -> starting -> awaiting_info -> searching -> synchronizing -> idle.
+        self.search_phase = "idle"
         self.reader_thread = None
         self._session_counter = 0
         self.session = None
@@ -480,6 +482,7 @@ class EngineBridge:
             if self.active_search_id == session.get("active_search_id"):
                 self.active_search_id = None
                 self.busy = False
+                self.search_phase = "idle"
 
     def _ensure_started(self):
         session = self.session
@@ -663,6 +666,7 @@ class EngineBridge:
                         if self.session is not session or session["process"].poll() is not None:
                             raise RuntimeError("UCI process session changed before search start")
                         self.busy = True
+                        self.search_phase = "starting"
                         self.active_search_id = expected_token
                         session["active_search_id"] = expected_token
                         started = True
@@ -672,6 +676,11 @@ class EngineBridge:
                     search_started_at = time.monotonic()
                     proc.stdin.write(go + "\n")
                     proc.stdin.flush()
+                    # The go command was flushed; wait for actual UCI output before
+                    # reporting that the engine has entered its search phase.
+                    with self.state_lock:
+                        if self.session is session and self.active_search_id == expected_token:
+                            self.search_phase = "awaiting_info"
 
                 # Keep each depth's MultiPV lines together. Never combine an
                 # updated line from depth d with another line from depth d-1.
@@ -709,6 +718,10 @@ class EngineBridge:
                         line = self._next_line(session, min(remaining, 0.10))
                     except TimeoutError:
                         continue
+                    if line.startswith("info "):
+                        with self.state_lock:
+                            if self.active_search_id == expected_token and self.search_phase == "awaiting_info":
+                                self.search_phase = "searching"
                     if line == "info string pychess-root-tablebase":
                         root_tablebase = True
                     elif line.startswith("info "):
@@ -734,6 +747,9 @@ class EngineBridge:
                         parts = line.split()
                         bestmove = parts[1] if len(parts) > 1 else "0000"
                         bestmove_received_at = time.monotonic()
+                        with self.state_lock:
+                            if self.active_search_id == expected_token:
+                                self.search_phase = "synchronizing"
 
                 # UCI readyok is not proof that an earlier search has stopped.
                 # bestmove is consumed first, then isready/readyok synchronizes.
@@ -801,6 +817,7 @@ class EngineBridge:
                         if self.active_search_id == expected_token:
                             self.active_search_id = None
                             self.busy = False
+                            self.search_phase = "idle"
                         session["active_search_id"] = None
                         self._cancel_deadlines.pop(expected_token, None)
 
@@ -2310,7 +2327,16 @@ class Handler(BaseHTTPRequestHandler):
             "/style.css": ("style.css", "text/css; charset=utf-8"),
         }
         if path == "/api/health":
-            self._json(200, {"ok": True, "engine": "PyChess UCI", "source": "repository snapshot v5.4.5"})
+            with ENGINE.state_lock:
+                search_busy = ENGINE.busy
+                search_phase = ENGINE.search_phase
+            self._json(200, {
+                "ok": True,
+                "engine": "PyChess UCI",
+                "source": "repository snapshot v5.4.5",
+                "searchBusy": search_busy,
+                "searchPhase": search_phase,
+            })
             return
         if path not in static:
             self._json(404, {"error": "Not found"})
