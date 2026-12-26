@@ -60,6 +60,109 @@ def _same_file(path: Path, expected: str, label: str) -> None:
         raise resume.ResumeError(f"{label} changed: {actual} != {expected}")
 
 
+def _canonical_opening_fen(epd_line: str) -> str:
+    """Normalize only an EPD en-passant target that has no adjacent capturer.
+
+    Fastchess's chess::Board::fen() omits a non-capturable EPD EP square. The
+    first three FEN fields must remain byte-identical; an EP square is removed
+    only when no pawn of the side to move is adjacent on the capture rank.
+    """
+    fields = epd_line.split()[:4]
+    if len(fields) != 4:
+        raise resume.ResumeError("Pinned opening is not a four-field EPD/FEN")
+    ep = fields[3]
+    if ep == "-":
+        return " ".join(fields)
+    if len(ep) != 2 or ep[0] not in "abcdefgh" or ep[1] not in "36":
+        raise resume.ResumeError(f"Invalid EPD en-passant square: {ep!r}")
+    side = fields[1]
+    if side not in ("w", "b") or (side == "w" and ep[1] != "6") or (side == "b" and ep[1] != "3"):
+        raise resume.ResumeError(f"EP square is inconsistent with side to move: {ep!r} {side!r}")
+
+    rows = fields[0].split("/")
+    if len(rows) != 8:
+        raise resume.ResumeError("Opening FEN has an invalid board rank count")
+    target_file = ord(ep[0]) - ord("a")
+    target_rank = int(ep[1])
+    capturer_rank = target_rank - 1 if side == "w" else target_rank + 1
+    row = rows[8 - capturer_rank]
+    expanded: list[str] = []
+    for char in row:
+        if char.isdigit():
+            expanded.extend([""] * int(char))
+        else:
+            expanded.append(char)
+    if len(expanded) != 8:
+        raise resume.ResumeError("Opening FEN has an invalid rank encoding")
+    pawn = "P" if side == "w" else "p"
+    adjacent_files = (target_file - 1, target_file + 1)
+    can_capture = any(
+        0 <= file_index < 8 and expanded[file_index] == pawn
+        for file_index in adjacent_files
+    )
+    if not can_capture:
+        fields[3] = "-"
+    return " ".join(fields)
+
+
+def _install_epd_normalized_fastchess_parser(opening_lines: list[str]) -> None:
+    """Install an exact-position parser adapter without changing the pinned harness.
+
+    All 4 EPD fields remain pinned except the non-capturable EP normalization
+    above. The original parser is still used for PGN/NDJSON/event/result checks.
+    """
+    order_lines = resume.fastchess_opening_order(opening_lines, resume.OPENING_SEED)
+    original_hashes = [
+        resume.sha256_bytes(" ".join(line.split()[:4]).encode("utf-8"))
+        for line in order_lines
+    ]
+    normalized_lines = [_canonical_opening_fen(line) for line in order_lines]
+    normalized_hashes = [
+        resume.sha256_bytes(line.encode("utf-8")) for line in normalized_lines
+    ]
+    original_parser = resume.parse_fastchess_batch
+
+    def parse_with_ep_normalization(batch_dir, identity, **kwargs):
+        if identity.get("opening_order") != original_hashes:
+            raise resume.ResumeError("Parser adapter identity differs from the pinned EPD order")
+        normalized_identity = dict(identity)
+        normalized_identity["opening_order"] = normalized_hashes
+        parsed = original_parser(batch_dir, normalized_identity, **kwargs)
+        summaries = {
+            (item["pair_id"], item["candidate_color"]): item
+            for item in parsed.get("leg_summaries", [])
+        }
+        normalized_pairs = []
+        for leg in parsed.get("legs", []):
+            pair_id = leg["pair_id"]
+            color = leg["candidate_color"]
+            summary = summaries.get((pair_id, color))
+            if summary is None:
+                raise resume.ResumeError(f"Fastchess leg has no start-FEN summary: {pair_id}/{color}")
+            observed = " ".join(summary["start_fen"].split()[:4])
+            expected_normalized = normalized_lines[pair_id - 1]
+            if observed != expected_normalized:
+                raise resume.ResumeError(
+                    f"Fastchess opening position differs beyond a non-capturable EP normalization: "
+                    f"pair={pair_id} observed={observed!r} expected={expected_normalized!r}"
+                )
+            original = " ".join(order_lines[pair_id - 1].split()[:4])
+            if original != expected_normalized:
+                normalized_pairs.append({
+                    "pair_id": pair_id,
+                    "candidate_color": color,
+                    "original_ep": original.split()[3],
+                    "fastchess_ep": observed.split()[3],
+                    "position_identity": "same board/turn/castling; non-capturable EP omitted",
+                })
+            # Durable ledger always retains the original, unnormalized EPD hash.
+            leg["opening_sha256"] = original_hashes[pair_id - 1]
+        parsed["fen_ep_canonicalizations"] = normalized_pairs
+        return parsed
+
+    resume.parse_fastchess_batch = parse_with_ep_normalization
+
+
 def _validate_persisted_batches(root: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Reconcile every committed ledger leg with the original Fastchess files."""
     leg_records: dict[tuple[int, str], dict[str, Any]] = {}
@@ -286,6 +389,7 @@ def run_batch(
         )
         if overlay["overlay_sha256"] != identity["shared_uci_sha256"]:
             raise resume.ResumeError("Multi-batch run would change the Shared UCI Overlay")
+        _install_epd_normalized_fastchess_parser(opening_lines)
         result = resume.run_next_fastchess_batch(
             binary=fastchess, state=state, state_path=state_path, chain=chain_path,
             root=root, openings_file=opening_path, baseline_dir=baseline_dir,

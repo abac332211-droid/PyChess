@@ -112,10 +112,33 @@ jobs:
           set -euo pipefail
           expected_pair="$(sed -n 's/^expected_pair=//p' search61-multibatch-trigger.txt)"
           pairs_per_batch="$(sed -n 's/^pairs_per_batch=//p' search61-multibatch-trigger.txt)"
+          recovery_run_id="$(sed -n 's/^recovery_run_id=//p' search61-multibatch-trigger.txt)"
           [[ "$expected_pair" =~ ^[0-9]+$ ]] && (( expected_pair >= 3 && expected_pair <= 40 ))
           [[ "$pairs_per_batch" =~ ^[0-9]+$ ]] && (( pairs_per_batch >= 1 && pairs_per_batch <= 10 ))
+          [[ -z "$recovery_run_id" || "$recovery_run_id" =~ ^[0-9]+$ ]]
           echo "value=$expected_pair" >> "$GITHUB_OUTPUT"
           echo "pairs=$pairs_per_batch" >> "$GITHUB_OUTPUT"
+          echo "recovery_run_id=$recovery_run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download failed-run raw evidence for lossless recovery
+        if: steps.pair.outputs.recovery_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: search61-multibatch-run-${{ steps.pair.outputs.recovery_run_id }}
+          run-id: ${{ steps.pair.outputs.recovery_run_id }}
+          github-token: ${{ github.token }}
+          path: failed-run/
+
+      - name: Import completed Fastchess games without replay
+        if: steps.pair.outputs.recovery_run_id != ''
+        run: |
+          set -euo pipefail
+          python -m py_compile tools/search61_multibatch_orchestrator.py tools/search61_multibatch_recovery.py
+          python tools/search61_multibatch_recovery.py \
+            --root search61-multibatch-state \
+            --failed-root failed-run \
+            --failed-run-id "${{ steps.pair.outputs.recovery_run_id }}" \
+            --expected-start-pair "${{ steps.pair.outputs.value }}"
 
       - name: Execute one real Fastchess batch through the durable scheduler
         env:
@@ -144,6 +167,7 @@ jobs:
             echo "- Tested HEAD: $GITHUB_SHA"
             echo "- Parent run: ${{ steps.parent.outputs.run_id || 'accepted Consumer seed 51914843176' }}"
             echo "- Batch pairs: ${{ steps.pair.outputs.pairs }}"
+            echo "- Recovery source run: ${{ steps.pair.outputs.recovery_run_id || 'none' }}"
             echo "- New real Fastchess games: $(( ${{ steps.pair.outputs.pairs }} * 2 ))"
             echo "- Full 640-pair tournament: NOT RUN"
           } >> "$GITHUB_STEP_SUMMARY"
