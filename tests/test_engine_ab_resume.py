@@ -105,6 +105,13 @@ class IdentityTests(unittest.TestCase):
         with self.assertRaises(ResumeError): new_state(changed)
         changed=identity(); changed["fastchess_version"]="fastchess v1.8.2"
         with self.assertRaises(ResumeError): new_state(changed)
+        # Exact version string emitted by the pinned Linux release in CI.
+        changed=identity()
+        changed["fastchess_version"]="fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI)"
+        self.assertEqual(new_state(changed)["identity"]["fastchess_version"], changed["fastchess_version"])
+        changed=identity()
+        changed["fastchess_version"]="fastchess 1.8.3 compiled for ubuntu-22.04 (stable)"
+        with self.assertRaises(ResumeError): new_state(changed)
         self.assertNotEqual(get_experiment_id(identity()),get_experiment_id(identity("fixed_time")))
 
 class EventChainTests(unittest.TestCase):

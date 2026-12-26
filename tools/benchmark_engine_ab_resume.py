@@ -116,8 +116,13 @@ def validate_identity(identity: dict[str, Any]) -> dict[str, Any]:
     for key in ("shared_uci_sha256", "fastchess_binary_sha256",
                 "opening_sha256", "opening_order_sha256"):
         _hex(identity[key], 64, key)
-    if not isinstance(identity["fastchess_version"], str) or "1.8.3-alpha" not in identity["fastchess_version"]:
-        raise ResumeError("Fastchess is not the pinned v1.8.3-alpha")
+    version_text = identity["fastchess_version"]
+    if (
+        not isinstance(version_text, str)
+        or "1.8.3" not in version_text
+        or "alpha" not in version_text.lower()
+    ):
+        raise ResumeError("Fastchess is not the pinned v1.8.3-alpha build")
     _hex(identity["opening_order_sha256"], 64, "opening_order_sha256")
     if not isinstance(identity["opening_order"], list) or len(identity["opening_order"]) != 640:
         raise ResumeError("Opening order must contain exactly 640 opening hashes")
