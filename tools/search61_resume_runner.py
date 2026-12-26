@@ -735,6 +735,26 @@ def _stats_projection(stats: dict[str, Any]) -> dict[str, int]:
     return {field: stats[field] for field in fields}
 
 
+def _single_partial_pair(state: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Return the only durable incomplete pair, rejecting ambiguous state."""
+    partial = [
+        (int(key), pair) for key, pair in state.get("pairs", {}).items()
+        if pair.get("status") == "partial"
+    ]
+    ambiguous = [
+        key for key, pair in state.get("pairs", {}).items()
+        if pair.get("status") == "ambiguous"
+    ]
+    if ambiguous:
+        raise ResumeError(f"Quarantined pairs block repair: {ambiguous}")
+    if len(partial) != 1:
+        raise ResumeError("Exactly one persisted partial pair is required for repair")
+    pair_id, pair = partial[0]
+    if pair.get("pair_id") != pair_id:
+        raise ResumeError("Partial pair record ID differs from its state key")
+    return pair_id, pair
+
+
 def consume_cross_run_artifact(
     *, binary: Path, artifact_root: Path, output_root: Path, run_id: str,
 ) -> None:
@@ -794,14 +814,7 @@ def consume_cross_run_artifact(
 
     if state["completed_pairs"] != 0:
         raise ResumeError("Producer Artifact unexpectedly contains a completed pair before repair")
-    partial_ids = [
-        int(key) for key, pair in state["pairs"].items()
-        if pair.get("status") == "partial"
-    ]
-    if len(partial_ids) != 1:
-        raise ResumeError("Producer state must contain exactly one durable partial pair")
-    actual_pair_id = partial_ids[0]
-    partial_pair = state["pairs"].get(str(actual_pair_id))
+    actual_pair_id, partial_pair = _single_partial_pair(state)
     if not isinstance(partial_pair, dict) or set(partial_pair["games"]) != {"candidate_white"}:
         raise ResumeError("Producer Artifact does not contain exactly the first Candidate-White leg")
     first_leg_before = copy.deepcopy(partial_pair["games"]["candidate_white"])
