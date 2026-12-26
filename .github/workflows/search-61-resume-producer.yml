@@ -1,0 +1,93 @@
+name: SEARCH-61 cross-run Artifact producer
+
+on:
+  push:
+    branches:
+      - benchmark/search-61-equal-resource-strength-2026-12-25
+    paths:
+      - "search61-producer-trigger.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search61-crossrun-producer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  produce:
+    name: Real Fastchess reference and interrupted first-leg checkpoint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout exact producer source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Install pinned Python dependencies
+        run: python -m pip install --require-hashes -r requirements-test.txt
+
+      - name: Compile the operational runner and run its state-driven scheduler tests
+        run: |
+          python -m py_compile tools/search61_resume_runner.py tools/benchmark_engine_ab_resume.py tools/benchmark_engine_ab.py
+          python -m unittest tests.test_engine_ab_resume -v
+          python -m unittest tests.test_search61_resume_runner -v
+
+      - name: Download and verify Fastchess v1.8.3-alpha
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/Disservin/fastchess/releases/download/v1.8.3-alpha/fastchess-linux-x86-64.tar"
+          curl --fail --location --retry 3 "$url" -o fastchess.tar
+          echo "7ab4879eda78de88f210d87c04c65f9ea274d20e18d4f1745c6a3ddd8ef35d7e  fastchess.tar" | sha256sum --check
+          mkdir -p .tools/fastchess
+          tar -xf fastchess.tar -C .tools/fastchess
+          binary="$(find .tools/fastchess -type f -name fastchess -print -quit)"
+          test -n "$binary"
+          chmod +x "$binary"
+          echo "FASTCHESS=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/$binary" -version
+          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-strict'
+
+      - name: Produce a real connected reference and interrupted color-pair Artifact
+        env:
+          PRODUCER_HARNESS_SHA: ${{ github.sha }}
+          PRODUCER_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python tools/search61_resume_runner.py produce \
+            --fastchess "$FASTCHESS" \
+            --output-root search61-producer \
+            --harness-sha "$PRODUCER_HARNESS_SHA" \
+            --run-id "$PRODUCER_RUN_ID"
+
+      - name: Publish producer Artifact bound to this workflow run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: search61-crossrun-producer-${{ github.run_id }}
+          path: search61-producer/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Record producer provenance
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## SEARCH-61 cross-run producer"
+            echo "- Producer run: \`$GITHUB_RUN_ID\`"
+            echo "- Producer HEAD: \`$GITHUB_SHA\`"
+            echo "- Resource exercise: Fixed Nodes 100,000, Hash 32 MB, Threads 1"
+            echo "- Full 640-pair strength tournament: **NOT RUN**"
+            echo "- Artifact name: \`search61-crossrun-producer-$GITHUB_RUN_ID\`"
+          } >> "$GITHUB_STEP_SUMMARY"
