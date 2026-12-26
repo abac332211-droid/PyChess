@@ -152,7 +152,7 @@ class PairLedgerTests(unittest.TestCase):
             record_pair_game(state,1,opening,"candidate_white",game(1,"L","conflict"))
 
     def test_duplicate_game_id_and_changed_opening_fail(self):
-        state=new_state(identity()); opening=sha256_bytes(b"opening")
+        state=new_state(identity()); opening=state["identity"]["opening_order"][0]
         record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
         with self.assertRaises(ResumeError):
             record_pair_game(state,1,opening,"candidate_black",game(1,"D","duplicate"))
