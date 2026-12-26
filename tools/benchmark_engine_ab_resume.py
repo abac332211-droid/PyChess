@@ -132,6 +132,50 @@ def validate_identity(identity: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(identity)
 
 
+def build_experiment_identity(
+    *,
+    harness_sha: str,
+    shared_uci_bytes: bytes,
+    fastchess_version: str,
+    fastchess_binary: Path,
+    opening_epd_lines: list[str],
+    mode: str,
+) -> dict[str, Any]:
+    """Build a complete immutable identity from the exact files used by the runner."""
+    _hex(harness_sha, 40, "harness_sha")
+    if not isinstance(shared_uci_bytes, bytes) or not shared_uci_bytes:
+        raise ResumeError("Shared UCI overlay bytes are missing")
+    if len(opening_epd_lines) != 640 or any(not isinstance(line, str) or not line.strip() for line in opening_epd_lines):
+        raise ResumeError("SEARCH-61 opening suite must contain exactly 640 non-empty EPD lines")
+    if len(set(opening_epd_lines)) != 640:
+        raise ResumeError("SEARCH-61 opening suite contains duplicate EPD lines")
+    binary_path = Path(fastchess_binary)
+    if not binary_path.is_file():
+        raise ResumeError("Pinned Fastchess binary is missing")
+    base_order = [sha256_bytes(line.encode("utf-8")) for line in opening_epd_lines]
+    randomized_order = fastchess_opening_order(base_order, OPENING_SEED)
+    order_sha = sha256_bytes(canonical_json(randomized_order))
+    opening_payload = ("\n".join(opening_epd_lines) + "\n").encode("utf-8")
+    identity = {
+        "baseline_sha": BASELINE_SHA,
+        "candidate_sha": CANDIDATE_SHA,
+        "harness_sha": harness_sha,
+        "baseline_uci_blob_sha": UCI_BLOB_SHA,
+        "candidate_uci_blob_sha": UCI_BLOB_SHA,
+        "shared_uci_sha256": sha256_bytes(shared_uci_bytes),
+        "fastchess_version": fastchess_version,
+        "fastchess_binary_sha256": file_sha256(binary_path),
+        "opening_seed": OPENING_SEED,
+        "opening_sha256": sha256_bytes(opening_payload),
+        "opening_order_sha256": order_sha,
+        "opening_order": randomized_order,
+        "opening_count": len(opening_epd_lines),
+        "mode": mode,
+        "protocol": copy.deepcopy(PROTOCOL),
+    }
+    return validate_identity(identity)
+
+
 def get_experiment_id(identity: dict[str, Any]) -> str:
     return sha256_bytes(canonical_json(validate_identity(identity)))
 
@@ -151,12 +195,16 @@ def new_state(identity: dict[str, Any]) -> dict[str, Any]:
         "event_chain_count": 0,
         "event_chain_tip": ZERO_HASH,
         "quarantined_pairs": {},
+        "state_sha256": "",
     }
 
 
 def atomic_write_json(path: Path, value: Any) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(value, dict) and "identity" in value and "schema_version" in value:
+        value.pop("state_sha256", None)
+        value["state_sha256"] = sha256_bytes(canonical_json(value))
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
@@ -188,6 +236,10 @@ def load_state(path: Path, expected_identity: dict[str, Any] | None = None) -> d
         raise ResumeError(f"Cannot read persisted state: {exc}") from exc
     if not isinstance(state, dict) or state.get("schema_version") != SCHEMA_VERSION:
         raise ResumeError("Unsupported experiment-state schema")
+    stored_state_sha = state.pop("state_sha256", None)
+    if not isinstance(stored_state_sha, str) or stored_state_sha != sha256_bytes(canonical_json(state)):
+        raise ResumeError("Persisted experiment-state SHA256 mismatch")
+    state["state_sha256"] = stored_state_sha
     identity = validate_identity(state.get("identity"))
     if state.get("experiment_id") != get_experiment_id(identity):
         raise ResumeError("Experiment ID does not match immutable identity")
@@ -251,14 +303,17 @@ def create_batch_manifest(directory: Path, experiment: str, batch_id: str) -> di
     if not directory.is_dir():
         raise ResumeError("Batch directory is missing")
     files = {}
+    entries = list(directory.iterdir())
     for name in REQUIRED_FILES:
         path = directory / name
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             files[name] = {"sha256": file_sha256(path), "size": path.stat().st_size}
     missing = sorted(set(REQUIRED_FILES) - set(files))
     extras = sorted(
-        item.name for item in directory.iterdir()
-        if item.is_file() and item.name not in set(REQUIRED_FILES) | {"manifest.json"}
+        item.name for item in entries
+        if item.name != "manifest.json" and (
+            item.is_symlink() or not item.is_file() or item.name not in REQUIRED_FILES
+        )
     )
     manifest = {
         "schema_version": SCHEMA_VERSION, "experiment_id": experiment, "batch_id": batch_id,
@@ -287,8 +342,11 @@ def verify_batch_manifest(directory: Path, experiment: str | None = None, *, req
     files = manifest.get("files")
     if not isinstance(files, dict):
         raise ResumeError("Malformed manifest file table")
+    entries = [item for item in directory.iterdir() if item.name != "manifest.json"]
+    if any(item.is_symlink() or not item.is_file() for item in entries):
+        raise ResumeError("Batch evidence directory contains a symlink or non-regular entry")
     expected = set(files)
-    actual = {item.name for item in directory.iterdir() if item.is_file() and item.name != "manifest.json"}
+    actual = {item.name for item in entries}
     if expected != actual:
         raise ResumeError(f"Manifest inventory mismatch: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}")
     for name, record in files.items():
@@ -346,13 +404,21 @@ def record_pair_game(state: dict[str, Any], pair_id: int, opening_sha: str, colo
     if game.get("result") not in ("W", "D", "L"):
         raise ResumeError("Game result must be candidate-perspective W/D/L")
     gid = game.get("game_id")
-    if isinstance(gid, bool) or not isinstance(gid, int) or gid < 1:
-        raise ResumeError("Game ID must be a positive integer")
+    expected_gid = 2 * pair_id - 1 if color == "candidate_white" else 2 * pair_id
+    if isinstance(gid, bool) or not isinstance(gid, int) or gid != expected_gid:
+        raise ResumeError(f"Canonical pair game ID must be {expected_gid} for {color}")
+    batch_id = game.get("batch_id")
+    if not isinstance(batch_id, str) or not batch_id.strip():
+        raise ResumeError("Completed game must identify its immutable batch")
+    fastchess_game_id = game.get("fastchess_game_id")
+    if isinstance(fastchess_game_id, bool) or not isinstance(fastchess_game_id, int) or fastchess_game_id < 1:
+        raise ResumeError("Completed game must preserve its batch-local Fastchess game ID")
     evidence = game.get("evidence")
     if not isinstance(evidence, dict):
         raise ResumeError("Completed game lacks evidence hashes")
     _hex(evidence.get("pgn_sha256"), 64, "game PGN SHA256")
     _hex(evidence.get("events_sha256"), 64, "game events SHA256")
+    _hex(evidence.get("manifest_sha256"), 64, "game batch manifest SHA256")
 
     key = str(pair_id)
     pair = state["pairs"].setdefault(key, {

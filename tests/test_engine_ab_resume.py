@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from tools.benchmark_engine_ab_resume import (
-    BASELINE_SHA, CANDIDATE_SHA, UCI_BLOB_SHA, PROTOCOL, REQUIRED_FILES, fastchess_opening_order,
+    BASELINE_SHA, CANDIDATE_SHA, UCI_BLOB_SHA, PROTOCOL, REQUIRED_FILES, fastchess_opening_order, build_experiment_identity,
     ResumeError, aggregate_pairs, append_event, atomic_write_json,
     create_batch_manifest, get_experiment_id, load_state, make_fastchess_stats_config,
     new_state, pentanomial_llr, quarantine_pair, record_pair_game, register_batch,
@@ -39,10 +39,37 @@ def add_pair(state, pair_id, outcomes):
     record_pair_game(state,pair_id,opening,"candidate_black",game(2*pair_id,outcomes[1],f"{pair_id}b"))
 
 class IdentityTests(unittest.TestCase):
+    def test_build_experiment_identity_pins_binary_overlay_and_randomized_opening_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary=Path(temp)/"fastchess"
+            binary.write_bytes(b"synthetic-pinned-fastchess")
+            lines=[f"synthetic-epd-{i}" for i in range(640)]
+            shared=b"shared uci overlay"
+            built=build_experiment_identity(
+                harness_sha="1"*40,shared_uci_bytes=shared,
+                fastchess_version="fastchess v1.8.3-alpha",
+                fastchess_binary=binary,opening_epd_lines=lines,mode="fixed_nodes",
+            )
+            expected=[sha256_bytes(line.encode()) for line in lines]
+            expected=fastchess_opening_order(expected,20261225)
+            self.assertEqual(built["opening_order"],expected)
+            self.assertEqual(built["shared_uci_sha256"],sha256_bytes(shared))
+            self.assertEqual(built["fastchess_binary_sha256"],sha256_bytes(binary.read_bytes()))
+
     def test_fastchess_mt19937_64_matches_reference_and_fisher_yates(self):
         # std::mt19937_64 seed 5489 reference output is 14514284786278117030.
         shuffled = fastchess_opening_order([str(i) for i in range(8)], 5489)
         self.assertEqual(shuffled, ["6", "2", "4", "5", "1", "0", "7", "3"])
+
+    def test_state_checksum_detects_mutation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"state.json"
+            atomic_write_json(path,new_state(identity()))
+            stored=json.loads(path.read_text())
+            stored["completed_pairs"]=1
+            path.write_text(json.dumps(stored))
+            with self.assertRaises(ResumeError):
+                load_state(path,identity())
 
     def test_locked_identity_and_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -116,6 +143,16 @@ class ManifestTests(unittest.TestCase):
             (d/"stderr.txt").write_text("evidence:stderr.txt\\n")
             (d/"extra.txt").write_text("extra")
             with self.assertRaises(ResumeError): verify_batch_manifest(d,state["experiment_id"])
+
+    def test_manifest_rejects_symlinked_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); state=new_state(identity()); d=self.write_batch(root)
+            create_batch_manifest(d,state["experiment_id"],"batch-0001")
+            target=root/"outside.txt"; target.write_text("outside")
+            (d/"stderr.txt").unlink()
+            (d/"stderr.txt").symlink_to(target)
+            with self.assertRaises(ResumeError):
+                verify_batch_manifest(d,state["experiment_id"])
 
     def test_incomplete_evidence_is_marked_and_not_accepted_as_complete(self):
         with tempfile.TemporaryDirectory() as temp:
