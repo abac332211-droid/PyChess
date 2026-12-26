@@ -60,12 +60,48 @@ def _hex(value: Any, size: int, label: str) -> None:
         raise ResumeError(f"{label} must be {size} lowercase hexadecimal characters")
 
 
+def fastchess_opening_order(items: list[str], seed: int) -> list[str]:
+    """Reproduce Fastchess v1.8.3-alpha Openings::shuffle(std::mt19937_64)."""
+    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= (1 << 64) - 1:
+        raise ResumeError("Fastchess opening seed must be an unsigned 64-bit integer")
+    mt = [0] * 312
+    mt[0] = seed
+    for index in range(1, 312):
+        previous = mt[index - 1]
+        mt[index] = (6364136223846793005 * (previous ^ (previous >> 62)) + index) & ((1 << 64) - 1)
+    cursor = 312
+
+    def next_uint64() -> int:
+        nonlocal cursor
+        if cursor >= 312:
+            for index in range(312):
+                value = (mt[index] & 0xFFFFFFFF80000000) + (mt[(index + 1) % 312] & 0x7FFFFFFF)
+                twisted = value >> 1
+                if value & 1:
+                    twisted ^= 0xB5026F5AA96619E9
+                mt[index] = mt[(index + 156) % 312] ^ twisted
+            cursor = 0
+        value = mt[cursor]
+        cursor += 1
+        value ^= (value >> 29) & 0x5555555555555555
+        value ^= (value << 17) & 0x71D67FFFEDA60000
+        value ^= (value << 37) & 0xFFF7EEE000000000
+        value ^= value >> 43
+        return value & ((1 << 64) - 1)
+
+    ordered = list(items)
+    for index in range(max(0, len(ordered) - 1)):
+        selected = index + next_uint64() % (len(ordered) - index)
+        ordered[index], ordered[selected] = ordered[selected], ordered[index]
+    return ordered
+
+
 def validate_identity(identity: dict[str, Any]) -> dict[str, Any]:
     required = {
         "baseline_sha", "candidate_sha", "harness_sha",
         "baseline_uci_blob_sha", "candidate_uci_blob_sha", "shared_uci_sha256",
         "fastchess_version", "fastchess_binary_sha256",
-        "opening_seed", "opening_sha256", "opening_order_sha256",
+        "opening_seed", "opening_sha256", "opening_order_sha256", "opening_order",
         "opening_count", "mode", "protocol",
     }
     if not isinstance(identity, dict) or set(identity) != required:
@@ -82,6 +118,13 @@ def validate_identity(identity: dict[str, Any]) -> dict[str, Any]:
         _hex(identity[key], 64, key)
     if not isinstance(identity["fastchess_version"], str) or "1.8.3-alpha" not in identity["fastchess_version"]:
         raise ResumeError("Fastchess is not the pinned v1.8.3-alpha")
+    _hex(identity["opening_order_sha256"], 64, "opening_order_sha256")
+    if not isinstance(identity["opening_order"], list) or len(identity["opening_order"]) != 640:
+        raise ResumeError("Opening order must contain exactly 640 opening hashes")
+    for index, opening_hash in enumerate(identity["opening_order"], 1):
+        _hex(opening_hash, 64, f"opening_order[{index}]")
+    if sha256_bytes(canonical_json(identity["opening_order"])) != identity["opening_order_sha256"]:
+        raise ResumeError("Opening order list does not match its SHA256")
     if identity["opening_seed"] != OPENING_SEED or identity["opening_count"] != 640:
         raise ResumeError("Opening seed/corpus differs from the locked SEARCH-61 experiment")
     if identity["mode"] not in ("fixed_nodes", "fixed_time") or identity["protocol"] != PROTOCOL:
@@ -296,6 +339,8 @@ def record_pair_game(state: dict[str, Any], pair_id: int, opening_sha: str, colo
     if isinstance(pair_id, bool) or not isinstance(pair_id, int) or not 1 <= pair_id <= 640:
         raise ResumeError("Pair ID must be in [1, 640]")
     _hex(opening_sha, 64, "opening SHA256")
+    if opening_sha != state["identity"]["opening_order"][pair_id - 1]:
+        raise ResumeError(f"Pair {pair_id} opening differs from the pinned Fastchess randomized order")
     if color not in COLORS or not isinstance(game, dict) or game.get("status") != "complete":
         raise ResumeError("Only a complete, validated game leg with a known candidate color can be recorded")
     if game.get("result") not in ("W", "D", "L"):

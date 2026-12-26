@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from tools.benchmark_engine_ab_resume import (
-    BASELINE_SHA, CANDIDATE_SHA, UCI_BLOB_SHA, PROTOCOL, REQUIRED_FILES,
+    BASELINE_SHA, CANDIDATE_SHA, UCI_BLOB_SHA, PROTOCOL, REQUIRED_FILES, fastchess_opening_order,
     ResumeError, aggregate_pairs, append_event, atomic_write_json,
     create_batch_manifest, get_experiment_id, load_state, make_fastchess_stats_config,
     new_state, pentanomial_llr, quarantine_pair, record_pair_game, register_batch,
@@ -17,12 +17,14 @@ from tools.benchmark_engine_ab_resume import (
 A, B, C = "a"*64, "b"*64, "c"*64
 
 def identity(mode="fixed_nodes"):
+    order=[sha256_bytes(f"opening-{i}".encode()) for i in range(1,641)]
+    order_sha=sha256_bytes(json.dumps(order,sort_keys=True,separators=(",",":")).encode())
     return {
         "baseline_sha":BASELINE_SHA,"candidate_sha":CANDIDATE_SHA,"harness_sha":"1"*40,
         "baseline_uci_blob_sha":UCI_BLOB_SHA,"candidate_uci_blob_sha":UCI_BLOB_SHA,
         "shared_uci_sha256":A,"fastchess_version":"fastchess v1.8.3-alpha",
         "fastchess_binary_sha256":B,"opening_seed":20261225,
-        "opening_sha256":C,"opening_order_sha256":"d"*64,
+        "opening_sha256":C,"opening_order_sha256":order_sha,"opening_order":order,
         "opening_count":640,"mode":mode,"protocol":copy.deepcopy(PROTOCOL),
     }
 
@@ -32,11 +34,16 @@ def game(gid, result, label):
                         "events_sha256":sha256_bytes((label+"events").encode())}}
 
 def add_pair(state, pair_id, outcomes):
-    opening=sha256_bytes(f"opening-{pair_id}".encode())
+    opening=state["identity"]["opening_order"][pair_id-1]
     record_pair_game(state,pair_id,opening,"candidate_white",game(2*pair_id-1,outcomes[0],f"{pair_id}w"))
     record_pair_game(state,pair_id,opening,"candidate_black",game(2*pair_id,outcomes[1],f"{pair_id}b"))
 
 class IdentityTests(unittest.TestCase):
+    def test_fastchess_mt19937_64_matches_reference_and_fisher_yates(self):
+        # std::mt19937_64 seed 5489 reference output is 14514284786278117030.
+        shuffled = fastchess_opening_order([str(i) for i in range(8)], 5489)
+        self.assertEqual(shuffled, ["6", "2", "4", "5", "1", "0", "7", "3"])
+
     def test_locked_identity_and_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
             state=new_state(identity())
@@ -50,7 +57,7 @@ class IdentityTests(unittest.TestCase):
         variants=[]
         for key,value in (
             ("baseline_sha","2"*40),("candidate_sha","3"*40),
-            ("candidate_uci_blob_sha","4"*40),("opening_seed",20261214),
+            ("candidate_uci_blob_sha","4"*40),("opening_seed",20261214),("opening_order_sha256","f"*64),
             ("protocol",{**PROTOCOL,"hash_mb":64}),
         ):
             changed=identity(); changed[key]=value; variants.append((key,changed))
@@ -130,7 +137,7 @@ class ManifestTests(unittest.TestCase):
 
 class PairLedgerTests(unittest.TestCase):
     def test_single_finished_leg_is_not_a_pair(self):
-        state=new_state(identity()); opening=sha256_bytes(b"opening")
+        state=new_state(identity()); opening=state["identity"]["opening_order"][0]
         record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
         result=aggregate_pairs(state)
         self.assertEqual((result["completed_pairs"],result["games"]),(0,0))
@@ -186,7 +193,7 @@ class StatisticsTests(unittest.TestCase):
         for i,pair in enumerate(outcomes[8:],9): add_pair(segmented,i,pair)
         recovered=new_state(identity())
         for i,pair in enumerate(outcomes[:6],1): add_pair(recovered,i,pair)
-        opening=sha256_bytes(b"opening-7")
+        opening=recovered["identity"]["opening_order"][6]
         record_pair_game(recovered,7,opening,"candidate_white",game(13,outcomes[6][0],"saved-first-leg"))
         # Repair the missing color before allowing the scheduler to advance.
         record_pair_game(recovered,7,opening,"candidate_black",game(14,outcomes[6][1],"recovered-second-leg"))
