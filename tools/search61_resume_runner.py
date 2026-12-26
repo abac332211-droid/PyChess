@@ -794,7 +794,14 @@ def consume_cross_run_artifact(
 
     if state["completed_pairs"] != 0:
         raise ResumeError("Producer Artifact unexpectedly contains a completed pair before repair")
-    partial_pair = state["pairs"].get("1")
+    partial_ids = [
+        int(key) for key, pair in state["pairs"].items()
+        if pair.get("status") == "partial"
+    ]
+    if len(partial_ids) != 1:
+        raise ResumeError("Producer state must contain exactly one durable partial pair")
+    actual_pair_id = partial_ids[0]
+    partial_pair = state["pairs"].get(str(actual_pair_id))
     if not isinstance(partial_pair, dict) or set(partial_pair["games"]) != {"candidate_white"}:
         raise ResumeError("Producer Artifact does not contain exactly the first Candidate-White leg")
     first_leg_before = copy.deepcopy(partial_pair["games"]["candidate_white"])
@@ -874,7 +881,8 @@ def consume_cross_run_artifact(
             "second_game_only": True,
             "repair_started_games": repair_parsed["started_games"],
             "repair_finished_games": repair_parsed["finished_games"],
-            "repair_candidate_color": repair_parsed["legs"][0]["candidate_color"],
+            "repair_pair_id": actual_pair_id,
+        "repair_candidate_color": repair_parsed["legs"][0]["candidate_color"],
             "pre_repair_completed_pairs": 0,
             "post_repair_completed_pairs": after["completed_pairs"],
             "pre_repair_pentanomial_counts": aggregate_pairs(original_state)["pentanomial_counts"],
