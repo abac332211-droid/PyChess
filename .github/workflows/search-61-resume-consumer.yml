@@ -48,7 +48,7 @@ jobs:
           wf_id="$(jq -r '.id // empty' <<<"$wf_json")"
           test -n "$wf_id"
           branch_q="$(jq -rn --arg v "$BRANCH_NAME" '$v|@uri')"
-          runs_json="$(curl --fail --silent --show-error "\${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/$wf_id/runs?branch=$branch_q&status=success&per_page=100")"
+          runs_json="$(curl --fail --silent --show-error "\${auth[@]}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/$wf_id/runs?branch=$branch_q&per_page=100")"
           selected_id=""
           selected_sha=""
           selected_artifact=""

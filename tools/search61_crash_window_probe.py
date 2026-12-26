@@ -281,7 +281,7 @@ def run_probes(
         crash_state, 1, order[0], "candidate_black", "batch-crash-probe", "aborted",
         fastchess_game_id=1, reason="SIGTERM after a score-bearing thinking event",
     )
-    atomic_write_json(crash_batch_dir / "attempt-state.json", crash_state)
+    atomic_write_json(crash_batch_dir.parent / "attempt-state.json", crash_state)
     if crash_evidence["finished_games"] != 0 or crash_evidence["aborted_games"] != 1:
         raise ResumeError("Interrupted second leg was counted as a completed game")
     cases.append({
