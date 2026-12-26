@@ -29,9 +29,18 @@ def identity(mode="fixed_nodes"):
     }
 
 def game(gid, result, label):
-    return {"status":"complete","game_id":gid,"result":result,
-            "evidence":{"pgn_sha256":sha256_bytes((label+"pgn").encode()),
-                        "events_sha256":sha256_bytes((label+"events").encode())}}
+    return {
+        "status":"complete",
+        "game_id":gid,
+        "fastchess_game_id":gid,
+        "batch_id":"batch-fixture",
+        "result":result,
+        "evidence":{
+            "pgn_sha256":sha256_bytes((label+"pgn").encode()),
+            "events_sha256":sha256_bytes((label+"events").encode()),
+            "manifest_sha256":sha256_bytes(b"batch-fixture-manifest"),
+        },
+    }
 
 def add_pair(state, pair_id, outcomes):
     opening=state["identity"]["opening_order"][pair_id-1]
