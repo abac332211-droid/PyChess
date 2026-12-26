@@ -463,7 +463,7 @@ class TestUCIConcurrency(unittest.TestCase):
 
         with patch(
             "pychess_engine.uci.Searcher.search_with_pv",
-            side_effect=completed_depth_without_new_iteration,
+            new=completed_depth_without_new_iteration,
         ):
             searcher = handle_go(
                 engine,
@@ -500,7 +500,7 @@ class TestUCIConcurrency(unittest.TestCase):
 
         with patch(
             "pychess_engine.uci.Searcher.search_with_pv",
-            side_effect=wait_until_stopped,
+            new=wait_until_stopped,
         ):
             searcher = handle_go(
                 engine,
