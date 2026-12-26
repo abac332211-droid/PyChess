@@ -26,6 +26,7 @@ from tools.benchmark_engine_ab_resume import (
     atomic_write_json,
     create_batch_manifest,
     file_sha256,
+    hash_manifest,
     load_state,
     new_state,
     record_pair_attempt,
