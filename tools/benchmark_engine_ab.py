@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import random
+import signal
 import chess
 import os
 import platform
@@ -55,9 +56,12 @@ OPENINGS = (
 )
 
 MAX_MOVES = 200
+MIN_H0_STRENGTH_ROUNDS = 511  # Pentanomial H0 reachability floor for the pinned default hypotheses
+MIN_STRENGTH_ROUNDS = 513  # Pentanomial H1 reachability floor for the pinned default hypotheses
+SPRT_REGULARIZATION = 1e-3
 DEFAULT_BASELINE_SHA = "42e99cab2a90f3207ee4165577f9624491db5a9a"
 DEFAULT_OPENING_SEED = 20261214
-OPENING_VARIANTS_PER_FAMILY = 16
+OPENING_VARIANTS_PER_FAMILY = 32
 
 STRENGTH_FILES = (
     "pychess_engine/book.py",
@@ -101,6 +105,17 @@ def validate_sha(value: str) -> str:
     if not SHA_RE.fullmatch(value):
         raise ValueError(f"Expected a full 40-character lowercase commit SHA, got {value!r}")
     return value
+
+
+def validate_harness_checkout(expected_sha: str, checked_out_sha: str) -> str:
+    """Pin the benchmark harness independently from the two engine revisions."""
+    validate_sha(expected_sha)
+    validate_sha(checked_out_sha)
+    if expected_sha != checked_out_sha:
+        raise ValueError(
+            f"Benchmark harness checkout mismatch: HEAD={checked_out_sha}, expected {expected_sha}"
+        )
+    return checked_out_sha
 
 
 def resolve_commit(value: str) -> str:
@@ -156,8 +171,69 @@ def remove_engine_worktrees(
     return warnings
 
 
+
+def git_blob_sha(content: bytes) -> str:
+    """Return the Git SHA-1 for a blob payload."""
+    header = b"blob " + str(len(content)).encode("ascii") + bytes((0,))
+    return hashlib.sha1(header + content).hexdigest()
+
+
+def apply_shared_protocol_overlay(
+    baseline_worktree: Path,
+    candidate_worktree: Path,
+    overlay_source: Path,
+    *,
+    baseline_uci_blob_sha: str,
+    candidate_uci_blob_sha: str,
+) -> dict[str, object]:
+    """Apply the exact same UCI-only repair to two pinned, originally identical protocols."""
+    if baseline_uci_blob_sha != candidate_uci_blob_sha:
+        raise ValueError(
+            "Refusing protocol overlay: pinned baseline and candidate UCI blobs differ"
+        )
+
+    relative_path = Path("pychess_engine/uci.py")
+    targets = [
+        baseline_worktree / relative_path,
+        candidate_worktree / relative_path,
+    ]
+    for target in targets:
+        if not target.is_file():
+            raise FileNotFoundError(f"Pinned engine protocol file is missing: {target}")
+        actual_blob = git_blob_sha(target.read_bytes())
+        if actual_blob != baseline_uci_blob_sha:
+            raise ValueError(
+                f"Pinned protocol content mismatch at {target}: "
+                f"{actual_blob} != {baseline_uci_blob_sha}"
+            )
+
+    overlay_content = Path(overlay_source).read_bytes()
+    if not overlay_content:
+        raise ValueError("Protocol overlay source is empty")
+    overlay_blob_sha = git_blob_sha(overlay_content)
+    overlay_sha256 = hashlib.sha256(overlay_content).hexdigest()
+
+    for target in targets:
+        target.write_bytes(overlay_content)
+        if target.read_bytes() != overlay_content:
+            raise ValueError(f"Protocol overlay verification failed at {target}")
+
+    return {
+        "path": relative_path.as_posix(),
+        "baseline_original_blob_sha": baseline_uci_blob_sha,
+        "candidate_original_blob_sha": candidate_uci_blob_sha,
+        "original_blobs_identical": True,
+        "overlay_blob_sha": overlay_blob_sha,
+        "overlay_sha256": overlay_sha256,
+        "applied_to_both": True,
+    }
+def _canonical_fastchess_fen(fen: str) -> str:
+    """Normalize an opening identity to Fastchess's first four legal FEN fields."""
+    return " ".join(chess.Board(fen).fen(en_passant="legal").split()[:4])
+
+
 def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list[dict[str, object]]]:
-    """Build a deterministic 320-position EPD suite checked by python-chess and PyChess."""
+    """Build a deterministic 640-position EPD suite checked by python-chess and PyChess."""
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > 2**63 - 1:
         raise ValueError("opening seed must be an integer in [0, 2**63-1]")
     epd_lines: list[str] = []
@@ -216,6 +292,7 @@ def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list
                     "opening_moves_uci": list(moves),
                     "variant_moves_uci": extra_moves,
                     "fen": fen,
+                    "fastchess_start_fen": board.fen(en_passant="legal"),
                     "epd": epd,
                 })
                 accepted = True
@@ -266,13 +343,152 @@ def build_fastchess_command(
     label = "nodes" if mode == "fixed_nodes" else "time"
     command.extend(["-each", *shared, "-openings", f"file={opening_file}", "format=epd",
         "order=random", "-srand", str(opening_seed), "-rounds", str(rounds), "-repeat",
-        "-concurrency", "1", "-maxmoves", str(MAX_MOVES), "-sprt", f"elo0={elo0}", f"elo1={elo1}",
+        "-concurrency", "1", "-maxmoves", str(MAX_MOVES), "-report", "penta=true", "-sprt", f"elo0={elo0}", f"elo1={elo1}",
         f"alpha={alpha}", f"beta={beta}", "model=logistic", "-strict",
         "-event", f"PyChess_AB_{label}", "-pgnout", f"file={output_dir / 'games.pgn'}",
         "notation=uci", "nodes=true", "nps=true", "pv=true", "timeleft=true", "append=false",
         "-events", f"file={output_dir / 'events.ndjson'}", "info=true", "interval=250",
         "-log", f"file={output_dir / 'fastchess.log'}", "level=info", "append=false"])
     return command
+def _fastchess_itp(f, a: float, b: float, f_a: float, f_b: float) -> float:
+    """Match the ITP parameters and stopping tolerance in Fastchess v1.8.3-alpha."""
+    if f_a > 0.0:
+        a, b = b, a
+        f_a, f_b = f_b, f_a
+    if not f_a < 0.0 < f_b:
+        raise ValueError("Fastchess ITP root solver was not bracketed")
+    epsilon, k1, k2, n0 = 1e-3, 0.1, 2.0, 0.99
+    n_half = math.ceil(math.log2(abs(b - a) / (2.0 * epsilon)))
+    n_max = n_half + n0
+    iteration = 0
+    while abs(b - a) > 2.0 * epsilon:
+        x_half = (a + b) / 2.0
+        radius = epsilon * (2.0 ** (n_max - iteration)) - (b - a) / 2.0
+        delta = k1 * (b - a) ** k2
+        x_f = (f_b * a - f_a * b) / (f_b - f_a)
+        sigma = (x_half - x_f) / abs(x_half - x_f)
+        x_t = x_f + sigma * delta if delta <= abs(x_half - x_f) else x_half
+        x_itp = x_t if abs(x_t - x_half) <= radius else x_half - sigma * radius
+        f_itp = f(x_itp)
+        if f_itp == 0.0:
+            a = b = x_itp
+        elif math.copysign(1.0, f_itp) < 0.0:
+            a, f_a = x_itp, f_itp
+        else:
+            b, f_b = x_itp, f_itp
+        iteration += 1
+        if iteration > 256:
+            raise RuntimeError("Fastchess ITP solver exceeded its expected iteration bound")
+    return (a + b) / 2.0
+
+
+def _fastchess_logistic_mle(
+    probabilities: list[float],
+    target_score: float,
+    scores: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 1.0),
+) -> list[float]:
+    """Mirror Fastchess's logistic MLE for the configured discrete score bins."""
+    if len(probabilities) != len(scores) or len(scores) < 3:
+        raise ValueError("SPRT probabilities and score bins must have equal lengths >= 3")
+    if not 0.0 < target_score < 1.0:
+        raise ValueError("SPRT target score must be strictly between 0 and 1")
+    def derivative(theta: float) -> float:
+        return sum(
+            probability * (score - target_score) /
+            (1.0 + theta * (score - target_score))
+            for score, probability in zip(scores, probabilities)
+        )
+    theta = _fastchess_itp(
+        derivative,
+        -1.0 / (scores[-1] - target_score),
+        -1.0 / (scores[0] - target_score),
+        math.inf,
+        -math.inf,
+    )
+    return [
+        probability / (1.0 + theta * (score - target_score))
+        for score, probability in zip(scores, probabilities)
+    ]
+
+
+def all_wins_sprt_llr(
+    rounds: int, *, elo0: float = 0.0, elo1: float = 2.0,
+    alpha: float = 0.05, beta: float = 0.05,
+) -> float:
+    """Return Fastchess logistic-pentanomial LLR for all candidate-win pairs."""
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+        raise ValueError("rounds must be a positive integer")
+    if not elo0 < elo1:
+        raise ValueError("elo0 must be lower than elo1")
+    if not (0.0 < alpha < 1.0 and 0.0 < beta < 1.0 and alpha + beta < 1.0):
+        raise ValueError("alpha and beta must be in (0, 1) and sum to less than 1")
+    scores = (0.0, 0.25, 0.5, 0.75, 1.0)
+    # -repeat creates one pentanomial observation from two color-swapped games.
+    # The four empty bins are regularized exactly as Fastchess regularize(int).
+    counts = (
+        SPRT_REGULARIZATION, SPRT_REGULARIZATION, SPRT_REGULARIZATION,
+        SPRT_REGULARIZATION, float(rounds),
+    )
+    total = sum(counts)
+    probabilities = [count / total for count in counts]
+    score0 = 1.0 / (1.0 + 10.0 ** (-elo0 / 400.0))
+    score1 = 1.0 / (1.0 + 10.0 ** (-elo1 / 400.0))
+    mle0 = _fastchess_logistic_mle(probabilities, score0, scores)
+    mle1 = _fastchess_logistic_mle(probabilities, score1, scores)
+    return sum(count * (math.log(p1) - math.log(p0)) for count, p0, p1 in zip(counts, mle0, mle1))
+
+
+def all_losses_sprt_llr(
+    rounds: int, *, elo0: float = 0.0, elo1: float = 2.0,
+    alpha: float = 0.05, beta: float = 0.05,
+) -> float:
+    """Return Fastchess logistic-pentanomial LLR for all candidate-loss pairs."""
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+        raise ValueError("rounds must be a positive integer")
+    if not elo0 < elo1:
+        raise ValueError("elo0 must be lower than elo1")
+    if not (0.0 < alpha < 1.0 and 0.0 < beta < 1.0 and alpha + beta < 1.0):
+        raise ValueError("alpha and beta must be in (0, 1) and sum to less than 1")
+    scores = (0.0, 0.25, 0.5, 0.75, 1.0)
+    # An all-losses paired sample occupies LL; the remaining four bins are empty.
+    counts = (
+        float(rounds), SPRT_REGULARIZATION, SPRT_REGULARIZATION,
+        SPRT_REGULARIZATION, SPRT_REGULARIZATION,
+    )
+    total = sum(counts)
+    probabilities = [count / total for count in counts]
+    score0 = 1.0 / (1.0 + 10.0 ** (-elo0 / 400.0))
+    score1 = 1.0 / (1.0 + 10.0 ** (-elo1 / 400.0))
+    mle0 = _fastchess_logistic_mle(probabilities, score0, scores)
+    mle1 = _fastchess_logistic_mle(probabilities, score1, scores)
+    return sum(count * (math.log(p1) - math.log(p0)) for count, p0, p1 in zip(counts, mle0, mle1))
+
+
+def minimum_rounds_for_h0(
+    *, elo0: float = 0.0, elo1: float = 2.0,
+    alpha: float = 0.05, beta: float = 0.05, max_rounds: int = 640,
+) -> int:
+    """Find the first paired-round cap whose all-losses Fastchess LLR reaches H0."""
+    if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
+        raise ValueError("max_rounds must be a positive integer")
+    lower_bound = math.log(beta / (1.0 - alpha))
+    for rounds in range(1, max_rounds + 1):
+        if all_losses_sprt_llr(rounds, elo0=elo0, elo1=elo1, alpha=alpha, beta=beta) <= lower_bound:
+            return rounds
+    return max_rounds + 1
+def minimum_rounds_for_h1(
+    *, elo0: float = 0.0, elo1: float = 2.0,
+    alpha: float = 0.05, beta: float = 0.05, max_rounds: int = 640,
+) -> int:
+    """Find the first paired-round cap whose Fastchess pentanomial LLR reaches H1 in the all-wins case."""
+    if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
+        raise ValueError("max_rounds must be a positive integer")
+    upper_bound = math.log((1.0 - beta) / alpha)
+    for rounds in range(1, max_rounds + 1):
+        if all_wins_sprt_llr(rounds, elo0=elo0, elo1=elo1, alpha=alpha, beta=beta) >= upper_bound:
+            return rounds
+    return max_rounds + 1
+
 def parse_sprt_summary(stdout: str) -> dict[str, object]:
     """Parse every standalone LLR summary and use the last one emitted by Fastchess."""
     matches: list[tuple[int, re.Match[str], str]] = []
@@ -318,16 +534,38 @@ def summarize_strength_status(
     smoke_test: bool,
     decision_logic_changed: bool,
     rounds: int,
+    minimum_h1_rounds: int = MIN_STRENGTH_ROUNDS,
+    minimum_h0_rounds: int = MIN_H0_STRENGTH_ROUNDS,
 ) -> str:
-    """Strength inference requires valid matches, non-smoke sampling and engine decision changes."""
+    """Gate each accepted SPRT boundary on its matching Fastchess reachability floor."""
     if not measurement_valid:
         return "not_evaluable_invalid_measurement"
-    if smoke_test or rounds < 20 or not decision_logic_changed:
+    if smoke_test or not decision_logic_changed:
         return "not_evaluable_smoke_or_no_engine_change"
     if set(experiments) != {"fixed_nodes", "fixed_time"}:
         return "inconclusive_or_unavailable"
-    decisions = [experiments[mode].get("sprt", {}).get("decision", "unavailable")
-                 for mode in ("fixed_nodes", "fixed_time")]
+    decisions_by_mode = {
+        mode: experiments[mode].get("sprt", {}).get("decision", "unavailable")
+        for mode in ("fixed_nodes", "fixed_time")
+    }
+    completed_by_mode = {
+        mode: experiments[mode].get("rounds_completed")
+        for mode in ("fixed_nodes", "fixed_time")
+    }
+    floors = {"h1_accepted": minimum_h1_rounds, "h0_accepted": minimum_h0_rounds}
+    for mode, decision in decisions_by_mode.items():
+        decision_floor = floors.get(decision)
+        if decision_floor is None:
+            continue
+        completed = completed_by_mode[mode]
+        if (
+            rounds < decision_floor
+            or isinstance(completed, bool)
+            or not isinstance(completed, int)
+            or completed < decision_floor
+        ):
+            return "not_evaluable_below_sprt_reachability_floor"
+    decisions = [decisions_by_mode[mode] for mode in ("fixed_nodes", "fixed_time")]
     if all(decision == "h1_accepted" for decision in decisions):
         return "candidate_h1_accepted_in_both_modes"
     if all(decision == "h0_accepted" for decision in decisions):
@@ -335,7 +573,6 @@ def summarize_strength_status(
     if "h0_accepted" in decisions and "h1_accepted" in decisions:
         return "conflicting_sprt_decisions_between_modes"
     return "inconclusive_or_unavailable"
-
 
 def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[str]]:
     """Read Fastchess UCI-notation PGN without interpreting UCI tokens as SAN."""
@@ -514,8 +751,140 @@ def validate_replayed_game_outcome(
     )
     return errors
 
+
+def _candidate_game_outcome(
+    started: dict[str, object], finished: dict[str, object],
+) -> tuple[str, str] | None:
+    """Return (candidate color, candidate W/D/L) from Fastchess's White result."""
+    white, black = started.get("white"), started.get("black")
+    result = finished.get("result")
+    if white == "PyChess-candidate":
+        color = "white"
+        outcome = {"1-0": "W", "0-1": "L", "1/2-1/2": "D"}.get(result)
+    elif black == "PyChess-candidate":
+        color = "black"
+        outcome = {"1-0": "L", "0-1": "W", "1/2-1/2": "D"}.get(result)
+    else:
+        return None
+    return (color, outcome) if outcome is not None else None
+
+
+def summarize_paired_results(
+    completed_rounds: dict[int, list[dict[str, object]]],
+    starts_by_id: dict[int, dict[str, object]],
+    finishes_by_id: dict[int, dict[str, object]],
+) -> dict[str, object]:
+    """Summarize candidate W/D/L, color split, and Fastchess pentanomial bins."""
+    game_wdl = {key: 0 for key in ("wins", "draws", "losses")}
+    color_wdl = {
+        color: {key: 0 for key in ("wins", "draws", "losses")}
+        for color in ("white", "black")
+    }
+    outcome_keys = {"W": "wins", "D": "draws", "L": "losses"}
+    for game_id, started in starts_by_id.items():
+        finished = finishes_by_id.get(game_id)
+        if finished is None:
+            continue
+        candidate_result = _candidate_game_outcome(started, finished)
+        if candidate_result is None:
+            continue
+        color, outcome = candidate_result
+        game_wdl[outcome_keys[outcome]] += 1
+        color_wdl[color][outcome_keys[outcome]] += 1
+
+    penta_counts = {key: 0 for key in ("LL", "LD", "WL_DD", "WD", "WW")}
+    pair_results: list[dict[str, object]] = []
+    score = {"L": 0.0, "D": 0.5, "W": 1.0}
+    category_by_score = {0.0: "LL", 0.25: "LD", 0.5: "WL_DD", 0.75: "WD", 1.0: "WW"}
+    for round_number, pair in sorted(completed_rounds.items()):
+        outcomes_by_color: dict[str, str] = {}
+        for started in pair:
+            game_id = started.get("game")
+            if not isinstance(game_id, int):
+                continue
+            finished = finishes_by_id.get(game_id)
+            if finished is None:
+                continue
+            candidate_result = _candidate_game_outcome(started, finished)
+            if candidate_result is None:
+                continue
+            color, outcome = candidate_result
+            if color in outcomes_by_color:
+                continue
+            outcomes_by_color[color] = outcome
+        if set(outcomes_by_color) != {"white", "black"}:
+            continue
+        pair_score = (score[outcomes_by_color["white"]] + score[outcomes_by_color["black"]]) / 2.0
+        category = category_by_score[pair_score]
+        penta_counts[category] += 1
+        pair_results.append({
+            "round": round_number,
+            "start_fen": pair[0].get("start_fen"),
+            "candidate_white": outcomes_by_color["white"],
+            "candidate_black": outcomes_by_color["black"],
+            "pentanomial_bin": category,
+            "candidate_pair_score": pair_score,
+        })
+    total_games = sum(game_wdl.values())
+    candidate_points = game_wdl["wins"] + 0.5 * game_wdl["draws"]
+    return {
+        "candidate_game_wdl": game_wdl,
+        "candidate_color_wdl": color_wdl,
+        "candidate_draw_rate": game_wdl["draws"] / total_games if total_games else None,
+        "candidate_game_score_pct": 100.0 * candidate_points / total_games if total_games else None,
+        "pentanomial_counts": penta_counts,
+        "pair_results": pair_results,
+    }
+
+
+def summarize_opening_strata(
+    pair_results: list[dict[str, object]], opening_metadata: list[dict[str, object]],
+) -> dict[str, object]:
+    """Report per-family and randomized-order quartile outcomes for bias checks."""
+    family_by_fen = {
+        _canonical_fastchess_fen(str(item["fastchess_start_fen"])): str(item["opening_family"])
+        for item in opening_metadata
+    }
+    grouped: dict[str, list[dict[str, object]]] = {}
+    for pair in pair_results:
+        fen = pair.get("start_fen")
+        try:
+            family = family_by_fen.get(_canonical_fastchess_fen(str(fen)), "unmatched")
+        except (TypeError, ValueError):
+            family = "unmatched"
+        grouped.setdefault(family, []).append(pair)
+
+    def summarize(items: list[dict[str, object]]) -> dict[str, object]:
+        counts = {key: 0 for key in ("LL", "LD", "WL_DD", "WD", "WW")}
+        for item in items:
+            category = item.get("pentanomial_bin")
+            if category in counts:
+                counts[category] += 1
+        score_total = sum(float(item.get("candidate_pair_score", 0.0)) for item in items)
+        return {
+            "pairs": len(items),
+            "candidate_score_pct": 100.0 * score_total / len(items) if items else None,
+            "pentanomial_counts": counts,
+        }
+
+    ordered = sorted(pair_results, key=lambda item: int(item["round"]))
+    quartiles: dict[str, object] = {}
+    for index in range(4):
+        chunk = [
+            item for position, item in enumerate(ordered)
+            if min(3, position * 4 // max(1, len(ordered))) == index
+        ]
+        quartiles[f"Q{index + 1}"] = summarize(chunk)
+    return {
+        "by_opening_family": {family: summarize(items) for family, items in sorted(grouped.items())},
+        "by_randomized_order_quartile": quartiles,
+        "unmatched_pair_count": len(grouped.get("unmatched", [])),
+    }
+
+
 def validate_fastchess_result(
-    output_dir: Path, *, returncode: int | None, stdout: str, stderr: str
+    output_dir: Path, *, returncode: int | None, stdout: str, stderr: str,
+    minimum_h1_rounds: int | None = None, minimum_h0_rounds: int | None = None,
 ) -> dict[str, object]:
     """Validate complete move-by-move agreement among NDJSON, PGN and legal chess state."""
     errors: list[str] = []
@@ -635,6 +1004,19 @@ def validate_fastchess_result(
         if first.get("start_fen") != second.get("start_fen"):
             errors.append(f"Round {round_number} did not use the same opening for both colors")
 
+    # Count only rounds whose two color-swapped games both emitted game_finished.
+    # The start-event round map is not itself evidence that a pair completed.
+    completed_rounds = {
+        round_number: pair
+        for round_number, pair in rounds.items()
+        if len(pair) == 2
+        and all(
+            isinstance(game.get("game"), int)
+            and game.get("game") in finishes_by_id
+            for game in pair
+        )
+    }
+
     moves_by_game: dict[int, list[dict[str, object]]] = {}
     for event in events:
         if event["event"] != "move":
@@ -746,12 +1128,24 @@ def validate_fastchess_result(
             and pgn_moves == event_moves
         ):
             errors.extend(validate_replayed_game_outcome(replay_board, finished, game_id))
+    pair_metrics = summarize_paired_results(completed_rounds, starts_by_id, finishes_by_id)
     sprt = parse_sprt_summary(stdout)
     sprt["tournament_finish_reason"] = finish_reason
     expected_sprt_decision = {"sprt_h0": "h0_accepted", "sprt_h1": "h1_accepted"}.get(finish_reason)
     if expected_sprt_decision and sprt["decision"] != expected_sprt_decision:
         errors.append(
             f"Fastchess finish reason {finish_reason!r} conflicts with last SPRT summary {sprt['decision']!r}"
+        )
+    decision_floor = (
+        minimum_h1_rounds if expected_sprt_decision == "h1_accepted"
+        else minimum_h0_rounds if expected_sprt_decision == "h0_accepted"
+        else None
+    )
+    if decision_floor is not None and len(completed_rounds) < decision_floor:
+        boundary = "H1" if expected_sprt_decision == "h1_accepted" else "H0"
+        errors.append(
+            f"Fastchess reported {boundary} after {len(completed_rounds)} completed paired rounds, "
+            f"below the pentanomial {boundary} reachability floor of {decision_floor}"
         )
     if finish_reason == "completed" and sprt["decision"] in ("h0_accepted", "h1_accepted"):
         errors.append(
@@ -769,40 +1163,76 @@ def validate_fastchess_result(
         "games_started": len(starts),
         "games_finished": len(finishes),
         "scheduled_games": total_games,
-        "rounds_completed": len(rounds),
+        "rounds_completed": len(completed_rounds),
+        **pair_metrics,
         "game_results": {str(game_id): event.get("result") for game_id, event in finishes_by_id.items()},
         "game_terminations": {str(game_id): event.get("termination") for game_id, event in finishes_by_id.items()},
         "move_counts": {str(game_id): len(moves_by_game.get(game_id, [])) for game_id in starts_by_id},
         "sprt": sprt,
     }
 
-def run_experiment(command: list[str], output_dir: Path, timeout_seconds: int) -> dict[str, object]:
+def run_experiment(
+    command: list[str], output_dir: Path, timeout_seconds: int, *,
+    minimum_h1_rounds: int | None = None, minimum_h0_rounds: int | None = None,
+) -> dict[str, object]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    for filename in ("games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt"):
-        old_file = output_dir / filename
-        if old_file.exists():
-            old_file.unlink()
+    evidence_names = ("games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt")
+    existing = [name for name in evidence_names if (output_dir / name).exists()]
+    if existing:
+        raise FileExistsError(
+            "Refusing to overwrite existing benchmark evidence in "
+            f"{output_dir}: {', '.join(existing)}"
+        )
+
     started = time.monotonic()
     timed_out = False
-    try:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=timeout_seconds,
-            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
-        stdout, stderr, returncode = result.stdout, result.stderr, result.returncode
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        returncode = None
-    (output_dir / "stdout.txt").write_text(stdout, encoding="utf-8")
-    (output_dir / "stderr.txt").write_text(stderr, encoding="utf-8")
-    validation = validate_fastchess_result(output_dir, returncode=returncode, stdout=stdout, stderr=stderr)
+    stdout_path = output_dir / "stdout.txt"
+    stderr_path = output_dir / "stderr.txt"
+    # Stream output to disk while Fastchess is alive. capture_output=True would
+    # lose bytes still buffered in Python if the orchestration process is killed.
+    with stdout_path.open("x", encoding="utf-8") as stdout_file, stderr_path.open(
+        "x", encoding="utf-8"
+    ) as stderr_file:
+        process = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            stdout=stdout_file,
+            stderr=stderr_file,
+            text=True,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        try:
+            returncode = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # Fastchess handles SIGTERM by stopping workers and writing its config.
+            process.send_signal(signal.SIGTERM)
+            try:
+                returncode = process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                returncode = process.wait()
+
+    stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
+    stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+    validation = validate_fastchess_result(
+        output_dir, returncode=returncode, stdout=stdout, stderr=stderr,
+        minimum_h1_rounds=minimum_h1_rounds, minimum_h0_rounds=minimum_h0_rounds,
+    )
     if timed_out:
         validation["validation_errors"].append(f"Fastchess exceeded {timeout_seconds}-second timeout")
         validation["measurement_valid"] = False
         validation["validation_status"] = "invalid"
+    elapsed_seconds = round(time.monotonic() - started, 3)
+    decision = validation.get("sprt", {}).get("decision")
+    finish_reason = validation.get("sprt", {}).get("tournament_finish_reason")
     return {
         "returncode": returncode, "run_succeeded": returncode == 0 and not timed_out, "timed_out": timed_out,
-        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "elapsed_seconds": elapsed_seconds,
+        "stopping_elapsed_seconds": elapsed_seconds,
+        "sprt_decision_time_seconds": elapsed_seconds if decision in ("h0_accepted", "h1_accepted") else None,
+        "stopping_round": validation.get("rounds_completed", 0),
+        "no_decision_at_cap": finish_reason == "completed" and decision == "inconclusive",
         "stdout_file": "stdout.txt", "stderr_file": "stderr.txt",
         "pgn_file": "games.pgn" if (output_dir / "games.pgn").exists() else None,
         "events_file": "events.ndjson" if (output_dir / "events.ndjson").exists() else None,
@@ -813,9 +1243,13 @@ def run_experiment(command: list[str], output_dir: Path, timeout_seconds: int) -
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Full baseline SHA (defaults to PR #23 head)")
-    parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
+    parser.add_argument("--candidate-sha", required=True, help="Full SHA of the candidate engine commit")
+    parser.add_argument(
+        "--harness-sha", default=None,
+        help="Full SHA of the checkout containing this benchmark harness (defaults to current HEAD)",
+    )
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
-    parser.add_argument("--rounds", type=int, default=100, help="Maximum paired opening rounds")
+    parser.add_argument("--rounds", type=int, default=640, help="Maximum paired opening rounds; must make H1 reachable in the all-wins best case")
     parser.add_argument("--nodes-per-move", type=int, default=100_000)
     parser.add_argument("--time-control", default="10+1", help="Fastchess time control; 10+1 gives the Python engine more time to complete a scored search iteration")
     parser.add_argument("--hash-mb", type=int, default=32)
@@ -838,11 +1272,7 @@ def main() -> int:
         if baseline_sha == candidate_sha:
             raise ValueError("Baseline and candidate commits must be different")
         checked_out_sha = _run_git("rev-parse", "HEAD")
-        if checked_out_sha != candidate_sha:
-            raise ValueError(
-                f"Candidate SHA must equal checked-out HEAD: HEAD={checked_out_sha}, "
-                f"candidate={candidate_sha}"
-            )
+        harness_sha = validate_harness_checkout(args.harness_sha or checked_out_sha, checked_out_sha)
         # Workflow downloads and output directories may be untracked in the
         # orchestration checkout. Engine processes run only from clean, pinned
         # worktrees below, so those files cannot contaminate either revision.
@@ -858,8 +1288,24 @@ def main() -> int:
             raise ValueError("--time-control must use Fastchess M+S syntax, e.g. 10+0.1")
         if args.elo0 >= args.elo1:
             raise ValueError("--elo0 must be lower than --elo1")
-        if not (0 < args.alpha < 1 and 0 < args.beta < 1):
-            raise ValueError("--alpha and --beta must be strictly between 0 and 1")
+        if not (0 < args.alpha < 1 and 0 < args.beta < 1 and args.alpha + args.beta < 1):
+            raise ValueError("--alpha and --beta must be in (0, 1) and sum to less than 1")
+        max_available_rounds = len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY
+        minimum_h1_rounds = minimum_rounds_for_h1(
+            elo0=args.elo0, elo1=args.elo1, alpha=args.alpha, beta=args.beta,
+            max_rounds=max_available_rounds,
+        )
+        minimum_h0_rounds = minimum_rounds_for_h0(
+            elo0=args.elo0, elo1=args.elo1, alpha=args.alpha, beta=args.beta,
+            max_rounds=max_available_rounds,
+        )
+        minimum_required_rounds = max(minimum_h1_rounds, minimum_h0_rounds)
+        if args.rounds < minimum_required_rounds and not args.smoke_test:
+            raise ValueError(
+                f"--rounds must be at least {minimum_required_rounds}: at {args.elo0:g}/"
+                f"{args.elo1:g} Elo with alpha={args.alpha:g}, beta={args.beta:g}, "
+                "the cap cannot reach both SPRT boundaries in their matching all-wins/all-losses best cases"
+            )
         if args.timeout_minutes < 1 or args.timeout_minutes > 150:
             raise ValueError("--timeout-minutes must be in [1, 150]")
         if args.opening_seed < 0 or args.opening_seed > 2**63 - 1:
@@ -893,7 +1339,9 @@ def main() -> int:
         "repository": _run_git("remote", "get-url", "origin"),
         "baseline_sha": baseline_sha,
         "candidate_sha": candidate_sha,
+        "harness_sha": harness_sha,
         "checked_out_sha": checked_out_sha,
+        "harness_script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "changed_files": changed_files,
         "strength_related_files_changed": relevant_changed,
         "decision_logic_files_changed": decision_changed,
@@ -930,8 +1378,20 @@ def main() -> int:
             "variants_per_family": OPENING_VARIANTS_PER_FAMILY,
             "engine_order": ["candidate", "baseline"],
             "rounds_per_experiment": args.rounds,
+            "games_scheduled_per_experiment": args.rounds * 2,
             "smoke_test": args.smoke_test,
-            "minimum_rounds_for_strength_evaluation": 20,
+            "minimum_completed_rounds_for_h1_acceptance": minimum_h1_rounds,
+            "minimum_completed_rounds_for_h0_acceptance": minimum_h0_rounds,
+            "sprt_pair_statistics": "pentanomial (Fastchess -report penta=true)",
+            "minimum_scheduled_rounds_for_sprt_reachability": max(minimum_h1_rounds, minimum_h0_rounds),
+            "all_wins_h1_reachability_llr_at_scheduled_rounds": all_wins_sprt_llr(
+                args.rounds, elo0=args.elo0, elo1=args.elo1,
+                alpha=args.alpha, beta=args.beta,
+            ),
+            "all_losses_h0_reachability_llr_at_scheduled_rounds": all_losses_sprt_llr(
+                args.rounds, elo0=args.elo0, elo1=args.elo1,
+                alpha=args.alpha, beta=args.beta,
+            ),
             "games_per_round": 2,
             "color_swap": "Fastchess default paired repeat; -noswap is not set",
             "concurrency": 1,
@@ -979,6 +1439,21 @@ def main() -> int:
                 if not (baseline_worktree / "engine.py").is_file() or not (candidate_worktree / "engine.py").is_file():
                     raise FileNotFoundError("Both commits must contain engine.py")
 
+                baseline_uci_blob_sha = _run_git(
+                    "rev-parse", f"{baseline_sha}:pychess_engine/uci.py"
+                )
+                candidate_uci_blob_sha = _run_git(
+                    "rev-parse", f"{candidate_sha}:pychess_engine/uci.py"
+                )
+                protocol_overlay = apply_shared_protocol_overlay(
+                    baseline_worktree,
+                    candidate_worktree,
+                    ROOT / "pychess_engine" / "uci.py",
+                    baseline_uci_blob_sha=baseline_uci_blob_sha,
+                    candidate_uci_blob_sha=candidate_uci_blob_sha,
+                )
+                report["protocol_overlay"] = protocol_overlay
+
                 report["strength_source_sha256"]["baseline"] = _hash_files(baseline_worktree, STRENGTH_FILES)
                 report["strength_source_sha256"]["candidate"] = _hash_files(candidate_worktree, STRENGTH_FILES)
                 report["decision_logic_sha256"]["baseline"] = _hash_files(baseline_worktree, DECISION_FILES)
@@ -995,7 +1470,11 @@ def main() -> int:
                         time_control=args.time_control, hash_mb=args.hash_mb, elo0=args.elo0,
                         elo1=args.elo1, alpha=args.alpha, beta=args.beta, opening_seed=args.opening_seed,
                     )
-                    result = run_experiment(command, experiment_dir, args.timeout_minutes * 60)
+                    result = run_experiment(
+                        command, experiment_dir, args.timeout_minutes * 60,
+                        minimum_h1_rounds=minimum_h1_rounds,
+                        minimum_h0_rounds=minimum_h0_rounds,
+                    )
                     result["command"] = command
                     result["strength_source_changed"] = (
                         report["strength_source_sha256"]["baseline"] != report["strength_source_sha256"]["candidate"]
@@ -1003,6 +1482,16 @@ def main() -> int:
                     result["decision_logic_changed"] = (
                         report["decision_logic_sha256"]["baseline"] != report["decision_logic_sha256"]["candidate"]
                     )
+                    result["opening_stratification"] = summarize_opening_strata(
+                        result.get("pair_results", []), opening_metadata
+                    )
+                    if result["opening_stratification"]["unmatched_pair_count"]:
+                        result["validation_errors"].append(
+                            f"{result['opening_stratification']['unmatched_pair_count']} completed pairs "
+                            "could not be matched to the fixed opening-family metadata"
+                        )
+                        result["measurement_valid"] = False
+                        result["validation_status"] = "invalid"
                     report["experiments"][mode] = result
                     if not result.get("measurement_valid"):
                         failed = True
@@ -1017,13 +1506,31 @@ def main() -> int:
     experiments = report.get("experiments", {})
     all_valid = len(experiments) == 2 and all(bool(item.get("measurement_valid")) for item in experiments.values())
     decision_logic_changed_flag = bool(decision_changed)
+    completed_rounds_by_mode = {
+        mode: int(experiments[mode].get("rounds_completed", 0))
+        for mode in ("fixed_nodes", "fixed_time")
+        if mode in experiments
+    }
+    report["completed_rounds_by_mode"] = completed_rounds_by_mode
     strength_exclusion_reasons: list[str] = []
     if not all_valid:
         strength_exclusion_reasons.append("invalid_or_incomplete_match_evidence")
     if args.smoke_test:
         strength_exclusion_reasons.append("smoke_test_run")
-    if args.rounds < 20:
-        strength_exclusion_reasons.append("rounds_below_20")
+    if set(completed_rounds_by_mode) != {"fixed_nodes", "fixed_time"}:
+        strength_exclusion_reasons.append("both_resource_modes_required")
+    elif any(
+        (
+            experiments[mode].get("sprt", {}).get("decision") == "h1_accepted"
+            and completed_rounds_by_mode.get(mode, 0) < minimum_h1_rounds
+        )
+        or (
+            experiments[mode].get("sprt", {}).get("decision") == "h0_accepted"
+            and completed_rounds_by_mode.get(mode, 0) < minimum_h0_rounds
+        )
+        for mode in ("fixed_nodes", "fixed_time")
+    ):
+        strength_exclusion_reasons.append("sprt_reachability_floor_not_met")
     if not decision_logic_changed_flag:
         strength_exclusion_reasons.append("no_engine_decision_logic_files_changed")
     strength_eligible = all_valid and not strength_exclusion_reasons
@@ -1033,6 +1540,7 @@ def main() -> int:
     report["strength_status"] = summarize_strength_status(
         experiments, all_valid, smoke_test=args.smoke_test,
         decision_logic_changed=decision_logic_changed_flag, rounds=args.rounds,
+        minimum_h1_rounds=minimum_h1_rounds, minimum_h0_rounds=minimum_h0_rounds,
     )
     report_path = output_dir / "engine-ab-report.json"
     report_path.write_text(

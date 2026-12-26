@@ -15,16 +15,26 @@ from tools.benchmark_engine_ab import (
     OPENING_VARIANTS_PER_FAMILY,
     MAX_MOVES,
     add_verified_worktree,
+    apply_shared_protocol_overlay,
+    git_blob_sha,
     build_fastchess_command,
     build_opening_epd,
     remove_engine_worktrees,
+    validate_harness_checkout,
+    summarize_opening_strata,
+    summarize_paired_results,
     is_valid_maxmoves_adjudication,
     parse_sprt_summary,
+    all_wins_sprt_llr,
+    all_losses_sprt_llr,
+    minimum_rounds_for_h1,
+    minimum_rounds_for_h0,
     summarize_strength_status,
     is_fastchess_insufficient_material,
     validate_replayed_game_outcome,
     validate_fastchess_result,
     validate_sha,
+    run_experiment,
 )
 
 
@@ -36,8 +46,62 @@ class TestEngineABBenchmark(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_sha(value)
 
+    def test_shared_protocol_overlay_replaces_both_identical_pinned_protocols(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            baseline = root / "baseline"
+            candidate = root / "candidate"
+            overlay = root / "overlay-uci.py"
+            for worktree in (baseline, candidate):
+                (worktree / "pychess_engine").mkdir(parents=True)
+                (worktree / "pychess_engine" / "uci.py").write_bytes(b"original shared UCI")
+            overlay.write_bytes(b"repaired shared UCI")
+
+            original_blob = git_blob_sha(b"original shared UCI")
+            result = apply_shared_protocol_overlay(
+                baseline,
+                candidate,
+                overlay,
+                baseline_uci_blob_sha=original_blob,
+                candidate_uci_blob_sha=original_blob,
+            )
+
+            baseline_bytes = (baseline / "pychess_engine" / "uci.py").read_bytes()
+            candidate_bytes = (candidate / "pychess_engine" / "uci.py").read_bytes()
+            self.assertEqual(baseline_bytes, b"repaired shared UCI")
+            self.assertEqual(candidate_bytes, baseline_bytes)
+            self.assertTrue(result["original_blobs_identical"])
+            self.assertTrue(result["applied_to_both"])
+            self.assertEqual(result["overlay_blob_sha"], git_blob_sha(b"repaired shared UCI"))
+
+    def test_shared_protocol_overlay_refuses_different_pinned_protocols(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            baseline = root / "baseline"
+            candidate = root / "candidate"
+            overlay = root / "overlay-uci.py"
+            for worktree in (baseline, candidate):
+                (worktree / "pychess_engine").mkdir(parents=True)
+                (worktree / "pychess_engine" / "uci.py").write_bytes(b"shared UCI")
+            overlay.write_bytes(b"new UCI")
+
+            with self.assertRaisesRegex(ValueError, "pinned baseline and candidate UCI blobs differ"):
+                apply_shared_protocol_overlay(
+                    baseline,
+                    candidate,
+                    overlay,
+                    baseline_uci_blob_sha=git_blob_sha(b"shared UCI"),
+                    candidate_uci_blob_sha=git_blob_sha(b"different UCI"),
+                )
+
     def test_baseline_defaults_to_integrated_pr23_head(self):
         self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
+
+    def test_harness_checkout_is_pinned_separately_from_engine_candidate(self):
+        sha = "a" * 40
+        self.assertEqual(validate_harness_checkout(sha, sha), sha)
+        with self.assertRaisesRegex(ValueError, "Benchmark harness checkout mismatch"):
+            validate_harness_checkout("a" * 40, "b" * 40)
 
     def test_both_engine_revisions_use_clean_exact_sha_worktrees(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -103,11 +167,11 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertIn("pychess_engine/position.py", DECISION_FILES)
         self.assertIn("pychess_engine/search.py", DECISION_FILES)
 
-    def test_openings_are_320_unique_legal_and_deterministic(self):
+    def test_openings_are_640_unique_legal_and_deterministic(self):
         lines, metadata = build_opening_epd(DEFAULT_OPENING_SEED)
         again, again_metadata = build_opening_epd(DEFAULT_OPENING_SEED)
         expected = len(OPENINGS) * OPENING_VARIANTS_PER_FAMILY
-        self.assertEqual(expected, 320)
+        self.assertEqual(expected, 640)
         self.assertEqual(len(lines), expected)
         self.assertEqual(len(set(lines)), expected)
         self.assertEqual(lines, again)
@@ -123,8 +187,8 @@ class TestEngineABBenchmark(unittest.TestCase):
     def test_opening_seed_changes_variant_set(self):
         first, _ = build_opening_epd(101)
         second, _ = build_opening_epd(102)
-        self.assertEqual(len(first), 320)
-        self.assertEqual(len(second), 320)
+        self.assertEqual(len(first), 640)
+        self.assertEqual(len(second), 640)
         self.assertNotEqual(first, second)
 
     def test_fixed_nodes_command_puts_candidate_first_and_uses_strict_seeded_protocol(self):
@@ -147,6 +211,8 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(command[command.index("-maxmoves") + 1], str(MAX_MOVES))
         self.assertIn("order=random", command)
         self.assertEqual(command[command.index("-srand") + 1], "1234")
+        self.assertIn("-report", command)
+        self.assertEqual(command[command.index("-report") + 1], "penta=true")
         self.assertIn("-sprt", command)
         self.assertNotIn("tc=10+0.1", command)
 
@@ -164,6 +230,21 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertNotIn("nodes=100000", command)
         self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
         self.assertIn("-strict", command)
+        self.assertEqual(command[command.index("-report") + 1], "penta=true")
+
+    def test_default_pentanomial_h0_and_h1_reachability_floors(self):
+        self.assertEqual(minimum_rounds_for_h0(), 511)
+        self.assertEqual(minimum_rounds_for_h1(), 513)
+        lower = __import__("math").log(0.05 / 0.95)
+        upper = __import__("math").log(0.95 / 0.05)
+        self.assertAlmostEqual(all_losses_sprt_llr(510), -2.9442574141, places=8)
+        self.assertAlmostEqual(all_losses_sprt_llr(511), -2.9500304452, places=8)
+        self.assertAlmostEqual(all_wins_sprt_llr(512), 2.9388373633, places=8)
+        self.assertAlmostEqual(all_wins_sprt_llr(513), 2.9445772577, places=8)
+        self.assertGreater(all_losses_sprt_llr(510), lower)
+        self.assertLessEqual(all_losses_sprt_llr(511), lower)
+        self.assertLess(all_wins_sprt_llr(512), upper)
+        self.assertGreaterEqual(all_wins_sprt_llr(513), upper)
 
     def test_sprt_parser_distinguishes_hypothesis_boundaries(self):
         self.assertEqual(parse_sprt_summary("LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h1_accepted")
@@ -174,8 +255,8 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_invalid_measurement_suppresses_any_sprt_strength_claim(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=False, smoke_test=False, decision_logic_changed=True, rounds=100),
@@ -184,11 +265,11 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_strength_summary_requires_valid_both_modes(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 600},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 600},
         }
         self.assertEqual(
-            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=100),
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
             "candidate_h1_accepted_in_both_modes",
         )
     def test_sprt_parser_uses_last_summary_not_intermediate_summary(self):
@@ -206,8 +287,8 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_smoke_run_cannot_issue_strength_conclusion(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=True, decision_logic_changed=True, rounds=2),
@@ -216,8 +297,8 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_no_decision_logic_change_cannot_issue_strength_conclusion(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=False, rounds=100),
@@ -226,12 +307,32 @@ class TestEngineABBenchmark(unittest.TestCase):
 
     def test_small_manual_run_cannot_issue_strength_conclusion(self):
         experiments = {
-            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
-            "fixed_time": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 2},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 2},
         }
         self.assertEqual(
             summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=2),
-            "not_evaluable_smoke_or_no_engine_change",
+            "not_evaluable_below_sprt_reachability_floor",
+        )
+
+    def test_early_h1_boundary_below_pentanomial_floor_cannot_issue_strength_verdict(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 512},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 600},
+        }
+        self.assertEqual(
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
+            "not_evaluable_below_sprt_reachability_floor",
+        )
+
+    def test_missing_completed_round_count_cannot_issue_strength_verdict(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h1_accepted"}},
+            "fixed_time": {"sprt": {"decision": "h1_accepted"}, "rounds_completed": 100},
+        }
+        self.assertEqual(
+            summarize_strength_status(experiments, measurement_valid=True, smoke_test=False, decision_logic_changed=True, rounds=640),
+            "not_evaluable_below_sprt_reachability_floor",
         )
 
     def _write_valid_tournament(
@@ -334,6 +435,101 @@ class TestEngineABBenchmark(unittest.TestCase):
         (directory / "games.pgn").write_text("\n".join(pgn_blocks), encoding="utf-8")
         if warning:
             (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
+
+
+
+    def test_all_pentanomial_bins_follow_candidate_engine_perspective(self):
+        outcomes = [
+            ("W", "W", "WW"),
+            ("W", "D", "WD"),
+            ("W", "L", "WL_DD"),
+            ("D", "D", "WL_DD"),
+            ("L", "D", "LD"),
+            ("L", "L", "LL"),
+        ]
+        completed = {}
+        starts = {}
+        finishes = {}
+        white_result = {"W": "1-0", "D": "1/2-1/2", "L": "0-1"}
+        black_result = {"W": "0-1", "D": "1/2-1/2", "L": "1-0"}
+        for round_number, (candidate_white, candidate_black, _) in enumerate(outcomes, start=1):
+            first_id, second_id = round_number * 2 - 1, round_number * 2
+            first = {
+                "game": first_id, "round": round_number,
+                "white": "PyChess-candidate", "black": "PyChess-baseline",
+                "start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+            }
+            second = {
+                "game": second_id, "round": round_number,
+                "white": "PyChess-baseline", "black": "PyChess-candidate",
+                "start_fen": first["start_fen"],
+            }
+            starts[first_id], starts[second_id] = first, second
+            finishes[first_id] = {"result": white_result[candidate_white]}
+            finishes[second_id] = {"result": black_result[candidate_black]}
+            completed[round_number] = [first, second]
+        summary = summarize_paired_results(completed, starts, finishes)
+        self.assertEqual(
+            summary["pentanomial_counts"],
+            {"LL": 1, "LD": 1, "WL_DD": 2, "WD": 1, "WW": 1},
+        )
+        self.assertEqual(summary["candidate_game_wdl"], {"wins": 4, "draws": 4, "losses": 4})
+        self.assertEqual(summary["candidate_color_wdl"]["white"], {"wins": 3, "draws": 1, "losses": 2})
+        self.assertEqual(summary["candidate_color_wdl"]["black"], {"wins": 1, "draws": 3, "losses": 2})
+
+    def test_candidate_color_wdl_and_pentanomial_bins_are_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=2)
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertEqual(result["candidate_game_wdl"], {"wins": 0, "draws": 4, "losses": 0})
+            self.assertEqual(result["candidate_draw_rate"], 1.0)
+            self.assertEqual(result["candidate_color_wdl"]["white"]["draws"], 2)
+            self.assertEqual(result["candidate_color_wdl"]["black"]["draws"], 2)
+            self.assertEqual(result["pentanomial_counts"]["WL_DD"], 2)
+            self.assertEqual(sum(result["pentanomial_counts"].values()), 2)
+            self.assertEqual(len(result["pair_results"]), 2)
+
+    def test_opening_stratification_reports_family_and_order_quartiles(self):
+        pair_results = [
+            {"round": i, "start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+             "candidate_pair_score": 0.5, "pentanomial_bin": "WL_DD"}
+            for i in range(1, 5)
+        ]
+        metadata = [{
+            "fastchess_start_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 17 42",
+            "opening_family": "test-family",
+        }]
+        result = summarize_opening_strata(pair_results, metadata)
+        self.assertEqual(result["by_opening_family"]["test-family"]["pairs"], 4)
+        self.assertEqual(result["by_randomized_order_quartile"]["Q1"]["pairs"], 1)
+        self.assertEqual(result["by_randomized_order_quartile"]["Q4"]["pairs"], 1)
+        self.assertEqual(result["unmatched_pair_count"], 0)
+
+    def test_rounds_completed_counts_only_pairs_with_both_finished_games(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=2)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text().splitlines()]
+            events = [
+                event for event in events
+                if not (event.get("event") == "game_finished" and event.get("game") == 4)
+            ]
+            event_path.write_text(
+                "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
+            )
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertEqual(result["games_started"], 4)
+            self.assertEqual(result["games_finished"], 3)
+            self.assertEqual(result["rounds_completed"], 1)
 
     def test_zero_exit_with_time_forfeit_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -751,7 +947,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             )
             self.assertFalse(result["measurement_valid"])
 
-    def test_early_sprt_boundary_allows_complete_pair_before_scheduled_limit(self):
+    def test_early_h1_boundary_below_pentanomial_floor_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h1")
@@ -762,9 +958,48 @@ class TestEngineABBenchmark(unittest.TestCase):
             result = validate_fastchess_result(
                 directory, returncode=0,
                 stdout="LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+                minimum_h1_rounds=513, minimum_h0_rounds=511,
             )
-            self.assertTrue(result["measurement_valid"])
+            self.assertFalse(result["measurement_valid"])
             self.assertEqual(result["sprt"]["decision"], "h1_accepted")
+            self.assertTrue(any(
+                "below the pentanomial H1 reachability floor of 513" in error
+                for error in result["validation_errors"]
+            ))
+
+    def test_h0_boundary_below_pentanomial_h0_floor_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=1, finish_reason="sprt_h0")
+            path = directory / "events.ndjson"
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            events[0]["total_games"] = 100
+            path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: -3.00 (-3.2%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+                minimum_h1_rounds=513, minimum_h0_rounds=511,
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertEqual(result["sprt"]["decision"], "h0_accepted")
+            self.assertTrue(any(
+                "below the pentanomial H0 reachability floor of 511" in error
+                for error in result["validation_errors"]
+            ))
+
+    def test_h0_decisions_can_be_evaluated_from_511_pairs_before_h1_floor(self):
+        experiments = {
+            "fixed_nodes": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 511},
+            "fixed_time": {"sprt": {"decision": "h0_accepted"}, "rounds_completed": 512},
+        }
+        self.assertEqual(
+            summarize_strength_status(
+                experiments, measurement_valid=True, smoke_test=False,
+                decision_logic_changed=True, rounds=640,
+                minimum_h1_rounds=513, minimum_h0_rounds=511,
+            ),
+            "h0_accepted_in_both_modes",
+        )
 
     def test_sprt_finish_reason_must_match_last_llr_decision(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -792,3 +1027,52 @@ class TestEngineABBenchmark(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestRunExperimentEvidenceProtection(unittest.TestCase):
+    def test_existing_evidence_is_never_deleted_or_overwritten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            evidence = {
+                "games.pgn": b"prior-pgn",
+                "events.ndjson": b"prior-events",
+                "fastchess.log": b"prior-log",
+                "stdout.txt": b"prior-stdout",
+                "stderr.txt": b"prior-stderr",
+            }
+            for name, payload in evidence.items():
+                (output_dir / name).write_bytes(payload)
+            from unittest.mock import patch
+            with patch("tools.benchmark_engine_ab.subprocess.Popen") as popen:
+                with self.assertRaises(FileExistsError):
+                    run_experiment(["unused-fastchess"], output_dir, 1)
+                popen.assert_not_called()
+            for name, payload in evidence.items():
+                self.assertEqual((output_dir / name).read_bytes(), payload, name)
+
+    def test_stdout_and_stderr_are_streamed_to_durable_files(self):
+        from unittest.mock import patch
+
+        class FakeProcess:
+            def __init__(self, stdout, stderr):
+                stdout.write("fastchess stdout\\n")
+                stderr.write("fastchess stderr\\n")
+
+            def wait(self, timeout=None):
+                return 0
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            with patch(
+                "tools.benchmark_engine_ab.subprocess.Popen",
+                side_effect=lambda *args, **kwargs: FakeProcess(kwargs["stdout"], kwargs["stderr"]),
+            ), patch(
+                "tools.benchmark_engine_ab.validate_fastchess_result",
+                return_value={"sprt": {}, "rounds_completed": 0},
+            ):
+                result = run_experiment(["fake-fastchess"], output_dir, 5)
+            self.assertEqual(result["returncode"], 0)
+            self.assertEqual((output_dir / "stdout.txt").read_text(), "fastchess stdout\\n")
+            self.assertEqual((output_dir / "stderr.txt").read_text(), "fastchess stderr\\n")
+

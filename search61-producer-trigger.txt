@@ -1,0 +1,7 @@
+SEARCH-61 cross-run producer trigger.
+This marker intentionally triggers only the producer workflow on this commit.
+No SEARCH-61 640-pair strength tournament is launched.
+\nRetry 2 after fixing Candidate color slots and reference experiment identity.\n
+Producer retry 3 after fixing the Candidate-Black parser slot contract.
+
+Producer retry after deriving and unit-testing repair pair ID from the persisted partial-pair ledger.

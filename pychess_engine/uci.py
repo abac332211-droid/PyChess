@@ -28,6 +28,31 @@ class SearchStopTimeout(TimeoutError):
     """Raised when a search worker ignores its bounded cooperative stop."""
 
 
+class _ScoreTrackingStream:
+    """Forward UCI output while recording whether this search published a score."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.has_score = False
+        self._pending = ""
+
+    def write(self, text):
+        written = self.stream.write(text)
+        self._pending += text
+        while "\n" in self._pending:
+            line, self._pending = self._pending.split("\n", 1)
+            if (
+                line.startswith("info ")
+                and not line.startswith("info string ")
+                and (" score cp " in line or " score mate " in line)
+            ):
+                self.has_score = True
+        return written
+
+    def flush(self):
+        return self.stream.flush()
+
+
 
 class EngineState:
     def __init__(self):
@@ -264,13 +289,14 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
             output_stream.flush()
             return None
 
+    score_stream = _ScoreTrackingStream(output_stream)
     searcher = Searcher(
         pos_copy, engine.tt, movetime=go_info["time"], node_limit=go_info["node_limit"],
         multipv=engine.multipv, syzygy=engine.syzygy, config=engine.config,
         searchmoves=go_info["searchmoves"], mate_limit=go_info["mate_limit"],
         is_ponder=is_ponder, is_infinite=is_infinite,
         real_budget=go_info["real_budget"] if is_ponder else None,
-        output_stream=output_stream,
+        output_stream=score_stream,
     )
     with engine.lock:
         engine.active_searcher = searcher
@@ -278,6 +304,26 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
     def run():
         try:
             best, best_pv = searcher.search_with_pv(max_depth=go_info["depth"])
+            # Fastchess -strict requires a score-bearing info line for each move.
+            # If this search could not complete even its first scored depth, publish
+            # a fresh static root evaluation (depth 0), never a stale prior score.
+            if (
+                not searcher.superseded
+                and not score_stream.has_score
+                and best is not None
+                and best in pos_copy.legal_moves()
+                and pos_copy.automatic_draw_status() is None
+            ):
+                try:
+                    static_score = pos_copy.evaluate()
+                except Exception as score_exc:
+                    print(
+                        f"static fallback evaluation unavailable: {type(score_exc).__name__}: {score_exc}",
+                        file=error_stream,
+                    )
+                else:
+                    print(f"info depth 0 score cp {static_score}", file=score_stream)
+                    score_stream.flush()
             searcher.search_completed_event.set()
             if (is_ponder or is_infinite) and not searcher._abort and not searcher.ponder_hit_event.is_set():
                 searcher.ponder_hit_event.wait()
