@@ -45,7 +45,9 @@ For both engines in every one of those six files, the recorded Fastchess engine 
 
 The batch command records invoke Fastchess with the saved config and event output, including `-strict`. The event streams also record the tournament time control as `10+1` and game-start clocks of 11,000 ms.
 
-**Confirmed finding:** the recorded experiment configuration combines a 100,000-node limit with a 10+1 clock. It is therefore not a cleanly isolated Fixed Nodes configuration. This is a protocol/configuration defect for any claim that the run isolates equal node budgets.
+**Confirmed configuration fact:** the recorded experiment configuration combines a 100,000-node engine limit with a 10+1 tournament clock. However, this combination is not by itself proof of a protocol defect or time-limited search. Fastchess documentation explicitly describes a supported usage pattern that combines per-engine `nodes=N` with a shared `tc=...` setting (see the official [Fastchess manual example](https://github.com/Disservin/fastchess/blob/master/man.md#examples)). The manual page currently visible is the repository's master documentation, not yet a source-level confirmation for the exact pinned v1.8.3-alpha binary.
+
+Therefore, the configuration alone does **not** establish that the node limit was ignored or that the time control terminated searches. The unresolved question is how the pinned Fastchess binary translates this combined configuration into UCI `go` commands, and how the PyChess engine responds when both node and clock parameters are present.
 
 ## Recomputed move-record statistics
 
@@ -81,7 +83,7 @@ The Candidate/Baseline ratios are:
 - Mean NPS: approximately 2.046x.
 - Mean recorded move time: approximately 0.992x (the averages differ by less than 1%).
 
-This additional timing observation is important. The engines consume nearly the same recorded time per move while the Candidate records almost twice as many nodes. That pattern is strongly consistent with the clock/time allowance constraining search effort and the faster Candidate therefore completing more nodes within a similar time interval.
+This additional timing observation is important, but it is not conclusive by itself. The engines consume nearly the same recorded time per move while the Candidate records almost twice as many nodes. That pattern is consistent with time-limited behavior, but it could also arise from the engine's own search/time-management behavior or from the way Fastchess records UCI search information. Without the actual UCI `go` commands and the pinned engine's handling of them, the event records do not identify the terminating limit.
 
 ## What is established, and what remains unproven
 
@@ -101,8 +103,8 @@ Consequently, the recheck does not claim to have proven the exact internal prece
 
 The appropriate disposition is therefore:
 
-- **Fixed Nodes isolation: NOT ESTABLISHED; configuration is mixed and invalid for a clean equal-node claim.**
-- **Time-limited behavior: strongly supported by the recorded move-time/node pattern; exact UCI limit precedence remains to be confirmed.**
+- **Fixed Nodes isolation: NOT YET VERIFIED.** Both `nodes` and `tc` are configured; official Fastchess documentation shows this combination can be intentional, so this fact alone does not invalidate the node limit.
+- **Time-limited behavior: plausible but NOT PROVEN.** The move-time/node pattern is a warning signal; exact UCI command semantics and engine behavior remain to be confirmed.
 - **Strength/Elo conclusion: NOT ESTABLISHED.** The 32-pair result remains inconclusive and cannot be used as an uncontaminated fixed-nodes strength measurement.
 
 ## Required next step
