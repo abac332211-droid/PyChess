@@ -8,3 +8,5 @@ Retry 2: fix Bash authentication-array expansion in consumer source discovery.
 Retry 3: add missing hash_manifest import to crash-window evidence report.
 
 Retry 4: consume successful Producer run 51913150581 on matching Harness SHA b6844e5d11c39429519c28327e4257b74cff39a9.
+
+Retry 5: consume producer run 51914063102 / artifact 17898667319 with tested partial-pair ID extraction.
