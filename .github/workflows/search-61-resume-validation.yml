@@ -70,7 +70,7 @@ jobs:
               REQUIRED_FILES, append_event, atomic_write_json, create_batch_manifest,
               new_state, register_batch,
           )
-          root = Path(".resume-checkpoint")
+          root = Path("resume-checkpoint")
           batch = root / "batches" / "batch-0001"
           batch.mkdir(parents=True)
           state = new_state(identity())
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: search61-resume-checkpoint-${{ github.run_id }}
-          path: .resume-checkpoint/
+          path: resume-checkpoint/
           if-no-files-found: error
           retention-days: 14
 
@@ -106,7 +106,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: search61-resume-checkpoint-${{ github.run_id }}
-          path: .resume-restored/
+          path: resume-restored/
       - name: Verify restored identity, journal and evidence; replay batch idempotently
         shell: bash
         run: |
@@ -117,7 +117,7 @@ jobs:
               aggregate_pairs, append_event, atomic_write_json, hash_manifest,
               load_state, register_batch, verify_batch_manifest, verify_event_chain,
           )
-          root = Path(".resume-restored")
+          root = Path("resume-restored")
           state = load_state(root / "state.json", identity())
           verify_event_chain(root / "events.chain.ndjson", state)
           batch = root / "batches" / "batch-0001"
@@ -135,7 +135,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: search61-resume-restored-${{ github.run_id }}
-          path: .resume-restored/
+          path: resume-restored/
           if-no-files-found: error
           retention-days: 14
 
