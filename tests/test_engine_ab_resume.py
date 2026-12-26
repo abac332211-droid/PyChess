@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools.benchmark_engine_ab_resume import (
+    BASELINE_SHA, CANDIDATE_SHA, UCI_BLOB_SHA, PROTOCOL, REQUIRED_FILES,
+    ResumeError, aggregate_pairs, append_event, atomic_write_json,
+    create_batch_manifest, get_experiment_id, load_state, make_fastchess_stats_config,
+    new_state, pentanomial_llr, quarantine_pair, record_pair_game, register_batch,
+    sha256_bytes, verify_batch_manifest, verify_event_chain,
+)
+
+A, B, C = "a"*64, "b"*64, "c"*64
+
+def identity(mode="fixed_nodes"):
+    return {
+        "baseline_sha":BASELINE_SHA,"candidate_sha":CANDIDATE_SHA,"harness_sha":"1"*40,
+        "baseline_uci_blob_sha":UCI_BLOB_SHA,"candidate_uci_blob_sha":UCI_BLOB_SHA,
+        "shared_uci_sha256":A,"fastchess_version":"fastchess v1.8.3-alpha",
+        "fastchess_binary_sha256":B,"opening_seed":20261225,
+        "opening_sha256":C,"opening_order_sha256":"d"*64,
+        "opening_count":640,"mode":mode,"protocol":copy.deepcopy(PROTOCOL),
+    }
+
+def game(gid, result, label):
+    return {"status":"complete","game_id":gid,"result":result,
+            "evidence":{"pgn_sha256":sha256_bytes((label+"pgn").encode()),
+                        "events_sha256":sha256_bytes((label+"events").encode())}}
+
+def add_pair(state, pair_id, outcomes):
+    opening=sha256_bytes(f"opening-{pair_id}".encode())
+    record_pair_game(state,pair_id,opening,"candidate_white",game(2*pair_id-1,outcomes[0],f"{pair_id}w"))
+    record_pair_game(state,pair_id,opening,"candidate_black",game(2*pair_id,outcomes[1],f"{pair_id}b"))
+
+class IdentityTests(unittest.TestCase):
+    def test_locked_identity_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state=new_state(identity())
+            path=Path(temp)/"state.json"
+            atomic_write_json(path,state)
+            self.assertEqual(load_state(path,identity()),state)
+            self.assertEqual(state["target_pairs"],640)
+            self.assertEqual(get_experiment_id(identity()),state["experiment_id"])
+
+    def test_mismatch_baseline_candidate_uci_seed_or_protocol_fails(self):
+        variants=[]
+        for key,value in (
+            ("baseline_sha","2"*40),("candidate_sha","3"*40),
+            ("candidate_uci_blob_sha","4"*40),("opening_seed",20261214),
+            ("protocol",{**PROTOCOL,"hash_mb":64}),
+        ):
+            changed=identity(); changed[key]=value; variants.append((key,changed))
+        for key,changed in variants:
+            with self.subTest(key=key), self.assertRaises(ResumeError): new_state(changed)
+
+    def test_identity_mode_and_version_are_pinned(self):
+        changed=identity(); changed["mode"]="other"
+        with self.assertRaises(ResumeError): new_state(changed)
+        changed=identity(); changed["fastchess_version"]="fastchess v1.8.2"
+        with self.assertRaises(ResumeError): new_state(changed)
+        self.assertNotEqual(get_experiment_id(identity()),get_experiment_id(identity("fixed_time")))
+
+class EventChainTests(unittest.TestCase):
+    def test_append_and_verify_chain(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"events.ndjson"; state=new_state(identity())
+            append_event(path,state,{"kind":"batch_started"})
+            append_event(path,state,{"kind":"batch_finished"})
+            self.assertEqual(len(verify_event_chain(path,state)),2)
+
+    def test_torn_or_tampered_event_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"events.ndjson"; state=new_state(identity())
+            append_event(path,state,{"kind":"checkpoint"})
+            path.write_bytes(path.read_bytes()+b'{"sequence":2')
+            with self.assertRaises(ResumeError): verify_event_chain(path)
+            raw=json.loads(path.read_text().splitlines()[0]); raw["event"]["kind"]="forged"
+            path.write_text(json.dumps(raw)+"\\n")
+            with self.assertRaises(ResumeError): verify_event_chain(path)
+
+class ManifestTests(unittest.TestCase):
+    def write_batch(self,root):
+        d=root/"batch-0001"; d.mkdir()
+        for name in REQUIRED_FILES: (d/name).write_text("evidence:"+name+"\\n")
+        return d
+
+    def test_manifest_and_batch_registration_are_idempotent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); state=new_state(identity()); d=self.write_batch(root)
+            manifest=create_batch_manifest(d,state["experiment_id"],"batch-0001")
+            self.assertTrue(verify_batch_manifest(d,state["experiment_id"])["complete"])
+            self.assertTrue(register_batch(state,"batch-0001",manifest,"111"))
+            self.assertFalse(register_batch(state,"batch-0001",manifest,"222"))
+            self.assertEqual(len(state["batches"]),1)
+
+    def test_manifest_detects_tamper_missing_and_extra_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); state=new_state(identity()); d=self.write_batch(root)
+            create_batch_manifest(d,state["experiment_id"],"batch-0001")
+            (d/"games.pgn").write_text("tampered")
+            with self.assertRaises(ResumeError): verify_batch_manifest(d,state["experiment_id"])
+            (d/"games.pgn").write_text("evidence:games.pgn\\n")
+            (d/"stderr.txt").unlink()
+            with self.assertRaises(ResumeError): verify_batch_manifest(d,state["experiment_id"])
+            (d/"stderr.txt").write_text("evidence:stderr.txt\\n")
+            (d/"extra.txt").write_text("extra")
+            with self.assertRaises(ResumeError): verify_batch_manifest(d,state["experiment_id"])
+
+    def test_incomplete_evidence_is_marked_and_not_accepted_as_complete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            d=Path(temp)/"batch"; d.mkdir()
+            for name in REQUIRED_FILES[:-1]: (d/name).write_text("x")
+            manifest=create_batch_manifest(d,"e"*64,"batch")
+            self.assertFalse(manifest["complete"])
+            verify_batch_manifest(d,"e"*64,require_complete=False)
+            with self.assertRaises(ResumeError): verify_batch_manifest(d,"e"*64)
+
+    def test_batch_id_reuse_with_changed_manifest_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); state=new_state(identity()); d=self.write_batch(root)
+            first=create_batch_manifest(d,state["experiment_id"],"batch-0001")
+            register_batch(state,"batch-0001",first,"1")
+            (d/"games.pgn").write_text("changed")
+            second=create_batch_manifest(d,state["experiment_id"],"batch-0001")
+            with self.assertRaises(ResumeError): register_batch(state,"batch-0001",second,"2")
+
+class PairLedgerTests(unittest.TestCase):
+    def test_single_finished_leg_is_not_a_pair(self):
+        state=new_state(identity()); opening=sha256_bytes(b"opening")
+        record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
+        result=aggregate_pairs(state)
+        self.assertEqual((result["completed_pairs"],result["games"]),(0,0))
+        self.assertEqual(sum(result["pentanomial_counts"].values()),0)
+
+    def test_exact_game_replay_is_idempotent_conflict_is_rejected(self):
+        state=new_state(identity()); add_pair(state,1,("W","D"))
+        opening=state["pairs"]["1"]["opening_sha256"]
+        self.assertFalse(record_pair_game(state,1,opening,"candidate_white",
+                                           state["pairs"]["1"]["games"]["candidate_white"]))
+        with self.assertRaises(ResumeError):
+            record_pair_game(state,1,opening,"candidate_white",game(1,"L","conflict"))
+
+    def test_duplicate_game_id_and_changed_opening_fail(self):
+        state=new_state(identity()); opening=sha256_bytes(b"opening")
+        record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
+        with self.assertRaises(ResumeError):
+            record_pair_game(state,1,opening,"candidate_black",game(1,"D","duplicate"))
+        with self.assertRaises(ResumeError):
+            record_pair_game(state,1,sha256_bytes(b"other"),"candidate_black",game(2,"D","second"))
+
+    def test_quarantined_pair_blocks_all_statistics(self):
+        state=new_state(identity()); add_pair(state,1,("W","W"))
+        quarantine_pair(state,2,"NDJSON final event truncated",["batch-2"])
+        with self.assertRaises(ResumeError): aggregate_pairs(state)
+
+    def test_pair_ids_must_be_a_contiguous_prefix(self):
+        state=new_state(identity()); add_pair(state,1,("W","D")); add_pair(state,3,("L","D"))
+        with self.assertRaises(ResumeError): aggregate_pairs(state)
+
+class StatisticsTests(unittest.TestCase):
+    def test_all_pentanomial_bins(self):
+        cases={
+            ("L","L"):"LL",("L","D"):"LD",("D","L"):"LD",
+            ("L","W"):"WL_DD",("W","L"):"WL_DD",("D","D"):"WL_DD",
+            ("D","W"):"WD",("W","D"):"WD",("W","W"):"WW",
+        }
+        for outcomes,expected in cases.items():
+            with self.subTest(outcomes=outcomes):
+                state=new_state(identity()); add_pair(state,1,outcomes)
+                self.assertEqual(aggregate_pairs(state)["pentanomial_counts"][expected],1)
+
+    def test_continuous_segmented_and_mid_pair_recovery_are_bit_identical(self):
+        outcomes=[
+            ("W","W"),("D","W"),("L","D"),("W","L"),("D","D"),("L","L"),
+            ("W","D"),("D","L"),("W","W"),("L","W"),("D","D"),("W","L"),
+        ]
+        continuous=new_state(identity())
+        for i,pair in enumerate(outcomes,1): add_pair(continuous,i,pair)
+        segmented=new_state(identity())
+        for i,pair in enumerate(outcomes[:4],1): add_pair(segmented,i,pair)
+        for i,pair in enumerate(outcomes[4:8],5): add_pair(segmented,i,pair)
+        for i,pair in enumerate(outcomes[8:],9): add_pair(segmented,i,pair)
+        recovered=new_state(identity())
+        for i,pair in enumerate(outcomes[:6],1): add_pair(recovered,i,pair)
+        opening=sha256_bytes(b"opening-7")
+        record_pair_game(recovered,7,opening,"candidate_white",game(13,outcomes[6][0],"saved-first-leg"))
+        # Repair the missing color before allowing the scheduler to advance.
+        record_pair_game(recovered,7,opening,"candidate_black",game(14,outcomes[6][1],"recovered-second-leg"))
+        for i,pair in enumerate(outcomes[7:],8): add_pair(recovered,i,pair)
+        a,b,c=map(aggregate_pairs,(continuous,segmented,recovered))
+        keys=("completed_pairs","games","candidate_game_wdl","candidate_color_wdl",
+              "pentanomial_counts","decision","finish_reason","stopping_pair")
+        for key in keys:
+            self.assertEqual(a[key],b[key],key); self.assertEqual(a[key],c[key],key)
+        self.assertEqual(a["log_likelihood_hex"],b["log_likelihood_hex"])
+        self.assertEqual(a["log_likelihood_hex"],c["log_likelihood_hex"])
+
+    def test_exact_regularization_and_unrounded_llr(self):
+        result=pentanomial_llr({"LL":0,"LD":0,"WL_DD":0,"WD":0,"WW":3})
+        self.assertEqual(result["effective_counts"],[0.001,0.001,0.001,0.001,3.0])
+        self.assertEqual(float.fromhex(result["log_likelihood_hex"]),result["log_likelihood"])
+        self.assertNotEqual(result["log_likelihood"],round(result["log_likelihood"],2))
+
+    def test_logistic_pentanomial_decisions_hit_accepted_floors(self):
+        from tools.benchmark_engine_ab import minimum_rounds_for_h0, minimum_rounds_for_h1
+        h0,h1=minimum_rounds_for_h0(max_rounds=640),minimum_rounds_for_h1(max_rounds=640)
+        self.assertEqual((h0,h1),(511,513))
+        self.assertEqual(pentanomial_llr({"LL":h0,"LD":0,"WL_DD":0,"WD":0,"WW":0})["decision"],"h0_accepted")
+        self.assertEqual(pentanomial_llr({"LL":0,"LD":0,"WL_DD":0,"WD":0,"WW":h1})["decision"],"h1_accepted")
+
+    def test_fastchess_config_is_rebuilt_in_baseline_perspective(self):
+        state=new_state(identity()); add_pair(state,1,("W","D"))
+        cfg=make_fastchess_stats_config({"engines":[{"name":"PyChess-candidate"},{"name":"PyChess-baseline"}]},state)
+        stats=cfg["stats"]["PyChess-baseline vs PyChess-candidate"]
+        self.assertEqual((stats["wins"],stats["losses"],stats["draws"]),(0,1,1))
+        self.assertEqual((stats["penta_WD"],stats["penta_LD"]),(0,1))
+        self.assertEqual((stats["penta_WL"],stats["penta_DD"]),(0,0))
+
+if __name__ == "__main__":
+    unittest.main()

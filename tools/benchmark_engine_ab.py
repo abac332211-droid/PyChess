@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import random
+import signal
 import chess
 import os
 import platform
@@ -1175,23 +1176,45 @@ def run_experiment(
     minimum_h1_rounds: int | None = None, minimum_h0_rounds: int | None = None,
 ) -> dict[str, object]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    for filename in ("games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt"):
-        old_file = output_dir / filename
-        if old_file.exists():
-            old_file.unlink()
+    evidence_names = ("games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt")
+    existing = [name for name in evidence_names if (output_dir / name).exists()]
+    if existing:
+        raise FileExistsError(
+            "Refusing to overwrite existing benchmark evidence in "
+            f"{output_dir}: {', '.join(existing)}"
+        )
+
     started = time.monotonic()
     timed_out = False
-    try:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=timeout_seconds,
-            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
-        stdout, stderr, returncode = result.stdout, result.stderr, result.returncode
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        returncode = None
-    (output_dir / "stdout.txt").write_text(stdout, encoding="utf-8")
-    (output_dir / "stderr.txt").write_text(stderr, encoding="utf-8")
+    stdout_path = output_dir / "stdout.txt"
+    stderr_path = output_dir / "stderr.txt"
+    # Stream output to disk while Fastchess is alive. capture_output=True would
+    # lose bytes still buffered in Python if the orchestration process is killed.
+    with stdout_path.open("x", encoding="utf-8") as stdout_file, stderr_path.open(
+        "x", encoding="utf-8"
+    ) as stderr_file:
+        process = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            stdout=stdout_file,
+            stderr=stderr_file,
+            text=True,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        try:
+            returncode = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # Fastchess handles SIGTERM by stopping workers and writing its config.
+            process.send_signal(signal.SIGTERM)
+            try:
+                returncode = process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                returncode = process.wait()
+
+    stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
+    stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
     validation = validate_fastchess_result(
         output_dir, returncode=returncode, stdout=stdout, stderr=stderr,
         minimum_h1_rounds=minimum_h1_rounds, minimum_h0_rounds=minimum_h0_rounds,
