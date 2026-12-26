@@ -212,9 +212,9 @@ def run_probes(
 
     # Case 1: a completed batch/checkpoint exists, but the uploaded root Manifest is absent.
     no_upload = _copy_tree(producer_root, output_root / "case-01-before-upload")
-    (no_upload / ARTIFACT_MANIFEST).unlink()
+    (no_upload / "producer-report.json").unlink()
     cases.append(_expect_reject(
-        "01_batch_complete_before_artifact_upload",
+        "01_batch_complete_before_artifact_upload_missing_producer_commit_record",
         lambda: verify_artifact_manifest(no_upload),
     ))
 
@@ -281,9 +281,7 @@ def run_probes(
         crash_state, 1, order[0], "candidate_black", "batch-crash-probe", "aborted",
         fastchess_game_id=1, reason="SIGTERM after a score-bearing thinking event",
     )
-    _json_write = json.dumps
-    state_bytes = json.dumps(crash_state, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    (crash_batch_dir / "attempt-state.json").write_text(state_bytes, encoding="utf-8")
+    atomic_write_json(crash_batch_dir / "attempt-state.json", crash_state)
     if crash_evidence["finished_games"] != 0 or crash_evidence["aborted_games"] != 1:
         raise ResumeError("Interrupted second leg was counted as a completed game")
     cases.append({
@@ -354,7 +352,6 @@ def run_probes(
     }
     if report["passed_cases"] != 7:
         raise ResumeError("Not all seven crash-window scenarios produced a safe, explicit outcome")
-    _json_write = json.dumps
     (output_root / "crash-window-report.json").write_text(
         json.dumps(report, sort_keys=True, indent=2), encoding="utf-8"
     )
