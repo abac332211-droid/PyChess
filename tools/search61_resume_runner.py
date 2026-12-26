@@ -861,6 +861,8 @@ def consume_cross_run_artifact(
             raise ResumeError(f"Continuous/segmented Fastchess statistics differ: {mismatches}")
 
         rebuilt_stats = make_fastchess_stats_config(actual_config, state)["stats"][candidate_stats]
+        if _stats_projection(rebuilt_stats) != expected_reference_stats:
+            raise ResumeError("Final segmented Fastchess Candidate Stats differ from the continuous reference config")
         final_summary = {
             "producer_run_id": producer_report["producer_run_id"],
             "consumer_run_id": str(run_id),
