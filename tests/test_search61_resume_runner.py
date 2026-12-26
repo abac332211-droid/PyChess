@@ -8,6 +8,20 @@ from tools.search61_resume_runner import plan_next_batch
 
 
 class NextBatchPlanningTests(unittest.TestCase):
+    def test_fastchess_game_colors_map_to_candidate_ledger_slots(self):
+        from tools.search61_resume_runner import _candidate_color_slot
+        white_game = {
+            "white": "PyChess-candidate",
+            "black": "PyChess-baseline",
+        }
+        black_game = {
+            "white": "PyChess-baseline",
+            "black": "PyChess-candidate",
+        }
+        self.assertEqual(_candidate_color_slot(white_game, {"result": "1-0"}), ("candidate_white", "W"))
+        self.assertEqual(_candidate_color_slot(white_game, {"result": "0-1"}), ("candidate_white", "L"))
+        self.assertEqual(_candidate_color_slot(black_game, {"result": "1-0"}), ("candidate_black", "L"))
+        self.assertEqual(_candidate_color_slot(black_game, {"result": "0-1"}), ("candidate_black", "W"))
     def test_empty_trial_starts_at_pair_one_and_keeps_cumulative_round_number(self):
         plan = plan_next_batch(new_state(identity()), batch_pairs=8)
         self.assertEqual(plan, {

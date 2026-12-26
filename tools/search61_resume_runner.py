@@ -311,6 +311,17 @@ def run_fastchess(
     }
 
 
+def _candidate_color_slot(
+    started: dict[str, Any], finished: dict[str, Any],
+) -> tuple[str, str] | None:
+    """Translate Fastchess's physical color into the durable Candidate color slot."""
+    outcome = bench._candidate_game_outcome(started, finished)
+    if outcome is None:
+        return None
+    engine_color, result = outcome
+    return ("candidate_white" if engine_color == "white" else "candidate_black", result)
+
+
 def parse_fastchess_batch(
     batch_dir: Path,
     identity: dict[str, Any],
@@ -406,7 +417,7 @@ def parse_fastchess_batch(
         if outcome_errors:
             raise ResumeError("Final chess outcome validation failed: " + "; ".join(outcome_errors))
 
-        candidate = bench._candidate_game_outcome(start, finish)
+        candidate = _candidate_color_slot(start, finish)
         if candidate is None:
             raise ResumeError(f"Game {gid} cannot be mapped to Candidate perspective")
         color, result = candidate
@@ -417,7 +428,11 @@ def parse_fastchess_batch(
             raise ResumeError(f"Repair game {gid} used Candidate {color}, expected {expected_candidate_color}")
         if pair_override is None and start.get("round") != pair_id:
             raise ResumeError(f"Game {gid} pair round changed unexpectedly")
-        epd = bench._canonical_fastchess_fen(start_fen)
+        # Fastchess's OpeningBook consumes the four EPD identity fields verbatim.
+        # Preserve the EP square exactly as it was supplied in the EPD row.
+        epd = " ".join(start_fen.split()[:4])
+        if len(epd.split()) != 4:
+            raise ResumeError(f"Game {gid} start FEN cannot be reduced to the pinned EPD fields")
         opening_sha = sha256_bytes(epd.encode("utf-8"))
         expected_opening_sha = identity["opening_order"][pair_id - 1]
         if opening_sha != expected_opening_sha:
@@ -453,7 +468,7 @@ def parse_fastchess_batch(
             "status": "aborted" if gid in aborted else "not_finished",
             "fastchess_game_id": gid, "reason": reason,
             "opening_sha256": sha256_bytes(
-                bench._canonical_fastchess_fen(str(start.get("start_fen"))).encode("utf-8")
+                " ".join(str(start.get("start_fen", "")).split()[:4]).encode("utf-8")
             ),
         })
     return {
@@ -643,7 +658,7 @@ def produce_cross_run_artifact(
         if ref_process["returncode"] != 0 or ref_parsed["finished_games"] != 2 or len(ref_parsed["legs"]) != 2:
             raise ResumeError("Continuous Fastchess reference pair did not finish exactly two games")
         _json_write(reference_dir / "validation.json", ref_parsed)
-        ref_manifest = create_batch_manifest(reference_dir, identity["experiment_id"], "batch-reference")
+        ref_manifest = create_batch_manifest(reference_dir, reference_state["experiment_id"], "batch-reference")
         import_verified_batch(reference_state, reference_dir, "batch-reference", run_id, ref_parsed["legs"])
         reference_summary = aggregate_pairs(reference_state)
         _json_write(output_root / "reference-summary.json", reference_summary)
