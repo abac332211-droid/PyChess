@@ -486,18 +486,39 @@ def aggregate_pairs(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def make_fastchess_stats_config(template: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
-    """Rebuild Fastchess's baseline-oriented config stats from complete pairs only."""
+    """Rebuild Fastchess stats exactly in the first configured engine's perspective.
+
+    The runner configures Candidate first. Fastchess saveJson() iterates configured
+    engines in order and stores getStats(first, second), which is Candidate-oriented.
+    """
     result = copy.deepcopy(template)
     summary = aggregate_pairs(state)
-    bins, wdl = summary["pentanomial_counts"], summary["candidate_game_wdl"]
+    bins = summary["pentanomial_counts"]
+    wdl = summary["candidate_game_wdl"]
     pairs = summary["pair_results"]
-    white_black_losses = sum(1 for p in pairs if {p["candidate_white"],p["candidate_black"]} == {"W","L"})
-    draws_draws = sum(1 for p in pairs if p["candidate_white"] == p["candidate_black"] == "D")
-    # Fastchess's stored key is Baseline vs Candidate (second game's order).
-    result["stats"] = {"PyChess-baseline vs PyChess-candidate": {
-        "wins":wdl["losses"],"losses":wdl["wins"],"draws":wdl["draws"],
-        "penta_WW":bins["LL"],"penta_WD":bins["LD"],
-        "penta_WL":white_black_losses,"penta_DD":draws_draws,
-        "penta_LD":bins["WD"],"penta_LL":bins["WW"],
-    }}
+
+    # Fastchess Stats fields are the six distinct outcomes; the LLR combines
+    # penta_WL + penta_DD into its middle (0.5) category.
+    candidate_wl = sum(
+        1 for pair in pairs
+        if {pair["candidate_white"], pair["candidate_black"]} == {"W", "L"}
+    )
+    candidate_dd = sum(
+        1 for pair in pairs
+        if pair["candidate_white"] == "D" and pair["candidate_black"] == "D"
+    )
+    key = "PyChess-candidate vs PyChess-baseline"
+    result["stats"] = {
+        key: {
+            "wins": wdl["wins"],
+            "losses": wdl["losses"],
+            "draws": wdl["draws"],
+            "penta_WW": bins["WW"],
+            "penta_WD": bins["WD"],
+            "penta_WL": candidate_wl,
+            "penta_DD": candidate_dd,
+            "penta_LD": bins["LD"],
+            "penta_LL": bins["LL"],
+        }
+    }
     return result

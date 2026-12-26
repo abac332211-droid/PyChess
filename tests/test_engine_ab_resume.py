@@ -212,13 +212,19 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(pentanomial_llr({"LL":h0,"LD":0,"WL_DD":0,"WD":0,"WW":0})["decision"],"h0_accepted")
         self.assertEqual(pentanomial_llr({"LL":0,"LD":0,"WL_DD":0,"WD":0,"WW":h1})["decision"],"h1_accepted")
 
-    def test_fastchess_config_is_rebuilt_in_baseline_perspective(self):
-        state=new_state(identity()); add_pair(state,1,("W","D"))
-        cfg=make_fastchess_stats_config({"engines":[{"name":"PyChess-candidate"},{"name":"PyChess-baseline"}]},state)
-        stats=cfg["stats"]["PyChess-baseline vs PyChess-candidate"]
-        self.assertEqual((stats["wins"],stats["losses"],stats["draws"]),(0,1,1))
-        self.assertEqual((stats["penta_WD"],stats["penta_LD"]),(0,1))
-        self.assertEqual((stats["penta_WL"],stats["penta_DD"]),(0,0))
+    def test_fastchess_config_is_rebuilt_in_candidate_perspective(self):
+        state = new_state(identity())
+        add_pair(state, 1, ("W", "D"))
+        add_pair(state, 2, ("L", "W"))
+        config = make_fastchess_stats_config({
+            "engines": [{"name": "PyChess-candidate"}, {"name": "PyChess-baseline"}]
+        }, state)
+        entry = config["stats"]["PyChess-candidate vs PyChess-baseline"]
+        self.assertEqual((entry["wins"], entry["losses"], entry["draws"]), (2, 1, 1))
+        self.assertEqual((entry["penta_WW"], entry["penta_WD"]), (0, 1))
+        self.assertEqual((entry["penta_WL"], entry["penta_DD"]), (1, 0))
+        self.assertEqual((entry["penta_LD"], entry["penta_LL"]), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
