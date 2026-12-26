@@ -1287,27 +1287,109 @@ def main():
             page.locator("#depth").select_option("3")
             page.wait_for_timeout(100)
 
-            # Status revalidation must preserve the live legal-move selection.
+            # The reverse-isolation scenario intentionally leaves a custom rook
+            # position. Restore the initial game before asserting e2e4 below.
+            page.locator("#reset-board").click()
+            reset_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert reset_snapshot["mode"] == "play", reset_snapshot
+            assert reset_snapshot["fen"] == START_FEN, reset_snapshot
+            assert reset_snapshot["history"] == [], reset_snapshot
+            assert not reset_snapshot["playHistoryUnavailable"], reset_snapshot
+            assert reset_snapshot["gameStatus"] is None, reset_snapshot
+
+            # Hold status revalidation only after the browser has actually issued
+            # the request and the server has returned its HTTP response. Recording
+            # request-start separately prevents a missing request from being
+            # misreported as a server response timeout.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__delayNextStatus = true;
+              window.__statusRequestStarted = false;
               window.__statusResponseCaptured = false;
               window.__statusResponseReturned = false;
+              window.__statusResponseStatus = null;
+              window.__statusResponseError = null;
               window.__releaseDelayedStatus = null;
               window.fetch = async (...args) => {
-                const response = await originalFetch(...args);
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
-                if (url === '/api/status' && window.__delayNextStatus) {
-                  window.__delayNextStatus = false;
-                  window.__statusResponseCaptured = true;
-                  await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
-                  window.__statusResponseReturned = true;
+                if (url !== '/api/status' || !window.__delayNextStatus) {
+                  return originalFetch(...args);
                 }
+                window.__delayNextStatus = false;
+                window.__statusRequestStarted = true;
+                let response;
+                try {
+                  response = await originalFetch(...args);
+                } catch (error) {
+                  window.__statusResponseError = String(error);
+                  throw error;
+                }
+                window.__statusResponseStatus = {
+                  status: response.status, ok: response.ok
+                };
+                window.__statusResponseCaptured = true;
+                await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
+                window.__statusResponseReturned = true;
                 return response;
               };
             }""")
-            # Do not return this async operation from page.evaluate: Playwright would\n            # await it, while this test deliberately holds its fetch response until\n            # after the selection assertions below, creating a deterministic deadlock.\n            page.evaluate("() => { void window.__PYCHESS_TEST__.refreshStatus(); }")
-            page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
+            status_before = page.evaluate("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return {
+                mode: s.mode, fen: s.fen, history: s.history,
+                playHistoryUnavailable: s.playHistoryUnavailable,
+                gameStatus: s.gameStatus
+              };
+            }""")
+            assert status_before["mode"] == "play", status_before
+            assert isinstance(status_before["history"], list), status_before
+            assert not status_before["playHistoryUnavailable"], status_before
+            assert status_before["gameStatus"] is None, status_before
+
+            # Do not return this async operation from page.evaluate: Playwright
+            # would await it, while this test deliberately holds its response
+            # until after the selected-piece assertions below.
+            page.evaluate("() => { void window.__PYCHESS_TEST__.refreshStatus(); }")
+            try:
+                page.wait_for_function(
+                    "() => window.__statusRequestStarted === true", timeout=15000
+                )
+            except Exception as error:
+                diagnostics = page.evaluate("""() => ({
+                  requestStarted: window.__statusRequestStarted,
+                  responseCaptured: window.__statusResponseCaptured,
+                  responseError: window.__statusResponseError,
+                  snapshot: window.__PYCHESS_TEST__.snapshot()
+                })""")
+                raise AssertionError(
+                    "The status revalidation path did not issue /api/status: " +
+                    json.dumps(diagnostics, ensure_ascii=False)
+                ) from error
+            try:
+                page.wait_for_function(
+                    "() => window.__statusResponseCaptured === true || " +
+                    "window.__statusResponseError !== null",
+                    timeout=15000,
+                )
+            except Exception as error:
+                diagnostics = page.evaluate("""() => ({
+                  requestStarted: window.__statusRequestStarted,
+                  responseCaptured: window.__statusResponseCaptured,
+                  responseReturned: window.__statusResponseReturned,
+                  responseStatus: window.__statusResponseStatus,
+                  responseError: window.__statusResponseError,
+                  snapshot: window.__PYCHESS_TEST__.snapshot()
+                })""")
+                raise AssertionError(
+                    "The /api/status request started but no HTTP response was captured: " +
+                    json.dumps(diagnostics, ensure_ascii=False)
+                ) from error
+            status_response = page.evaluate("""() => ({
+              status: window.__statusResponseStatus,
+              error: window.__statusResponseError
+            })""")
+            assert status_response["error"] is None, status_response
+            assert status_response["status"] == {"status": 200, "ok": True}, status_response
             page.locator("#sq-e2").click()
             page.wait_for_function(
                 "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
@@ -1325,7 +1407,9 @@ def main():
             assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
             assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             evidence["status_revalidation_preserves_selected_piece_moves"] = {
-                "held_status_request": True,
+                "http_request_issued": True,
+                "http_status": status_response["status"]["status"],
+                "held_status_response": True,
                 "legal_move_after_status_response": "e2e4",
                 "selected_move_preserved": True,
             }
