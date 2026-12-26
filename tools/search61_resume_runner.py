@@ -241,6 +241,7 @@ def run_fastchess(
     *,
     stop_after_finished: int | None = None,
     timeout_seconds: int = 1200,
+    allow_nonzero: bool = False,
 ) -> dict[str, Any]:
     output_dir = Path(output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):
@@ -293,7 +294,7 @@ def run_fastchess(
     stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
     if timed_out:
         raise ResumeError("Fastchess batch timed out; raw evidence is retained but not accepted")
-    if stop_after_finished is None and returncode != 0:
+    if stop_after_finished is None and returncode != 0 and not allow_nonzero:
         raise ResumeError(f"Fastchess exited with {returncode}; raw evidence is retained")
     if stop_after_finished is not None and not interrupted_intentionally:
         raise ResumeError("Fastchess exited before reaching the intentional interruption point")
@@ -580,6 +581,9 @@ def _make_batch(
     rounds: int = 1, games: int = 2, reverse: bool = False,
     sprt_enabled: bool = True, random_openings: bool = True,
     stop_after_finished: int | None = None,
+    pair_override: int | None = None,
+    expected_candidate_color: str | None = None,
+    allow_nonzero: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     config = _base_config(
         state=state, baseline_dir=baseline_dir, candidate_dir=candidate_dir,
@@ -589,12 +593,12 @@ def _make_batch(
     )
     process_result = run_fastchess(
         binary, config, batch_dir, stop_after_finished=stop_after_finished,
-        timeout_seconds=1800,
+        timeout_seconds=1800, allow_nonzero=allow_nonzero,
     )
     parsed = parse_fastchess_batch(
         batch_dir, state["identity"],
-        pair_override=(1 if games == 1 else None),
-        expected_candidate_color=("black" if reverse and games == 1 else "white" if games == 1 else None),
+        pair_override=(pair_override if pair_override is not None else (1 if games == 1 else None)),
+        expected_candidate_color=(expected_candidate_color if expected_candidate_color is not None else ("black" if reverse and games == 1 else "white" if games == 1 else None)),
     )
     if stop_after_finished is not None and parsed["finished_games"] != stop_after_finished:
         raise ResumeError("Intentional interruption did not stop at the exact requested completed-game count")
@@ -910,6 +914,122 @@ def negative_artifact_checks(root: Path) -> dict[str, bool]:
         else:
             raise ResumeError("Tampered batch evidence was not rejected")
     return checks
+
+
+def plan_next_batch(state: dict[str, Any], batch_pairs: int = 20) -> dict[str, int] | None:
+    """Choose the next cumulative Fastchess round window from the durable pair ledger."""
+    if isinstance(batch_pairs, bool) or not isinstance(batch_pairs, int) or not 1 <= batch_pairs <= 640:
+        raise ResumeError("Batch size must be an integer in [1, 640]")
+    summary = aggregate_pairs(state)
+    for key, pair in state["pairs"].items():
+        if pair.get("status") in ("partial", "ambiguous"):
+            raise ResumeError(f"Pair {key} must be repaired or quarantined before scheduling a new batch")
+    if summary["decision"] != "inconclusive" or summary["completed_pairs"] >= 640:
+        return None
+    start_pair = summary["completed_pairs"] + 1
+    end_pair = min(640, start_pair + batch_pairs - 1)
+    return {
+        "start_pair": start_pair,
+        "end_pair": end_pair,
+        # Fastchess -config starts its scheduler at initial_matchcount/games + 1.
+        # rounds is the cumulative ending round, not this batch's delta.
+        "fastchess_rounds": end_pair,
+        "new_pairs": end_pair - start_pair + 1,
+        "expected_new_games": 2 * (end_pair - start_pair + 1),
+    }
+
+
+def repair_partial_pair(
+    *,
+    binary: Path, state: dict[str, Any], state_path: Path, chain: Path,
+    root: Path, opening_lines: list[str], baseline_dir: Path, candidate_dir: Path,
+    run_id: str, pair_id: int | None = None,
+) -> dict[str, Any]:
+    """Run only the missing color leg for the final partial pair; never replay its saved leg."""
+    partial = [
+        (int(key), pair) for key, pair in state["pairs"].items()
+        if pair.get("status") == "partial"
+    ]
+    ambiguous = [
+        key for key, pair in state["pairs"].items()
+        if pair.get("status") == "ambiguous"
+    ]
+    if ambiguous:
+        raise ResumeError(f"Quarantined pairs block repair: {ambiguous}")
+    if len(partial) != 1:
+        raise ResumeError("Repair requires exactly one incomplete pair")
+    actual_pair_id, pair = partial[0]
+    if pair_id is not None and pair_id != actual_pair_id:
+        raise ResumeError("Requested repair pair differs from the durable partial pair")
+    missing_colors = set(("candidate_white", "candidate_black")) - set(pair["games"])
+    if len(missing_colors) != 1:
+        raise ResumeError("Partial pair does not have exactly one missing color")
+    missing_color = next(iter(missing_colors))
+    if len(opening_lines) != 640:
+        raise ResumeError("Repair opening suite must contain the pinned 640 positions")
+    order_lines = fastchess_opening_order(opening_lines, OPENING_SEED)
+    repair_opening = Path(root) / f"repair-pair-{actual_pair_id:04d}.epd"
+    repair_opening.parent.mkdir(parents=True, exist_ok=True)
+    repair_opening.write_text(order_lines[actual_pair_id - 1] + "\n", encoding="utf-8")
+    batch_id = f"batch-repair-{actual_pair_id:04d}-{len(state['batches']) + 1:04d}"
+    batch_dir = Path(root) / "batches" / batch_id
+    process_state = new_state(state["identity"])
+    process_result, parsed = _make_batch(
+        binary=binary, state=process_state, batch_dir=batch_dir,
+        batch_id=batch_id, baseline_dir=baseline_dir, candidate_dir=candidate_dir,
+        opening_file=repair_opening, rounds=1, games=1,
+        reverse=(missing_color == "candidate_black"),
+        sprt_enabled=False, random_openings=False,
+        pair_override=actual_pair_id, expected_candidate_color=missing_color,
+    )
+    if process_result["returncode"] != 0 or parsed["started_games"] != 1 or parsed["finished_games"] != 1:
+        raise ResumeError("Repair did not finish exactly one missing color game")
+    if len(parsed["legs"]) != 1 or parsed["legs"][0]["candidate_color"] != missing_color:
+        raise ResumeError("Repair batch contains a game outside the missing color leg")
+    manifest = _batch_commit(state, batch_dir, batch_id, run_id, parsed)
+    _record_batch_event(state, chain, state_path, batch_id, manifest)
+    summary = aggregate_pairs(state)
+    if summary["completed_pairs"] != state["completed_pairs"]:
+        raise ResumeError("Repair changed the pair count inconsistently")
+    return {"batch_id": batch_id, "manifest": manifest, "summary": summary}
+
+
+def run_next_fastchess_batch(
+    *,
+    binary: Path, state: dict[str, Any], state_path: Path, chain: Path,
+    root: Path, openings_file: Path, baseline_dir: Path, candidate_dir: Path,
+    run_id: str, batch_pairs: int = 20,
+) -> dict[str, Any] | None:
+    """Run the next bounded batch from saved config stats and the exact opening offset."""
+    plan = plan_next_batch(state, batch_pairs)
+    if plan is None:
+        return None
+    batch_id = f"batch-{plan['start_pair']:04d}-{plan['end_pair']:04d}"
+    batch_dir = Path(root) / "batches" / batch_id
+    process_result, parsed = _make_batch(
+        binary=binary, state=state, batch_dir=batch_dir,
+        batch_id=batch_id, baseline_dir=baseline_dir, candidate_dir=candidate_dir,
+        opening_file=openings_file, rounds=plan["fastchess_rounds"], games=2,
+        allow_nonzero=True,
+    )
+    returned_pairs = sorted({leg["pair_id"] for leg in parsed["legs"]})
+    expected_pairs = list(range(plan["start_pair"], plan["end_pair"] + 1))
+    if process_result["returncode"] == 0:
+        if returned_pairs != expected_pairs or parsed["finished_games"] != plan["expected_new_games"]:
+            raise ResumeError("Fastchess normal exit did not produce the exact planned new pair window")
+    elif not parsed["legs"] and not parsed["attempts"]:
+        raise ResumeError("Interrupted batch contains no completed or attempted game evidence")
+    manifest = _batch_commit(state, batch_dir, batch_id, run_id, parsed)
+    _record_batch_event(state, chain, state_path, batch_id, manifest)
+    summary = aggregate_pairs(state)
+    return {
+        "plan": plan,
+        "batch_id": batch_id,
+        "manifest": manifest,
+        "process": process_result,
+        "summary": summary,
+        "interrupted": process_result["returncode"] != 0,
+    }
 
 
 def _parser() -> argparse.ArgumentParser:
