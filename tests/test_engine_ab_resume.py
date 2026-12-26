@@ -9,7 +9,7 @@ import unittest
 from tools.benchmark_engine_ab_resume import (
     BASELINE_SHA, CANDIDATE_SHA, UCI_BLOB_SHA, PROTOCOL, REQUIRED_FILES, fastchess_opening_order, build_experiment_identity,
     ResumeError, aggregate_pairs, append_event, atomic_write_json,
-    create_batch_manifest, get_experiment_id, load_state, make_fastchess_stats_config,
+    create_batch_manifest, get_experiment_id, hash_manifest, load_state, make_fastchess_stats_config,
     new_state, pentanomial_llr, quarantine_pair, record_pair_game, record_pair_attempt, register_batch, reconcile_event_chain,
     sha256_bytes, verify_batch_manifest, verify_event_chain,
 )
@@ -45,10 +45,12 @@ def ensure_fixture_batch(state):
         register_batch(state, "batch-fixture", manifest, "unit-test")
 
 
-def game(gid, result, label):
+def game(state, gid, result, label):
     manifest = dict(FIXTURE_MANIFEST)
     # The digest is deterministic and matches the manifest registered by ensure_fixture_batch.
-    manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    manifest["experiment_id"] = state["experiment_id"]
+    # The digest is identical to the manifest registered by ensure_fixture_batch.
+    manifest_sha = hash_manifest(manifest)
     return {
         "status":"complete",
         "game_id":gid,
@@ -58,7 +60,7 @@ def game(gid, result, label):
         "evidence":{
             "pgn_sha256":sha256_bytes((label+"pgn").encode()),
             "events_sha256":sha256_bytes((label+"events").encode()),
-            "manifest_sha256":sha256_bytes(manifest_bytes),
+            "manifest_sha256":manifest_sha,
         },
     }
 
@@ -66,8 +68,8 @@ def game(gid, result, label):
 def add_pair(state, pair_id, outcomes):
     ensure_fixture_batch(state)
     opening=state["identity"]["opening_order"][pair_id-1]
-    record_pair_game(state,pair_id,opening,"candidate_white",game(2*pair_id-1,outcomes[0],f"{pair_id}w"))
-    record_pair_game(state,pair_id,opening,"candidate_black",game(2*pair_id,outcomes[1],f"{pair_id}b"))
+    record_pair_game(state,pair_id,opening,"candidate_white",game(state,2*pair_id-1,outcomes[0],f"{pair_id}w"))
+    record_pair_game(state,pair_id,opening,"candidate_black",game(state,2*pair_id,outcomes[1],f"{pair_id}b"))
 
 class IdentityTests(unittest.TestCase):
     def test_build_experiment_identity_pins_binary_overlay_and_randomized_opening_order(self):
@@ -284,7 +286,7 @@ class PairLedgerTests(unittest.TestCase):
 
     def test_single_finished_leg_is_not_a_pair(self):
         state=new_state(identity()); ensure_fixture_batch(state); opening=state["identity"]["opening_order"][0]
-        record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
+        record_pair_game(state,1,opening,"candidate_white",game(state,1,"W","first"))
         result=aggregate_pairs(state)
         self.assertEqual((result["completed_pairs"],result["games"]),(0,0))
         self.assertEqual(sum(result["pentanomial_counts"].values()),0)
@@ -295,15 +297,15 @@ class PairLedgerTests(unittest.TestCase):
         self.assertFalse(record_pair_game(state,1,opening,"candidate_white",
                                            state["pairs"]["1"]["games"]["candidate_white"]))
         with self.assertRaises(ResumeError):
-            record_pair_game(state,1,opening,"candidate_white",game(1,"L","conflict"))
+            record_pair_game(state,1,opening,"candidate_white",game(state,1,"L","conflict"))
 
     def test_duplicate_game_id_and_changed_opening_fail(self):
         state=new_state(identity()); ensure_fixture_batch(state); opening=state["identity"]["opening_order"][0]
-        record_pair_game(state,1,opening,"candidate_white",game(1,"W","first"))
+        record_pair_game(state,1,opening,"candidate_white",game(state,1,"W","first"))
         with self.assertRaises(ResumeError):
-            record_pair_game(state,1,opening,"candidate_black",game(1,"D","duplicate"))
+            record_pair_game(state,1,opening,"candidate_black",game(state,1,"D","duplicate"))
         with self.assertRaises(ResumeError):
-            record_pair_game(state,1,sha256_bytes(b"other"),"candidate_black",game(2,"D","second"))
+            record_pair_game(state,1,sha256_bytes(b"other"),"candidate_black",game(state,2,"D","second"))
 
     def test_quarantined_pair_blocks_all_statistics(self):
         state=new_state(identity()); add_pair(state,1,("W","W"))
@@ -340,9 +342,9 @@ class StatisticsTests(unittest.TestCase):
         recovered=new_state(identity())
         for i,pair in enumerate(outcomes[:6],1): add_pair(recovered,i,pair)
         opening=recovered["identity"]["opening_order"][6]
-        record_pair_game(recovered,7,opening,"candidate_white",game(13,outcomes[6][0],"saved-first-leg"))
+        record_pair_game(recovered,7,opening,"candidate_white",game(recovered,13,outcomes[6][0],"saved-first-leg"))
         # Repair the missing color before allowing the scheduler to advance.
-        record_pair_game(recovered,7,opening,"candidate_black",game(14,outcomes[6][1],"recovered-second-leg"))
+        record_pair_game(recovered,7,opening,"candidate_black",game(recovered,14,outcomes[6][1],"recovered-second-leg"))
         for i,pair in enumerate(outcomes[7:],8): add_pair(recovered,i,pair)
         a,b,c=map(aggregate_pairs,(continuous,segmented,recovered))
         keys=("completed_pairs","games","candidate_game_wdl","candidate_color_wdl",
