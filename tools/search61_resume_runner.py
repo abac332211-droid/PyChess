@@ -827,6 +827,8 @@ def consume_cross_run_artifact(
             batch_id=repair_id, baseline_dir=baseline_dir, candidate_dir=candidate_dir,
             opening_file=repair_opening, rounds=1, games=1,
             reverse=True, sprt_enabled=False, random_openings=False,
+            pair_override=actual_pair_id,
+            expected_candidate_color="candidate_black",
         )
         if process_result["returncode"] != 0 or repair_parsed["finished_games"] != 1:
             raise ResumeError("Consumer did not complete exactly one missing Candidate-Black game")
