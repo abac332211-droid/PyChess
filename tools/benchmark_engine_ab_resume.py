@@ -254,7 +254,12 @@ def load_state(path: Path, expected_identity: dict[str, Any] | None = None) -> d
         raise ResumeError("Malformed target pair count or pair ledger")
     if not isinstance(state.get("batches"), list) or not isinstance(state.get("quarantined_pairs"), dict):
         raise ResumeError("Malformed batch or quarantine ledger")
+    stored_completed = state.get("completed_pairs")
+    stored_last = state.get("last_completed_pair_id")
+    _validate_pair_ledger(state)
     _refresh_pair_counters(state)
+    if stored_completed != state["completed_pairs"] or stored_last != state["last_completed_pair_id"]:
+        raise ResumeError("Persisted pair counters disagree with the pair ledger")
     return state
 
 
@@ -282,6 +287,39 @@ def verify_event_chain(path: Path, state: dict[str, Any] | None = None) -> list[
         tip = entries[-1]["sha256"] if entries else ZERO_HASH
         if state.get("event_chain_count") != len(entries) or state.get("event_chain_tip") != tip:
             raise ResumeError("Event-chain tail differs from persisted state checkpoint")
+    return entries
+
+
+def reconcile_event_chain(path: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Accept only a hash-valid journal tail whose commits are already in the state.
+
+    The batch state is atomically persisted before its batch_committed journal event.
+    Therefore a journal that is one event ahead can be reconciled without losing
+    evidence, provided every extra event references an identical registered Manifest.
+    """
+    entries = verify_event_chain(path)
+    checkpoint_count = state.get("event_chain_count")
+    checkpoint_tip = state.get("event_chain_tip")
+    if isinstance(checkpoint_count, bool) or not isinstance(checkpoint_count, int) or checkpoint_count < 0:
+        raise ResumeError("Invalid persisted event-chain count")
+    if checkpoint_count > len(entries):
+        raise ResumeError("Persisted state points beyond the durable event journal")
+    prior_tip = entries[checkpoint_count - 1]["sha256"] if checkpoint_count else ZERO_HASH
+    if prior_tip != checkpoint_tip:
+        raise ResumeError("Persisted event-chain checkpoint is not a prefix of the durable journal")
+    batches = {item["batch_id"]: item["manifest_sha256"] for item in state["batches"]}
+    for record in entries[checkpoint_count:]:
+        event = record["event"]
+        if not isinstance(event, dict) or event.get("kind") != "batch_committed":
+            raise ResumeError("Uncheckpointed event is not a reconcilable batch commit")
+        batch_id = event.get("batch_id")
+        digest = event.get("manifest_sha256")
+        if not isinstance(batch_id, str) or batches.get(batch_id) != digest:
+            raise ResumeError("Uncheckpointed batch event does not match a registered Manifest")
+        if event.get("completed_pairs") != state.get("completed_pairs"):
+            raise ResumeError("Uncheckpointed batch event completion count conflicts with state")
+    state["event_chain_count"] = len(entries)
+    state["event_chain_tip"] = entries[-1]["sha256"] if entries else ZERO_HASH
     return entries
 
 
@@ -389,6 +427,99 @@ def register_batch(state: dict[str, Any], batch_id: str, manifest: dict[str, Any
     return True
 
 
+def _validate_pair_ledger(state: dict[str, Any]) -> None:
+    """Validate the persisted pair ledger before trusting counters or statistics."""
+    pairs = state.get("pairs")
+    batches = state.get("batches")
+    quarantined = state.get("quarantined_pairs")
+    if not isinstance(pairs, dict) or not isinstance(batches, list) or not isinstance(quarantined, dict):
+        raise ResumeError("Malformed pair, batch, or quarantine ledger")
+    batch_hashes = {}
+    for batch in batches:
+        if not isinstance(batch, dict):
+            raise ResumeError("Malformed batch ledger entry")
+        batch_id = batch.get("batch_id")
+        digest = batch.get("manifest_sha256")
+        if not isinstance(batch_id, str) or not batch_id or batch_id in batch_hashes:
+            raise ResumeError("Missing or duplicate batch ID in batch ledger")
+        _hex(digest, 64, "batch manifest SHA256")
+        batch_hashes[batch_id] = digest
+
+    seen_game_ids: set[int] = set()
+    seen_fastchess_ids: set[tuple[str, int]] = set()
+    ambiguous = set()
+    for key, pair in pairs.items():
+        try:
+            pair_id = int(key)
+        except (TypeError, ValueError) as exc:
+            raise ResumeError(f"Invalid pair ledger key: {key!r}") from exc
+        if str(pair_id) != key or not 1 <= pair_id <= 640 or not isinstance(pair, dict):
+            raise ResumeError(f"Invalid pair ledger record: {key!r}")
+        if pair.get("pair_id") != pair_id:
+            raise ResumeError(f"Pair key/record ID mismatch for pair {pair_id}")
+        status = pair.get("status")
+        if status not in ("partial", "complete", "ambiguous"):
+            raise ResumeError(f"Invalid status for pair {pair_id}")
+        games = pair.get("games")
+        if not isinstance(games, dict) or not set(games).issubset(COLORS):
+            raise ResumeError(f"Malformed game legs for pair {pair_id}")
+        if status == "complete" and set(games) != set(COLORS):
+            raise ResumeError(f"Pair {pair_id} marked complete without both colors")
+        if status == "partial" and set(games) == set(COLORS):
+            raise ResumeError(f"Pair {pair_id} contains both games but is not complete")
+        if status == "ambiguous":
+            ambiguous.add(key)
+        attempts = pair.get("attempts")
+        if not isinstance(attempts, list):
+            raise ResumeError(f"Pair {pair_id} attempts must be a list")
+        opening = pair.get("opening_sha256")
+        if games:
+            _hex(opening, 64, f"pair {pair_id} opening SHA256")
+            if opening != state["identity"]["opening_order"][pair_id - 1]:
+                raise ResumeError(f"Pair {pair_id} opening differs from the pinned order")
+        for color, game in games.items():
+            if not isinstance(game, dict) or game.get("status") != "complete":
+                raise ResumeError(f"Pair {pair_id} contains a non-complete result leg")
+            expected_id = 2 * pair_id - 1 if color == "candidate_white" else 2 * pair_id
+            if isinstance(game.get("game_id"), bool) or game.get("game_id") != expected_id:
+                raise ResumeError(f"Pair {pair_id} has an incorrect canonical game ID")
+            if expected_id in seen_game_ids:
+                raise ResumeError(f"Duplicate canonical game ID {expected_id}")
+            seen_game_ids.add(expected_id)
+            if game.get("result") not in ("W", "D", "L"):
+                raise ResumeError(f"Pair {pair_id} has an invalid Candidate result")
+            batch_id = game.get("batch_id")
+            if not isinstance(batch_id, str) or batch_id not in batch_hashes:
+                raise ResumeError(f"Pair {pair_id} references an unregistered batch")
+            local_id = game.get("fastchess_game_id")
+            if isinstance(local_id, bool) or not isinstance(local_id, int) or local_id < 1:
+                raise ResumeError(f"Pair {pair_id} has an invalid Fastchess game ID")
+            local_key = (batch_id, local_id)
+            if local_key in seen_fastchess_ids:
+                raise ResumeError(f"Duplicate batch-local Fastchess game ID {local_key}")
+            seen_fastchess_ids.add(local_key)
+            evidence = game.get("evidence")
+            if not isinstance(evidence, dict):
+                raise ResumeError(f"Pair {pair_id} game lacks evidence hashes")
+            for field in ("pgn_sha256", "events_sha256", "manifest_sha256"):
+                _hex(evidence.get(field), 64, f"pair {pair_id} {field}")
+            if evidence["manifest_sha256"] != batch_hashes[batch_id]:
+                raise ResumeError(f"Pair {pair_id} evidence manifest does not match its batch ledger")
+    if set(quarantined) != ambiguous:
+        raise ResumeError("Quarantine ledger does not match ambiguous pair records")
+    ordered_ids = sorted(int(key) for key in pairs)
+    for expected, pair_id in enumerate(ordered_ids, start=1):
+        if pair_id != expected:
+            raise ResumeError(f"Pair ledger has a gap before pair {pair_id}")
+    if ordered_ids:
+        partial_ids = [
+            pair_id for pair_id in ordered_ids
+            if pairs[str(pair_id)].get("status") in ("partial", "ambiguous")
+        ]
+        if partial_ids and partial_ids != [ordered_ids[-1]]:
+            raise ResumeError("An incomplete or ambiguous pair is not the final recorded pair")
+
+
 def _refresh_pair_counters(state: dict[str, Any]) -> None:
     complete = sorted(
         int(key) for key, pair in state.get("pairs", {}).items()
@@ -396,6 +527,46 @@ def _refresh_pair_counters(state: dict[str, Any]) -> None:
     )
     state["completed_pairs"] = len(complete)
     state["last_completed_pair_id"] = complete[-1] if complete else None
+
+
+def record_pair_attempt(
+    state: dict[str, Any], pair_id: int, opening_sha: str, color: str,
+    batch_id: str, status: str, *, fastchess_game_id: int | None = None,
+    reason: str | None = None,
+) -> bool:
+    """Record an attempted/aborted game without making it a statistical result."""
+    if isinstance(pair_id, bool) or not isinstance(pair_id, int) or not 1 <= pair_id <= 640:
+        raise ResumeError("Pair ID must be in [1, 640]")
+    _hex(opening_sha, 64, "opening SHA256")
+    if opening_sha != state["identity"]["opening_order"][pair_id - 1]:
+        raise ResumeError("Attempt opening differs from the pinned Fastchess order")
+    if color not in COLORS or not isinstance(batch_id, str) or not batch_id:
+        raise ResumeError("Attempt must identify a candidate color and batch")
+    if status not in ("started", "aborted", "not_finished", "rejected"):
+        raise ResumeError("Unknown pair-attempt status")
+    if fastchess_game_id is not None and (
+        isinstance(fastchess_game_id, bool) or not isinstance(fastchess_game_id, int) or fastchess_game_id < 1
+    ):
+        raise ResumeError("Attempt Fastchess game ID must be a positive integer")
+    if reason is not None and not isinstance(reason, str):
+        raise ResumeError("Attempt reason must be a string or null")
+    key = str(pair_id)
+    pair = state["pairs"].setdefault(key, {
+        "pair_id": pair_id, "opening_sha256": opening_sha,
+        "games": {}, "status": "partial", "attempts": [],
+    })
+    if pair.get("status") in ("complete", "ambiguous"):
+        raise ResumeError(f"Pair {pair_id} is complete or quarantined")
+    if pair.get("opening_sha256") != opening_sha:
+        raise ResumeError(f"Pair {pair_id} opening identity changed")
+    attempt = {
+        "batch_id": batch_id, "color": color, "status": status,
+        "fastchess_game_id": fastchess_game_id, "reason": reason,
+    }
+    if attempt in pair["attempts"]:
+        return False
+    pair["attempts"].append(attempt)
+    return True
 
 
 def record_pair_game(state: dict[str, Any], pair_id: int, opening_sha: str, color: str, game: dict[str, Any]) -> bool:
@@ -446,6 +617,42 @@ def record_pair_game(state: dict[str, Any], pair_id: int, opening_sha: str, colo
     pair["status"] = "complete" if set(pair["games"]) == set(COLORS) else "partial"
     _refresh_pair_counters(state)
     return True
+
+
+def import_verified_batch(
+    state: dict[str, Any], batch_dir: Path, batch_id: str, run_id: str,
+    game_legs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Import validated actual Fastchess legs only after the raw batch Manifest verifies."""
+    manifest = verify_batch_manifest(batch_dir, state["experiment_id"])
+    if manifest.get("batch_id") != batch_id:
+        raise ResumeError("Imported batch ID does not match its Manifest")
+    manifest_digest = hash_manifest(manifest)
+    if not register_batch(state, batch_id, manifest, run_id):
+        registered = next(item for item in state["batches"] if item["batch_id"] == batch_id)
+        if registered["manifest_sha256"] != manifest_digest:
+            raise ResumeError("Idempotent batch registration conflict")
+    files = manifest["files"]
+    for leg in game_legs:
+        evidence = {
+            "pgn_sha256": files["games.pgn"]["sha256"],
+            "events_sha256": files["events.ndjson"]["sha256"],
+            "manifest_sha256": manifest_digest,
+        }
+        game = {
+            "status": "complete",
+            "game_id": leg["canonical_game_id"],
+            "fastchess_game_id": leg["fastchess_game_id"],
+            "batch_id": batch_id,
+            "result": leg["candidate_result"],
+            "evidence": evidence,
+        }
+        record_pair_game(
+            state, leg["pair_id"], leg["opening_sha256"], leg["candidate_color"], game
+        )
+    _refresh_pair_counters(state)
+    _validate_pair_ledger(state)
+    return manifest
 
 
 def quarantine_pair(state: dict[str, Any], pair_id: int, reason: str, evidence_refs: list[str] | None = None) -> None:
