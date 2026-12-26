@@ -34,6 +34,7 @@ from tools.benchmark_engine_ab import (
     validate_replayed_game_outcome,
     validate_fastchess_result,
     validate_sha,
+    run_experiment,
 )
 
 
@@ -1026,3 +1027,52 @@ class TestEngineABBenchmark(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestRunExperimentEvidenceProtection(unittest.TestCase):
+    def test_existing_evidence_is_never_deleted_or_overwritten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            evidence = {
+                "games.pgn": b"prior-pgn",
+                "events.ndjson": b"prior-events",
+                "fastchess.log": b"prior-log",
+                "stdout.txt": b"prior-stdout",
+                "stderr.txt": b"prior-stderr",
+            }
+            for name, payload in evidence.items():
+                (output_dir / name).write_bytes(payload)
+            from unittest.mock import patch
+            with patch("tools.benchmark_engine_ab.subprocess.Popen") as popen:
+                with self.assertRaises(FileExistsError):
+                    run_experiment(["unused-fastchess"], output_dir, 1)
+                popen.assert_not_called()
+            for name, payload in evidence.items():
+                self.assertEqual((output_dir / name).read_bytes(), payload, name)
+
+    def test_stdout_and_stderr_are_streamed_to_durable_files(self):
+        from unittest.mock import patch
+
+        class FakeProcess:
+            def __init__(self, stdout, stderr):
+                stdout.write("fastchess stdout\\n")
+                stderr.write("fastchess stderr\\n")
+
+            def wait(self, timeout=None):
+                return 0
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            with patch(
+                "tools.benchmark_engine_ab.subprocess.Popen",
+                side_effect=lambda *args, **kwargs: FakeProcess(kwargs["stdout"], kwargs["stderr"]),
+            ), patch(
+                "tools.benchmark_engine_ab.validate_fastchess_result",
+                return_value={"sprt": {}, "rounds_completed": 0},
+            ):
+                result = run_experiment(["fake-fastchess"], output_dir, 5)
+            self.assertEqual(result["returncode"], 0)
+            self.assertEqual((output_dir / "stdout.txt").read_text(), "fastchess stdout\\n")
+            self.assertEqual((output_dir / "stderr.txt").read_text(), "fastchess stderr\\n")
+

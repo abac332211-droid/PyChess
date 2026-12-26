@@ -44,3 +44,17 @@ The dedicated `.github/workflows/search-61-strength-ab.yml` workflow is manual-o
 Those earlier attempts exposed an execution-capacity blocker: Fixed Nodes reached its 9,000-second per-mode timeout after only 6–8 completed color-swapped opening pairs. Fixed Time stopped after 5–16 pairs when Fastchess emitted `No info line available to extract score from engine PyChess-baseline`. These are invalid/incomplete measurements, not SPRT outcomes. The current dedicated workflow still caps each mode at 150 minutes, so it cannot be treated as a viable 640-pair run under the observed Fixed Nodes throughput.
 
 Do not dispatch the full experiment until the runner can preserve the exact 640-opening corpus, deterministic order, color-swapped pair integrity, and cumulative pentanomial SPRT evidence across resumable execution segments (or equivalent adequate execution capacity is provided). Any segmented implementation must be validated before use; changing the resource budgets, pinned engine SHAs, opening seed, or statistical protocol is not an acceptable shortcut. The harness SHA and script checksum must remain recorded. A completed run that does not cross the SPRT boundary remains inconclusive.
+
+
+## Resumability implementation status
+
+The current implementation is an initial safety layer, not approval to launch the 640-pair experiment:
+
+- tools/benchmark_engine_ab.py refuses to overwrite any existing raw evidence and streams Fastchess stdout/stderr directly to files. On its own timeout it sends SIGTERM first and escalates only after a grace period.
+- tools/benchmark_engine_ab_resume.py adds strict experiment-identity checks, atomic JSON state writes, a SHA-256 chained event journal, per-batch evidence manifests, an idempotent batch registry, a color-aware pair ledger, quarantine on ambiguity, exact Fastchess logistic-pentanomial LLR calculation, and Fastchess config-stat reconstruction from complete pairs only.
+- The Baseline and Candidate original pychess_engine/uci.py Git blob IDs were both verified as 7f3527d40b96c2db0ba6a9f7374437670a1e2a14; the original pychess_engine/search.py blobs differ as expected.
+
+**Not yet proven / still HOLD:** the existing search-61-strength-ab.yml runner does not yet orchestrate multiple persisted batches, download and verify a previous-run Artifact, repair a completed first leg without replaying it, or use the external pair ledger to rebuild the Fastchess resume config. The new persistence primitives and tests are not a substitute for that integration. Fastchess -config alone loses an unfinished first leg of a two-game pair. No full strength tournament has been run.
+
+The validation workflow added for this change runs unit tests, a cross-job Artifact checkpoint/restore check, and a short Fastchess Strict smoke test. These checks are protocol/recovery validation only; their games are not SEARCH-61 strength evidence.
+
