@@ -18,6 +18,7 @@ from tools.verify_search61_state12 import (
     git_blob_sha1_bytes,
     sha256_bytes,
     verify_remote_provenance,
+    _verify_event_chain,
     _verify_inventory,
     verify_state12,
 )
@@ -70,6 +71,16 @@ def _event_record(sequence, previous, event):
     body = {"sequence": sequence, "previous_sha256": previous, "event": event}
     digest = sha256_bytes(canonical_json(body))
     return {**body, "sha256": digest}
+
+
+def _test_chain_records(events):
+    records = []
+    previous = "0" * 64
+    for sequence, event in enumerate(events, 1):
+        record = _event_record(sequence, previous, event)
+        records.append(record)
+        previous = record["sha256"]
+    return records
 
 
 def _fixture(root: Path, *, mixed_resources: bool = False):
@@ -277,6 +288,47 @@ def _refresh_state_and_root_manifest(root: Path):
     )
 
 
+def _refresh_batch_manifest_and_state_links(root: Path):
+    """Re-hash a synthetic batch and every state/journal reference to it."""
+    batch_id = "batch-state-12"
+    batch_dir = root / "batches" / batch_id
+    manifest_path = batch_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for name in REQUIRED_FILES:
+        payload = (batch_dir / name).read_bytes()
+        manifest["files"][name] = {
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "size": len(payload),
+        }
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\\n",
+        encoding="utf-8",
+    )
+    manifest_sha = sha256_bytes(canonical_json(manifest))
+
+    state_path = root / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["batches"][0]["manifest_sha256"] = manifest_sha
+    for pair in state["pairs"].values():
+        for game in pair["games"].values():
+            game["evidence"] = {
+                "pgn_sha256": manifest["files"]["games.pgn"]["sha256"],
+                "events_sha256": manifest["files"]["events.ndjson"]["sha256"],
+                "manifest_sha256": manifest_sha,
+            }
+
+    chain_path = root / "events.chain.ndjson"
+    prior = json.loads(chain_path.read_text(encoding="utf-8").splitlines()[0])
+    event = dict(prior["event"])
+    event["manifest_sha256"] = manifest_sha
+    record = _event_record(1, "0" * 64, event)
+    chain_path.write_text(json.dumps(record, sort_keys=True) + "\\n", encoding="utf-8")
+    state["event_chain_count"] = 1
+    state["event_chain_tip"] = record["sha256"]
+    state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+    _refresh_state_and_root_manifest(root)
+
+
 class State12VerifierTests(unittest.TestCase):
     def test_git_blob_sha1_matches_git_object_header_formula(self):
         payload = b"hello\n"
@@ -316,6 +368,7 @@ class State12VerifierTests(unittest.TestCase):
             "artifact_ids": ["700"],
             "run_ids": ["600"],
             "artifact_run_map": {"700": "600"},
+            "commit_shas": {"harness_sha": "b" * 40},
             "artifact_digests": {"700": "a" * 64},
             "run_metadata": {"600": {
                 "head_sha": "b" * 40,
@@ -338,7 +391,7 @@ class State12VerifierTests(unittest.TestCase):
             return {"artifacts": [{
                 "id": 700, "expired": False, "digest": "sha256:" + "a" * 64,
             }]}
-        self.assertEqual(verify_remote_provenance(provenance, get_json=fake_get)["status"], "PASS")
+        self.assertEqual(verify_remote_provenance(provenance, expected_harness_sha="b" * 40, get_json=fake_get)["status"], "PASS")
 
     def test_remote_provenance_rejects_wrong_repository_artifact_and_commit(self):
         provenance = self._remote_provenance_fixture()
@@ -348,7 +401,7 @@ class State12VerifierTests(unittest.TestCase):
                 "head_sha": "b" * 40, "head_branch": "review",
                 "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
             }
-        self.assertEqual(verify_remote_provenance(provenance, get_json=wrong_repo)["status"], "FAIL")
+        self.assertEqual(verify_remote_provenance(provenance, expected_harness_sha="b" * 40, get_json=wrong_repo)["status"], "FAIL")
 
         def wrong_artifact(url):
             if url.endswith("/actions/runs/600"):
@@ -358,7 +411,7 @@ class State12VerifierTests(unittest.TestCase):
                     "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
                 }
             return {"artifacts": [{"id": 701, "expired": False, "digest": "sha256:" + "a" * 64}]}
-        self.assertEqual(verify_remote_provenance(provenance, get_json=wrong_artifact)["status"], "FAIL")
+        self.assertEqual(verify_remote_provenance(provenance, expected_harness_sha="b" * 40, get_json=wrong_artifact)["status"], "FAIL")
 
         def wrong_commit(url):
             if url.endswith("/actions/runs/600"):
@@ -368,11 +421,12 @@ class State12VerifierTests(unittest.TestCase):
                     "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
                 }
             return {"artifacts": [{"id": 700, "expired": False, "digest": "sha256:" + "a" * 64}]}
-        self.assertEqual(verify_remote_provenance(provenance, get_json=wrong_commit)["status"], "FAIL")
+        self.assertEqual(verify_remote_provenance(provenance, expected_harness_sha="b" * 40, get_json=wrong_commit)["status"], "FAIL")
 
     def test_remote_provenance_is_not_tested_without_explicit_mapping(self):
         result = verify_remote_provenance(
             {"artifact_ids": ["700"], "run_ids": ["600"]},
+            expected_harness_sha="b" * 40,
             get_json=lambda _url: self.fail("remote API should not be called"),
         )
         self.assertEqual(result["status"], "NOT TESTED")
@@ -466,6 +520,182 @@ class State12VerifierTests(unittest.TestCase):
             self.assertEqual(report["overall"], "FAIL")
             self.assertFalse(report["source_is_original"])
 
+
+    def test_event_chain_rejects_middle_record_deletion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.chain.ndjson"
+            events = [{"kind": f"test-{i}"} for i in range(3)]
+            records = _test_chain_records(events)
+            path.write_text(
+                json.dumps(records[0], sort_keys=True) + "\\n"
+                + json.dumps(records[2], sort_keys=True) + "\\n",
+                encoding="utf-8",
+            )
+            state = {"event_chain_count": 3, "event_chain_tip": records[-1]["sha256"]}
+            with self.assertRaisesRegex(ValueError, "sequence"):
+                _verify_event_chain(path, state)
+
+    def test_event_chain_rejects_reordered_records(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.chain.ndjson"
+            records = _test_chain_records([{"kind": "first"}, {"kind": "second"}])
+            path.write_text(
+                json.dumps(records[1], sort_keys=True) + "\\n"
+                + json.dumps(records[0], sort_keys=True) + "\\n",
+                encoding="utf-8",
+            )
+            state = {"event_chain_count": 2, "event_chain_tip": records[-1]["sha256"]}
+            with self.assertRaisesRegex(ValueError, "sequence"):
+                _verify_event_chain(path, state)
+
+    def test_event_chain_rejects_changed_event_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.chain.ndjson"
+            record = _test_chain_records([{"kind": "batch_committed"}])[0]
+            record["event"]["kind"] = "artifact_restored"
+            path.write_text(json.dumps(record, sort_keys=True) + "\\n", encoding="utf-8")
+            state = {"event_chain_count": 1, "event_chain_tip": record["sha256"]}
+            with self.assertRaisesRegex(ValueError, "hash/link mismatch"):
+                _verify_event_chain(path, state)
+
+    def test_event_chain_rejects_changed_previous_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.chain.ndjson"
+            records = _test_chain_records([{"kind": "first"}, {"kind": "second"}])
+            records[1]["previous_sha256"] = "f" * 64
+            path.write_text(
+                "\\n".join(json.dumps(item, sort_keys=True) for item in records) + "\\n",
+                encoding="utf-8",
+            )
+            state = {"event_chain_count": 2, "event_chain_tip": records[-1]["sha256"]}
+            with self.assertRaisesRegex(ValueError, "hash/link mismatch"):
+                _verify_event_chain(path, state)
+
+    def test_state_ledger_rejects_pair_not_present_in_committed_events(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            state_path = root / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            extra = json.loads(json.dumps(state["pairs"]["12"]))
+            extra["pair_id"] = 13
+            state["pairs"]["13"] = extra
+            state["target_pairs"] = 640
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            _refresh_state_and_root_manifest(root)
+            report = verify_state12(root, classification="derived")
+            check = next(item for item in report["checks"] if item["name"] == "12_pair_24_game_ledger")
+            self.assertEqual(check["status"], "FAIL")
+
+    def test_state_ledger_rejects_pair_removed_after_commit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            state_path = root / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["pairs"].pop("12")
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            _refresh_state_and_root_manifest(root)
+            report = verify_state12(root, classification="derived")
+            check = next(item for item in report["checks"] if item["name"] == "12_pair_24_game_ledger")
+            self.assertEqual(check["status"], "FAIL")
+
+    def test_rehashed_pgn_with_semantic_result_conflict_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            pgn_path = root / "batches" / "batch-state-12" / "games.pgn"
+            pgn = pgn_path.read_text(encoding="utf-8")
+            pgn = pgn.replace('[Result "1-0"]', '[Result "0-1"]', 1)
+            pgn = pgn.replace("\\n\\n1-0\\n", "\\n\\n0-1\\n", 1)
+            pgn_path.write_text(pgn, encoding="utf-8")
+            _refresh_batch_manifest_and_state_links(root)
+            report = verify_state12(root, classification="derived")
+            check = next(item for item in report["checks"] if item["name"] == "event_rebuilt_ledger")
+            self.assertEqual(check["status"], "FAIL")
+            self.assertIn("PGN", check["detail"])
+
+    def test_pair_ledger_rejects_same_real_game_under_two_distinct_ids(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            state_path = root / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["pairs"]["2"]["games"]["candidate_white"]["fastchess_game_id"] = 1
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            _refresh_state_and_root_manifest(root)
+            report = verify_state12(root, classification="derived")
+            check = next(item for item in report["checks"] if item["name"] == "12_pair_24_game_ledger")
+            self.assertEqual(check["status"], "FAIL")
+            self.assertIn("Duplicate Fastchess game ID", check["detail"])
+
+    def test_committed_batch_cannot_be_relabelled_incomplete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            manifest_path = root / "batches" / "batch-state-12" / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["complete"] = False
+            manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            _refresh_state_and_root_manifest(root)
+            report = verify_state12(root, classification="derived")
+            check = next(item for item in report["checks"] if item["name"] == "batch_manifest:batch-state-12")
+            self.assertEqual(check["status"], "FAIL")
+            self.assertIn("not complete", check["detail"])
+
+    def test_state_counter_tampering_is_rejected_even_when_state_hash_is_refreshed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            state_path = root / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["completed_pairs"] = 11
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            _refresh_state_and_root_manifest(root)
+            report = verify_state12(root, classification="derived")
+            check = next(item for item in report["checks"] if item["name"] == "event_chain_integrity_and_replay")
+            self.assertEqual(check["status"], "FAIL")
+            self.assertIn("completed_pairs", check["detail"])
+
+    def test_remote_provenance_rejects_declared_harness_sha_mismatch(self):
+        provenance = self._remote_provenance_fixture()
+        provenance["commit_shas"]["harness_sha"] = "c" * 40
+        result = verify_remote_provenance(
+            provenance,
+            expected_harness_sha="b" * 40,
+            get_json=lambda _url: self.fail("remote API must not run for mismatched declared Harness SHA"),
+        )
+        self.assertEqual(result["status"], "FAIL")
+        self.assertIn("immutable experiment Harness SHA", result["detail"])
+
+    def test_remote_provenance_rejects_run_metadata_sha_not_equal_to_harness(self):
+        provenance = self._remote_provenance_fixture()
+        provenance["run_metadata"]["600"]["head_sha"] = "c" * 40
+        result = verify_remote_provenance(
+            provenance,
+            expected_harness_sha="b" * 40,
+            get_json=lambda _url: self.fail("remote API must not run for self-declared SHA mismatch"),
+        )
+        self.assertEqual(result["status"], "FAIL")
+        self.assertIn("immutable Harness SHA", result["detail"])
+
+    def test_remote_provenance_rejects_live_api_sha_not_equal_to_harness(self):
+        provenance = self._remote_provenance_fixture()
+
+        def wrong_live_sha(url):
+            if url.endswith("/actions/runs/600"):
+                return {
+                    "id": 600, "repository": {"full_name": "owner/PyChess"},
+                    "head_sha": "c" * 40, "head_branch": "review",
+                    "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
+                }
+            return {"artifacts": [{"id": 700, "expired": False, "digest": "sha256:" + "a" * 64}]}
+
+        result = verify_remote_provenance(
+            provenance, expected_harness_sha="b" * 40, get_json=wrong_live_sha
+        )
+        self.assertEqual(result["status"], "FAIL")
+        self.assertIn("live head_sha", result["detail"])
 
 if __name__ == "__main__":
     unittest.main()

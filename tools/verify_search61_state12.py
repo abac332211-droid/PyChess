@@ -657,6 +657,7 @@ def _resource_config_check(path: Path, mode: str) -> None:
 def verify_remote_provenance(
     provenance: dict[str, Any],
     *,
+    expected_harness_sha: str,
     get_json=None,
 ) -> dict[str, str]:
     """Verify GitHub Run/Artifact ownership against remote API data.
@@ -669,6 +670,17 @@ def verify_remote_provenance(
 
     Missing mappings or unavailable credentials are NOT TESTED, never PASS.
     """
+    try:
+        _hex(expected_harness_sha, 40, "expected_harness_sha")
+    except VerificationError as exc:
+        return {"status": "FAIL", "detail": str(exc)}
+    commit_shas = provenance.get("commit_shas")
+    if not isinstance(commit_shas, dict) or commit_shas.get("harness_sha") != expected_harness_sha:
+        return {
+            "status": "FAIL",
+            "detail": "Declared provenance harness SHA differs from the immutable experiment Harness SHA.",
+        }
+
     repository = provenance.get("repository")
     artifact_run_map = provenance.get("artifact_run_map")
     artifact_digests = provenance.get("artifact_digests")
@@ -737,6 +749,11 @@ def verify_remote_provenance(
                     "status": "NOT TESTED",
                     "detail": f"run_metadata[{run_id}] lacks head_sha/head_branch/event/created_at.",
                 }
+            if expected["head_sha"] != expected_harness_sha:
+                raise VerificationError(
+                    f"Declared Run {run_id} head_sha differs from immutable Harness SHA: "
+                    f"{expected['head_sha']} != {expected_harness_sha}"
+                )
             run = run_cache.get(run_id)
             if run is None:
                 run_url = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
@@ -747,6 +764,11 @@ def verify_remote_provenance(
                 raise VerificationError(f"Run {run_id} belongs to repository {actual_repo!r}, not {repository}")
             if str(run.get("id")) != run_id:
                 raise VerificationError(f"Run {run_id} API response returned a different Run ID")
+            if run.get("head_sha") != expected_harness_sha:
+                raise VerificationError(
+                    f"Run {run_id} live head_sha differs from immutable Harness SHA: "
+                    f"{run.get('head_sha')!r} != {expected_harness_sha!r}"
+                )
             for field in ("head_sha", "head_branch", "event", "created_at"):
                 if run.get(field) != expected[field]:
                     raise VerificationError(
@@ -991,7 +1013,9 @@ def verify_state12(
         if commit_shas != expected:
             raise VerificationError("Provenance commit SHAs differ from immutable experiment identity")
     verify("run_artifact_and_commit_provenance", check_provenance_ids)
-    remote = verify_remote_provenance(provenance) if verify_remote else {
+    remote = verify_remote_provenance(
+        provenance, expected_harness_sha=identity.get("harness_sha")
+    ) if verify_remote else {
         "status": "NOT TESTED",
         "detail": "Remote verification was not requested; local IDs do not prove GitHub ownership or Artifact membership.",
     }
