@@ -1073,11 +1073,16 @@ class TestRunExperimentEvidenceProtection(unittest.TestCase):
 
         class FakeProcess:
             def __init__(self, stdout, stderr):
+                self.returncode = None
                 stdout.write("fastchess stdout\\n")
                 stderr.write("fastchess stderr\\n")
 
+            def poll(self):
+                return self.returncode
+
             def wait(self, timeout=None):
-                return 0
+                self.returncode = 0
+                return self.returncode
 
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary)
