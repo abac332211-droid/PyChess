@@ -3360,6 +3360,17 @@ def main():
             assert any(event["event"] == "request" for event in playwright_http_events), play_touch_artifact
             assert any(event["event"] == "response" and event["status"] == 200
                        for event in playwright_http_events), play_touch_artifact
+            play_post_calls = [
+                call for call in play_touch_result["probe"]["calls"]
+                if call["url"].split("?", 1)[0] == "/api/play"
+                and call["method"].upper() == "POST"
+            ]
+            assert len(play_post_calls) == 1, {
+                "expectedPostCount": 1,
+                "actualPostCount": len(play_post_calls),
+                "postCalls": play_post_calls,
+                "probeCalls": play_touch_result["probe"]["calls"],
+            }
             mobile_page.evaluate("() => { window.fetch = window.__playTouchProbe.originalFetch; }")
 
             evidence["mobile_touch_tap_study_detail"] = {
