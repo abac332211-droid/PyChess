@@ -1721,13 +1721,21 @@ def main():
               playRequest: window.__mixedTap.playRequest
             })""")
             assert pre_release["health"]["searchBusy"] is True, pre_release
-            assert pre_release["health"]["testDiagnostics"]["activeSearchId"] == window_study_search_id if False else True
             assert pre_release["attempt"]["sent"] is False, pre_release
             assert pre_release["attempt"]["outcome"] == "suppressed_already_sent_for_search", pre_release
             assert pre_release["attempt"]["searchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
             assert pre_release["health"]["testDiagnostics"]["stopCommandCount"] == 1, pre_release
             assert pre_release["health"]["testDiagnostics"]["activeSearchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
             assert pre_release["health"]["testDiagnostics"]["lastCompletedSearchId"] != page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+            stop_wait_deadline = time.monotonic() + 5.0
+            while time.monotonic() < stop_wait_deadline:
+                if "STOP_WAIT:1" in mock_log_path.read_text(encoding="utf-8").splitlines():
+                    break
+                time.sleep(0.01)
+            pre_release_events = mock_log_path.read_text(encoding="utf-8").splitlines()
+            assert "STOP:1" in pre_release_events, pre_release_events
+            assert "STOP_WAIT:1" in pre_release_events, pre_release_events
+            assert "END:1" not in pre_release_events, pre_release_events
             # Only now allow A to emit bestmove. The wrapper's existing wait
             # then observes readyok before B becomes the active UCI search.
             mock_stop_release_path.write_text("release\\n", encoding="utf-8")
