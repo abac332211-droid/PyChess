@@ -354,7 +354,9 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             self.assertTrue(self.bridge.last_cancel["stopSent"])
 
         # B may start only after A returned bestmove and post-search readyok.
-        self.set_mode("normal")
+        # The mock process snapshots its mode at process start, so explicitly
+        # release the second go rather than mutating the parent environment.
+        self.release_path.write_text("release", encoding="utf-8")
         output_b, errors_b = [], []
         thread_b = threading.Thread(
             target=run_client_search,
