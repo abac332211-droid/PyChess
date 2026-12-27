@@ -93,7 +93,7 @@ class PositionIdentityTests(unittest.TestCase):
             (batch / "events.ndjson").write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
             (batch / "games.pgn").write_text(
                 '[Event "fixed-time adapter fixture"]\n[Site "unit-test"]\n[Round "1"]\n[GameId "1"]\n'
-                '[White "PyChess-candidate"]\n[Black "PyChess-baseline"]\n[Result "1/2-1/2"]\n'
+                '[White "PyChess-candidate"]\n[Black "PyChess-baseline"]\n[Result "1/2-1/2"]\n[PlyCount "0"]\n'
                 f'[Termination "normal"]\n[FEN "{source_fen}"]\n\n1/2-1/2\n',
                 encoding="utf-8",
             )
