@@ -90,9 +90,13 @@ for raw in sys.stdin:
         if "searchmoves" in tokens:
             root_moves = tokens[tokens.index("searchmoves") + 1:]
         else:
-            root_moves = ["e2e4"]
+            # best_move_payload requests up to three distinct root MultiPV
+            # lines. Return legal start-position roots so the mock supplies a
+            # complete same-depth set instead of intentionally triggering the
+            # application's incomplete-MultiPV safety rejection.
+            root_moves = ["e2e4", "e2e3", "d2d4"]
         if not root_moves:
-            root_moves = ["e2e4"]
+            root_moves = ["e2e4", "e2e3", "d2d4"]
         event = threading.Event()
         current_event = event
         current_number = search_number
