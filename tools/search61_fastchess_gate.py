@@ -2,7 +2,7 @@
 
 The advisory file lock serializes processes on one runner. The shared GitHub Actions
 concurrency group serializes the eight repository workflows across separate runners.
-A durable per-run/per-output claim rejects duplicate invocations on the runner, and
+A durable operation-identity claim rejects duplicate invocations on a runner across Run IDs and output paths, and
 GITHUB_RUN_ATTEMPT > 1 is rejected so a manual workflow rerun cannot silently replay
 a previously interrupted tournament.
 """
@@ -28,19 +28,52 @@ class FastchessGateError(RuntimeError):
 
 
 def _private_directory(path: Path) -> Path:
-    path = Path(path)
+    """Create/open a private directory while rejecting symlinks in every path component."""
+    raw_path = Path(path).expanduser()
+    if ".." in raw_path.parts:
+        raise FastchessGateError(f"Parent traversal is not permitted in gate path: {raw_path}")
+    absolute = Path(os.path.abspath(raw_path))
+    if not absolute.is_absolute():
+        raise FastchessGateError(f"Gate directory must resolve to an absolute path: {raw_path}")
+    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise FastchessGateError("This platform cannot verify every gate directory component")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     try:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = path.lstat()
+        directory_fd = os.open(absolute.anchor, flags)
+        try:
+            for component in absolute.parts[1:]:
+                try:
+                    next_fd = os.open(component, flags, dir_fd=directory_fd)
+                except FileNotFoundError:
+                    try:
+                        os.mkdir(component, mode=0o700, dir_fd=directory_fd)
+                    except FileExistsError:
+                        pass
+                    next_fd = os.open(component, flags, dir_fd=directory_fd)
+                info = os.fstat(next_fd)
+                if not stat.S_ISDIR(info.st_mode):
+                    os.close(next_fd)
+                    raise FastchessGateError(
+                        f"Gate path component is not a directory: {component}"
+                    )
+                os.close(directory_fd)
+                directory_fd = next_fd
+
+            final_info = os.fstat(directory_fd)
+            if hasattr(os, "getuid") and final_info.st_uid != os.getuid():
+                raise FastchessGateError(f"Gate directory is not owned by this user: {absolute}")
+            if stat.S_IMODE(final_info.st_mode) & 0o077:
+                raise FastchessGateError(f"Gate directory permissions are broader than 0700: {absolute}")
+        finally:
+            os.close(directory_fd)
+    except FastchessGateError:
+        raise
     except OSError as exc:
-        raise FastchessGateError(f"Cannot establish private gate directory {path}: {exc}") from exc
-    if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
-        raise FastchessGateError(f"Gate directory is not a real directory: {path}")
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
-        raise FastchessGateError(f"Gate directory is not owned by this user: {path}")
-    if stat.S_IMODE(info.st_mode) & 0o077:
-        raise FastchessGateError(f"Gate directory permissions are broader than 0700: {path}")
-    return path
+        raise FastchessGateError(
+            f"Cannot establish symlink-free gate directory {absolute}: {exc}"
+        ) from exc
+    return absolute
 
 
 def _gate_paths() -> tuple[Path, Path]:
@@ -49,6 +82,8 @@ def _gate_paths() -> tuple[Path, Path]:
         lock_path = Path(configured).expanduser()
         if not lock_path.is_absolute():
             lock_path = Path.cwd() / lock_path
+        if lock_path.name in ("", ".", ".."):
+            raise FastchessGateError("Custom lock path must name a regular lock file")
         parent = _private_directory(lock_path.parent)
         return parent / lock_path.name, _private_directory(parent / "claims")
     parent = _private_directory(Path(tempfile.gettempdir()) / "pychess-search61-fastchess")
@@ -125,17 +160,27 @@ def _open_global_lock(lock_path: Path, command: Sequence[str]) -> int:
         raise
 
 
-def _claim_once(claim_dir: Path, output_dir: Path, command: Sequence[str]) -> Path:
+def _claim_once(claim_dir: Path, output_dir: Path, command: Sequence[str], operation_id: str) -> Path:
     run_key, attempt = _run_identity()
+    if (
+        not isinstance(operation_id, str)
+        or not operation_id.strip()
+        or len(operation_id) > 512
+        or "\0" in operation_id
+    ):
+        raise FastchessGateError("Stable operation_id must be a non-empty string of at most 512 characters")
+    operation_id = operation_id.strip()
     operation_path = str(Path(output_dir).resolve())
+    repository_scope = os.environ.get("GITHUB_REPOSITORY") or socket.gethostname()
     claim_key = hashlib.sha256(
-        (run_key + "\0" + operation_path).encode("utf-8")
+        (repository_scope + "\0" + operation_id).encode("utf-8")
     ).hexdigest()
     claim_path = claim_dir / f"{claim_key}.json"
     record = {
         "run_key": run_key,
         "run_attempt": attempt,
         "workflow": os.environ.get("GITHUB_WORKFLOW"),
+        "operation_id": operation_id,
         "operation_path": operation_path,
         "command_sha256": hashlib.sha256(
             json.dumps(list(command), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -148,7 +193,7 @@ def _claim_once(claim_dir: Path, output_dir: Path, command: Sequence[str]) -> Pa
         fd = os.open(claim_path, flags, 0o600)
     except FileExistsError as exc:
         raise FastchessGateError(
-            f"This SEARCH-61 run already claimed the Fastchess operation directory: {operation_path}"
+            f"This stable SEARCH-61 operation_id was already claimed: {operation_id}"
         ) from exc
     except OSError as exc:
         raise FastchessGateError(f"Cannot create one-shot claim {claim_path}: {exc}") from exc
@@ -177,6 +222,7 @@ def launch_fastchess(
     stderr: Any,
     text: bool = True,
     env: dict[str, str] | None = None,
+    operation_id: str,
     termination_grace_seconds: float = 10.0,
 ) -> Iterator[subprocess.Popen]:
     """Acquire a repository-wide local lock and one-shot claim before spawning Fastchess.
@@ -194,7 +240,7 @@ def launch_fastchess(
     claim_path: Path | None = None
     process: subprocess.Popen | None = None
     try:
-        claim_path = _claim_once(claim_dir, Path(output_dir), command)
+        claim_path = _claim_once(claim_dir, Path(output_dir), command, operation_id)
         try:
             process = subprocess.Popen(
                 list(command),

@@ -1177,6 +1177,7 @@ def validate_fastchess_result(
 
 def run_experiment(
     command: list[str], output_dir: Path, timeout_seconds: int, *,
+    operation_id: str,
     minimum_h1_rounds: int | None = None, minimum_h0_rounds: int | None = None,
 ) -> dict[str, object]:
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1201,6 +1202,7 @@ def run_experiment(
             command,
             cwd=ROOT,
             output_dir=output_dir,
+            operation_id=operation_id,
             stdout=stdout_file,
             stderr=stderr_file,
             text=True,
@@ -1475,8 +1477,19 @@ def main() -> int:
                         time_control=args.time_control, hash_mb=args.hash_mb, elo0=args.elo0,
                         elo1=args.elo1, alpha=args.alpha, beta=args.beta, opening_seed=args.opening_seed,
                     )
+                    operation_descriptor = {
+                        "kind": "engine-ab",
+                        "baseline_sha": baseline_sha,
+                        "candidate_sha": candidate_sha,
+                        "mode": mode,
+                        "protocol": report["protocol"],
+                    }
+                    operation_id = hashlib.sha256(
+                        json.dumps(operation_descriptor, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest()
                     result = run_experiment(
                         command, experiment_dir, args.timeout_minutes * 60,
+                        operation_id=operation_id,
                         minimum_h1_rounds=minimum_h1_rounds,
                         minimum_h0_rounds=minimum_h0_rounds,
                     )

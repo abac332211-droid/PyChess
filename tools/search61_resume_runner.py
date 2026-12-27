@@ -252,6 +252,7 @@ def run_fastchess(
     config: dict[str, Any],
     output_dir: Path,
     *,
+    operation_id: str,
     stop_after_finished: int | None = None,
     timeout_seconds: int = 1200,
     allow_nonzero: bool = False,
@@ -274,7 +275,7 @@ def run_fastchess(
         "x", encoding="utf-8"
     ) as stderr_file:
         with launch_fastchess(
-            command, cwd=ROOT, output_dir=output_dir,
+            command, cwd=ROOT, output_dir=output_dir, operation_id=operation_id,
             stdout=stdout_file, stderr=stderr_file, text=True,
             env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
         ) as process:
@@ -650,8 +651,10 @@ def _make_batch(
         rounds=rounds, games=games, reverse=reverse, sprt_enabled=sprt_enabled,
         random_openings=random_openings,
     )
+    operation_id = f"search61:{state['experiment_id']}:{batch_id}"
     process_result = run_fastchess(
-        binary, config, batch_dir, stop_after_finished=stop_after_finished,
+        binary, config, batch_dir, operation_id=operation_id,
+        stop_after_finished=stop_after_finished,
         timeout_seconds=1800, allow_nonzero=allow_nonzero,
     )
     parsed = parse_fastchess_batch(

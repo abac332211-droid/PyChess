@@ -107,6 +107,7 @@ def _real_interrupt_during_second_leg(
     ) as stderr:
         with launch_fastchess(
             command, cwd=ROOT, output_dir=output_dir,
+            operation_id=f"search61-crash-probe:{identity['experiment_id']}:case-03-interrupted-second",
             stdout=stdout, stderr=stderr, text=True,
             env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
         ) as process:
