@@ -80,6 +80,22 @@ def _version(binary: Path) -> str:
 
 
 def _engine_config(name: str, directory: Path, mode: str) -> dict[str, Any]:
+    if mode not in ("fixed_nodes", "fixed_time"):
+        raise ResumeError(f"Unsupported SEARCH-61 mode: {mode}")
+
+    limit: dict[str, Any] = {
+        "nodes": 100000 if mode == "fixed_nodes" else 0,
+        "plies": 0,
+    }
+    if mode == "fixed_time":
+        limit["tc"] = {
+            "increment": 1000,
+            "fixed_time": 0,
+            "time": 10000,
+            "moves": 0,
+            "timemargin": 0,
+        }
+
     return {
         "name": name,
         "dir": str(directory.resolve()),
@@ -87,17 +103,7 @@ def _engine_config(name: str, directory: Path, mode: str) -> dict[str, Any]:
         "args": "engine.py",
         "restart": False,
         "options": [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]],
-        "limit": {
-            "tc": {
-                "increment": 1000,
-                "fixed_time": 0,
-                "time": 10000,
-                "moves": 0,
-                "timemargin": 0,
-            },
-            "nodes": 100000 if mode == "fixed_nodes" else 0,
-            "plies": 0,
-        },
+        "limit": limit,
         "variant": 0,
     }
 

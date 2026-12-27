@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import copy
 import unittest
+from pathlib import Path
 
 from tests.test_engine_ab_resume import add_pair, ensure_fixture_batch, game, identity
 from tools.benchmark_engine_ab_resume import new_state, record_pair_game, sha256_bytes, ResumeError
-from tools.search61_resume_runner import _single_partial_pair, plan_next_batch
+from tools.search61_resume_runner import _engine_config, _single_partial_pair, plan_next_batch
+from tools.search61_multibatch_orchestrator import _canonical_opening_fen
+from tools.search61_multibatch_recovery import _assert_fastchess_config
 
 
 class NextBatchPlanningTests(unittest.TestCase):
@@ -79,6 +83,69 @@ class NextBatchPlanningTests(unittest.TestCase):
         for pair_id in range(1, 514):
             add_pair(state, pair_id, ("W", "W"))
         self.assertEqual(plan_next_batch(state, batch_pairs=10), None)
+
+
+class Search61ResourceModeTests(unittest.TestCase):
+    def test_fixed_nodes_omits_time_control(self):
+        config = _engine_config("candidate", Path("/tmp/candidate"), "fixed_nodes")
+        self.assertEqual(config["limit"], {"nodes": 100000, "plies": 0})
+        self.assertNotIn("tc", config["limit"])
+
+    def test_fixed_time_uses_clock_without_node_limit(self):
+        config = _engine_config("candidate", Path("/tmp/candidate"), "fixed_time")
+        self.assertEqual(config["limit"]["nodes"], 0)
+        self.assertEqual(config["limit"]["tc"]["time"], 10000)
+        self.assertEqual(config["limit"]["tc"]["increment"], 1000)
+
+    def test_fixed_nodes_recovery_accepts_nodes_only_and_rejects_mixed_limit(self):
+        experiment = identity()
+        engine_names = ("PyChess-candidate", "PyChess-baseline")
+        config = {
+            "rounds": 1,
+            "games": 2,
+            "seed": experiment["opening_seed"],
+            "opening": {"start": 1, "order": 0, "format": 0, "file": "openings.epd"},
+            "sprt": {
+                "alpha": 0.05, "beta": 0.05, "elo0": 0.0,
+                "elo1": 2.0, "enabled": True, "model": "logistic",
+            },
+            "engines": [
+                {
+                    "name": name,
+                    "limit": {"nodes": 100000, "plies": 0},
+                    "options": [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]],
+                }
+                for name in engine_names
+            ],
+            "concurrency": 1,
+            "report_penta": True,
+        }
+        _assert_fastchess_config(config, experiment, 1)
+        mixed = copy.deepcopy(config)
+        for engine in mixed["engines"]:
+            engine["limit"]["tc"] = {"time": 10000, "increment": 1000}
+        with self.assertRaises(ResumeError):
+            _assert_fastchess_config(mixed, experiment, 1)
+
+
+class OpeningEnPassantNormalizationTests(unittest.TestCase):
+    def test_pinned_en_passant_is_not_treated_as_legal(self):
+        fen = "k3r3/8/8/3pP3/8/8/8/4K3 w - d6"
+        self.assertEqual(
+            _canonical_opening_fen(fen),
+            "k3r3/8/8/3pP3/8/8/8/4K3 w - -",
+        )
+
+    def test_legal_en_passant_target_is_preserved(self):
+        fen = "k7/8/8/3pP3/8/8/8/4K3 w - d6"
+        self.assertEqual(_canonical_opening_fen(fen), fen)
+
+    def test_en_passant_without_adjacent_capturer_is_removed(self):
+        fen = "k7/8/8/3p4/8/8/8/4K3 w - d6"
+        self.assertEqual(
+            _canonical_opening_fen(fen),
+            "k7/8/8/3p4/8/8/8/4K3 w - -",
+        )
 
 
 if __name__ == "__main__":

@@ -63,16 +63,14 @@ def _assert_fastchess_config(config: dict[str, Any], identity: dict[str, Any], r
         raise resume.ResumeError("Recovered Fastchess engine identities changed")
     for name, engine in by_name.items():
         limit = engine.get("limit", {})
-        tc = limit.get("tc", {})
         options = engine.get("options", [])
         option_map = {str(item[0]): str(item[1]) for item in options if isinstance(item, list) and len(item) == 2}
         if (
             limit.get("nodes") != 100000
-            or tc.get("time") != 10000
-            or tc.get("increment") != 1000
+            or "tc" in limit
             or option_map != {"Hash": "32", "OwnBook": "false", "Threads": "1"}
         ):
-            raise resume.ResumeError(f"Fixed Nodes/10+1 resource protocol changed for {name}")
+            raise resume.ResumeError(f"Fixed Nodes must use a nodes-only resource limit for {name}")
     if config.get("concurrency") != 1 or config.get("report_penta") is not True:
         raise resume.ResumeError("Fastchess concurrency/pentanomial reporting differs from pinned protocol")
 

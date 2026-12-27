@@ -8,6 +8,8 @@ import hashlib
 import json
 import subprocess
 import sys
+
+import chess
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -61,11 +63,12 @@ def _same_file(path: Path, expected: str, label: str) -> None:
 
 
 def _canonical_opening_fen(epd_line: str) -> str:
-    """Normalize only an EPD en-passant target that has no adjacent capturer.
+    """Normalize an EPD en-passant target unless a legal capture exists.
 
-    Fastchess's chess::Board::fen() omits a non-capturable EPD EP square. The
-    first three FEN fields must remain byte-identical; an EP square is removed
-    only when no pawn of the side to move is adjacent on the capture rank.
+    Fastchess's chess::Board::fen() omits an EP target when no legal en-passant
+    capture is available. Adjacency alone is insufficient: removing the
+    capturing pawn can expose its king to check. Preserve the first three EPD
+    fields byte-for-byte and normalize only the fourth field.
     """
     fields = epd_line.split()[:4]
     if len(fields) != 4:
@@ -79,28 +82,11 @@ def _canonical_opening_fen(epd_line: str) -> str:
     if side not in ("w", "b") or (side == "w" and ep[1] != "6") or (side == "b" and ep[1] != "3"):
         raise resume.ResumeError(f"EP square is inconsistent with side to move: {ep!r} {side!r}")
 
-    rows = fields[0].split("/")
-    if len(rows) != 8:
-        raise resume.ResumeError("Opening FEN has an invalid board rank count")
-    target_file = ord(ep[0]) - ord("a")
-    target_rank = int(ep[1])
-    capturer_rank = target_rank - 1 if side == "w" else target_rank + 1
-    row = rows[8 - capturer_rank]
-    expanded: list[str] = []
-    for char in row:
-        if char.isdigit():
-            expanded.extend([""] * int(char))
-        else:
-            expanded.append(char)
-    if len(expanded) != 8:
-        raise resume.ResumeError("Opening FEN has an invalid rank encoding")
-    pawn = "P" if side == "w" else "p"
-    adjacent_files = (target_file - 1, target_file + 1)
-    can_capture = any(
-        0 <= file_index < 8 and expanded[file_index] == pawn
-        for file_index in adjacent_files
-    )
-    if not can_capture:
+    try:
+        board, _operations = chess.Board.from_epd(" ".join(fields))
+    except (ValueError, IndexError) as exc:
+        raise resume.ResumeError(f"Invalid opening EPD/FEN: {exc}") from exc
+    if not board.has_legal_en_passant():
         fields[3] = "-"
     return " ".join(fields)
 
