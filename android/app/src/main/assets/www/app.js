@@ -1806,6 +1806,21 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
     },
     choosePromotion,
     selectPiece(square) { return selectEducationalPiece(square); },
+    selectPieceForResponseRace(square) {
+      // Test-only escape hatch: bypass the production analysis queue so a
+      // deliberately delayed A response can arrive after a newer B request.
+      // Engine searches remain serialized by EngineBridge in production.
+      if (state.mode !== "teach" || !state.studyAnalysisEnabled) {
+        throw new Error("Response-race helper requires enabled piece analysis in teach mode");
+      }
+      if (!isOwnPiece(fenPieces(state.fen)[squareIndex(square)])) {
+        throw new Error("Response-race helper requires a piece belonging to the side to move");
+      }
+      state.selected = square;
+      state.legalMoves = [];
+      renderBoard();
+      return analyzeSelected();
+    },
     refreshStatus() { return refreshGameStatus(); },
     snapshot() {
       return {

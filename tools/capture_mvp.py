@@ -1934,10 +1934,13 @@ def main():
                 # Invoke the normal piece-selection handler while A is pending.
                 # The UI click layer blocks extra clicks while busy; this controlled
                 # hook verifies request identity and cancellation ordering itself.
-                page.evaluate("() => { void window.__PYCHESS_TEST__.selectPiece('d2'); }")
+                page.evaluate("() => { void window.__PYCHESS_TEST__.selectPieceForResponseRace('d2'); }")
                 page.wait_for_function("() => window.__pendingAnalyzes.length === 2")
+                page.wait_for_function("() => window.__pendingCancels.length === 1")
                 b = page.evaluate("() => window.__pendingAnalyzes[1].body.requestId")
+                cancelled = page.evaluate("() => window.__pendingCancels[0].body.requestId")
                 assert a != b
+                assert cancelled == a, {"requestA": a, "requestB": b, "cancelled": cancelled}
                 return a, b
             def release_analysis(index):
                 page.evaluate("(i) => window.__pendingAnalyzes[i].resolve()", index)
