@@ -68,6 +68,9 @@ class Search61WorkflowGovernanceTests(unittest.TestCase):
             educational,
         )
         self.assertIn("        default: DENY", educational)
+        see_block = educational.split("- name: SEE capture-ordering benchmark", 1)[1].split("- name: Run engine selftest", 1)[0]
+        self.assertEqual(sum(line.lstrip().startswith("if:") for line in see_block.splitlines()), 1)
+        self.assertIn("github.event_name == 'workflow_dispatch'", see_block)
         depth = (ROOT / ".github/workflows/search-depth-benchmark.yml").read_text(encoding="utf-8")
         self.assertIn(
             "if: github.event_name == 'workflow_dispatch' && inputs.authorize_performance_benchmarks == 'I_AUTHORIZE_SEARCH_PERFORMANCE_BENCHMARKS'",

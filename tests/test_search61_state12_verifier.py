@@ -260,7 +260,7 @@ def _refresh_state_and_root_manifest(root: Path):
     state = json.loads(state_path.read_text(encoding="utf-8"))
     state.pop("state_sha256", None)
     state["state_sha256"] = sha256_bytes(canonical_json(state))
-    state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+    state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     files = {}
     for path in sorted(root.rglob("*")):
         if path.is_file() and path.name != "artifact-manifest.json":
@@ -270,7 +270,7 @@ def _refresh_state_and_root_manifest(root: Path):
             }
     root_manifest = {"schema_version": 1, "files": files, "file_count": len(files)}
     (root / "artifact-manifest.json").write_text(
-        json.dumps(root_manifest, sort_keys=True, indent=2) + "\\n", encoding="utf-8"
+        json.dumps(root_manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8"
     )
 
 
@@ -304,7 +304,7 @@ class State12VerifierTests(unittest.TestCase):
             state_path = root / "state.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
             state["pairs"]["1"]["games"]["candidate_white"]["result"] = "L"
-            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             _refresh_state_and_root_manifest(root)
             report = verify_state12(root, classification="derived")
             rebuilt = [item for item in report["checks"] if item["name"] == "event_rebuilt_ledger"]
@@ -320,15 +320,15 @@ class State12VerifierTests(unittest.TestCase):
             first = json.loads(chain.read_text(encoding="utf-8").splitlines()[0])
             duplicate = _event_record(2, first["sha256"], first["event"])
             chain.write_text(
-                json.dumps(first, sort_keys=True) + "\\n"
-                + json.dumps(duplicate, sort_keys=True) + "\\n",
+                json.dumps(first, sort_keys=True) + "\n"
+                + json.dumps(duplicate, sort_keys=True) + "\n",
                 encoding="utf-8",
             )
             state_path = root / "state.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
             state["event_chain_count"] = 2
             state["event_chain_tip"] = duplicate["sha256"]
-            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             _refresh_state_and_root_manifest(root)
             report = verify_state12(root, classification="derived")
             rebuilt = [item for item in report["checks"] if item["name"] == "event_rebuilt_ledger"]
