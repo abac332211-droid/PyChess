@@ -2786,9 +2786,13 @@ def main():
             wait_analysis(mobile_page)
             touch_uci = mobile_page.evaluate("""() => {
               const moves = window.__PYCHESS_TEST__.snapshot().moves;
-              return moves.find(move => document.querySelector(
-                '#arrows .arrow-hit[data-uci="' + move.uci + '"]'
-              ))?.uci || null;
+              return moves.find(move => {
+                const dx = Math.abs(move.uci.charCodeAt(2) - move.uci.charCodeAt(0));
+                const dy = Math.abs(Number(move.uci[3]) - Number(move.uci[1]));
+                return Math.max(dx, dy) >= 2 && document.querySelector(
+                  '#arrows .arrow-hit-path[data-uci="' + move.uci + '"]'
+                );
+              })?.uci || null;
             }""")
             assert touch_uci, "No naturally tappable move target in touch browser"
             touch_point = mobile_page.evaluate("""uci => {
@@ -2799,12 +2803,14 @@ def main():
               );
               if (!match) throw new Error('Cannot resolve SVG hit-path geometry for ' + uci);
               const [, x1, y1, x2, y2] = match.map(Number);
-              // Tap near the source end of the arrow, outside its destination
-              // square. A tap inside the destination is intentionally a game
-              // move when a piece is selected in play mode.
+              // The chosen move spans an intermediate square. Tap 10% along
+              // the hit path: this is outside both endpoint squares and more
+              // than the 18 CSS-pixel hit-circle radius from its midpoint.
+              // Therefore the touch should reach arrow-hit-path, not the circle
+              // that intentionally prioritizes a legal destination tap.
               const point = svg.createSVGPoint();
-              point.x = x1 + (x2 - x1) * 0.05;
-              point.y = y1 + (y2 - y1) * 0.05;
+              point.x = x1 + (x2 - x1) * 0.10;
+              point.y = y1 + (y2 - y1) * 0.10;
               const client = point.matrixTransform(target.getScreenCTM());
               const destination = document.getElementById('sq-' + uci.slice(2, 4));
               const rect = destination.getBoundingClientRect();
