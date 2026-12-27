@@ -394,6 +394,179 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertLess(first_bestmove, ready_after_a, log)
         self.assertLess(ready_after_a, second_go, log)
 
+    def test_cancel_search_a_then_cancel_search_b_sends_new_stop_for_b(self):
+        self.set_mode("slow_stop_hold")
+        fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+        def run_client_search(request_id, output, errors):
+            try:
+                output.append(self.bridge.best_move(
+                    fen,
+                    depth=1,
+                    client_id="browser",
+                    request_id=request_id,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        key_a = ("browser", "801")
+        output_a, errors_a = [], []
+        thread_a = threading.Thread(
+            target=run_client_search,
+            args=(801, output_a, errors_a),
+            daemon=True,
+        )
+        thread_a.start()
+        self.wait_for_log("CMD:go depth 1")
+        self.wait_for_log("OUT:info depth 1 multipv 1 score cp 29 pv e2e4")
+
+        deadline = time.monotonic() + 2.0
+        token_a = None
+        active_id = None
+        phase = None
+        while time.monotonic() < deadline:
+            with self.bridge.state_lock:
+                token_a = self.bridge.request_search_ids.get(key_a)
+                active_id = self.bridge.active_search_id
+                phase = self.bridge.search_phase
+            if token_a is not None and active_id == token_a and phase == "searching":
+                break
+            time.sleep(0.005)
+        self.assertIsNotNone(token_a)
+        self.assertEqual((active_id, phase), (token_a, "searching"))
+
+        cancelled_a = self.bridge.cancel_request("browser", 801)
+        self.assertTrue(cancelled_a["cancelled"], cancelled_a)
+        self.wait_for_log("CMD:stop")
+        self.wait_for_log("STOP_ACK_WAIT:1")
+        Path(os.environ["PCHESS_MOCK_STOP_RELEASE"]).write_text("release", encoding="utf-8")
+
+        thread_a.join(timeout=3.0)
+        self.assertFalse(thread_a.is_alive())
+        self.assertFalse(output_a)
+        self.assertEqual(len(errors_a), 1, errors_a)
+        self.assertEqual(type(errors_a[0]).__name__, "StaleRequestError")
+
+        log = self.lines()
+        first_go = log.index("CMD:go depth 1")
+        first_stop = log.index("CMD:stop", first_go)
+        first_bestmove = log.index("OUT:bestmove e2e4", first_stop)
+        ready_after_a = log.index("CMD:isready", first_bestmove)
+        readyok_after_a = log.index("OUT:readyok", ready_after_a)
+        self.assertLess(first_stop, first_bestmove, log)
+        self.assertLess(first_bestmove, ready_after_a, log)
+        self.assertLess(ready_after_a, readyok_after_a, log)
+        with self.bridge.state_lock:
+            self.assertFalse(self.bridge.busy)
+            self.assertIsNone(self.bridge.active_search_id)
+            self.assertEqual(self.bridge.search_phase, "idle")
+            self.assertEqual(self.bridge.last_completed_search_id, token_a)
+            self.assertEqual(self.bridge.last_stop_search_id, token_a)
+            self.assertEqual(self.bridge.stop_command_count, 1)
+            self.assertEqual(self.bridge.last_cancel["searchId"], token_a)
+            self.assertTrue(self.bridge.last_cancel["stopSent"])
+            self.assertEqual(self.bridge.session["stop_sent_search_id"], token_a)
+
+        # B starts only after A's bestmove/isready/readyok cycle completed.
+        key_b = ("browser", "802")
+        output_b, errors_b = [], []
+        thread_b = threading.Thread(
+            target=run_client_search,
+            args=(802, output_b, errors_b),
+            daemon=True,
+        )
+        thread_b.start()
+
+        deadline = time.monotonic() + 2.0
+        token_b = None
+        active_id = None
+        phase = None
+        while time.monotonic() < deadline:
+            log = self.lines()
+            with self.bridge.state_lock:
+                token_b = self.bridge.request_search_ids.get(key_b)
+                active_id = self.bridge.active_search_id
+                phase = self.bridge.search_phase
+            progress_count = sum(
+                line == "OUT:info depth 1 multipv 1 score cp 29 pv e2e4"
+                for line in log
+            )
+            if (
+                log.count("CMD:go depth 1") == 2
+                and progress_count >= 2
+                and token_b is not None
+                and active_id == token_b
+                and phase == "searching"
+            ):
+                break
+            time.sleep(0.005)
+        self.assertIsNotNone(token_b)
+        self.assertNotEqual(token_a, token_b)
+        self.assertEqual((active_id, phase), (token_b, "searching"))
+        with self.bridge.state_lock:
+            self.assertIsNone(self.bridge.session["stop_sent_search_id"])
+
+        cancelled_b = self.bridge.cancel_request("browser", 802)
+        self.assertTrue(cancelled_b["cancelled"], cancelled_b)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and self.lines().count("CMD:stop") < 2:
+            time.sleep(0.005)
+        self.assertEqual(self.lines().count("CMD:stop"), 2, self.lines())
+        self.wait_for_log("STOP_ACK_WAIT:2")
+
+        thread_b.join(timeout=3.0)
+        self.assertFalse(thread_b.is_alive())
+        self.assertFalse(output_b)
+        self.assertEqual(len(errors_b), 1, errors_b)
+        self.assertEqual(type(errors_b[0]).__name__, "StaleRequestError")
+
+        log = self.lines()
+        go_positions = [i for i, line in enumerate(log) if line == "CMD:go depth 1"]
+        self.assertEqual(len(go_positions), 2, log)
+        second_go = go_positions[1]
+        second_stop = log.index("CMD:stop", second_go)
+        second_bestmove = log.index("OUT:bestmove e2e4", second_stop)
+        ready_after_b = log.index("CMD:isready", second_bestmove)
+        readyok_after_b = log.index("OUT:readyok", ready_after_b)
+        self.assertLess(readyok_after_a, second_go, log)
+        self.assertLess(second_go, second_stop, log)
+        self.assertLess(second_stop, second_bestmove, log)
+        self.assertLess(second_bestmove, ready_after_b, log)
+        self.assertLess(ready_after_b, readyok_after_b, log)
+        self.assertEqual(log.count("CMD:stop"), 2, log)
+        self.assertFalse(any(line.startswith("OVERLAP:") for line in log), log)
+
+        with self.bridge.state_lock:
+            self.assertFalse(self.bridge.busy)
+            self.assertIsNone(self.bridge.active_search_id)
+            self.assertEqual(self.bridge.search_phase, "idle")
+            self.assertEqual(self.bridge.last_completed_search_id, token_b)
+            self.assertEqual(self.bridge.last_stop_search_id, token_b)
+            self.assertEqual(self.bridge.stop_command_count, 2)
+            self.assertEqual(self.bridge.last_cancel["searchId"], token_b)
+            self.assertTrue(self.bridge.last_cancel["stopSent"])
+            self.assertEqual(self.bridge.session["stop_sent_search_id"], token_b)
+            sent_events = [
+                dict(event) for event in self.bridge.stop_attempt_trace
+                if event["sent"]
+            ]
+            self.assertEqual(len(sent_events), 2, self.bridge.stop_attempt_trace)
+            self.assertEqual(
+                [event["searchId"] for event in sent_events],
+                [token_a, token_b],
+                self.bridge.stop_attempt_trace,
+            )
+            self.assertEqual(
+                [event["requestId"] for event in sent_events],
+                ["801", "802"],
+                self.bridge.stop_attempt_trace,
+            )
+            self.assertEqual(
+                [event["source"] for event in sent_events],
+                ["cancel_request", "cancel_request"],
+                self.bridge.stop_attempt_trace,
+            )
+
     def test_cancelled_search_superseded_by_new_request_does_not_send_duplicate_stop(self):
         self.set_mode("slow_stop_hold")
         key_a = ("browser", "200")
