@@ -22,6 +22,7 @@ import tempfile
 import time
 from typing import Any, Iterator, Sequence
 
+from tools.search61_durable_claims import DurableClaimError, reserve_durable_claim
 from tools.search61_resource_policy import ResourcePolicyError, validate_fastchess_launch
 
 
@@ -241,12 +242,40 @@ def launch_fastchess(
         validate_fastchess_launch(command, cwd=cwd)
     except ResourcePolicyError as exc:
         raise FastchessGateError(f"Final Fastchess resource policy rejected launch: {exc}") from exc
+
+    is_fastchess = Path(command[0]).name.lower() == "fastchess"
+    durable_claim = None
+    if is_fastchess:
+        # SEARCH-61 processes may never fall back to a runner-local claim store.
+        parts = operation_id.split(":")
+        if len(parts) >= 3 and parts[0] in ("search61", "search61-fixed-time", "search61-crash-probe"):
+            experiment_id, inferred_batch = parts[1], parts[2]
+        else:
+            experiment_id = hashlib.sha256(operation_id.encode("utf-8")).hexdigest()
+            inferred_batch = Path(output_dir).name
+        batch_id = inferred_batch or Path(output_dir).name
+        run_key, attempt = _run_identity()
+        try:
+            durable_claim = reserve_durable_claim(
+                experiment_id=experiment_id,
+                operation_id=operation_id,
+                batch_id=batch_id,
+                command=command,
+                run_key=run_key,
+                run_attempt=attempt,
+                resume_of_operation_key=os.environ.get("SEARCH61_RESUME_OF_OPERATION_KEY"),
+                checkpoint_sha256=os.environ.get("SEARCH61_RESUME_CHECKPOINT_SHA256"),
+            )
+        except DurableClaimError as exc:
+            raise FastchessGateError(f"Durable SEARCH-61 claim denied: {exc}") from exc
+
     lock_path, claim_dir = _gate_paths()
     lock_fd = _open_global_lock(lock_path, command)
     claim_path: Path | None = None
     process: subprocess.Popen | None = None
     try:
-        claim_path = _claim_once(claim_dir, Path(output_dir), command, operation_id)
+        if not is_fastchess:
+            claim_path = _claim_once(claim_dir, Path(output_dir), command, operation_id)
         try:
             process = subprocess.Popen(
                 list(command),
