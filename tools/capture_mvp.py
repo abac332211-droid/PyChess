@@ -2636,16 +2636,32 @@ def main():
                     f"/api/play did not complete after legal e2e4; "
                     f"wait={exc}; diagnostics={diagnostics}"
                 ) from exc
+            # The independent play-analysis switch may immediately replace the
+            # human-facing engine-reply status with its own "searching" status.
+            # Verify the committed move from the HTTP response and game state,
+            # not from a transient status string that the next analysis owns.
+            page.wait_for_function("""() => {
+              const response = window.__playMoveDiagnostics.response;
+              if (!response || response.status !== 200 || !response.body) return false;
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return s.history.length === 2 && s.fen === response.body.fen &&
+                JSON.stringify(s.history) === JSON.stringify(response.body.history);
+            }""", timeout=15000)
             play_diagnostics = page.evaluate("""() => ({
               response: window.__playMoveDiagnostics.response,
               requestBody: window.__playMoveDiagnostics.requestBody,
               status: document.querySelector('#status').textContent,
               snapshot: window.__PYCHESS_TEST__.snapshot()
             })""")
+            play_body = play_diagnostics["response"]["body"]
             assert play_diagnostics["response"]["status"] == 200, play_diagnostics
-            assert play_diagnostics["response"]["body"].get("engineMove"), play_diagnostics
-            assert "رد المحرك" in play_diagnostics["status"], play_diagnostics
-            level_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert play_body["humanMove"] == "e2e4", play_diagnostics
+            assert play_body.get("engineMove"), play_diagnostics
+            assert play_body["history"] == ["e2e4", play_body["engineMove"]], play_diagnostics
+            assert play_diagnostics["snapshot"]["history"] == play_body["history"], play_diagnostics
+            assert play_diagnostics["snapshot"]["fen"] == play_body["fen"], play_diagnostics
+            assert play_diagnostics["snapshot"]["playAnalysisEnabled"] is True, play_diagnostics
+            level_snapshot = play_diagnostics["snapshot"]
             page.evaluate("() => { window.fetch = window.__playMoveDiagnostics.originalFetch; }")
             assert level_snapshot["opponentLevel"] == 1, level_snapshot
             assert len(level_snapshot["history"]) == 2, level_snapshot
