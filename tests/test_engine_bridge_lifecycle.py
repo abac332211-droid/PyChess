@@ -467,8 +467,9 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         Path(os.environ["PCHESS_MOCK_STOP_RELEASE"]).write_text("release", encoding="utf-8")
         thread_a.join(timeout=3.0)
         self.assertFalse(thread_a.is_alive())
-        self.assertFalse(errors_a, errors_a)
         self.assertFalse(output_a)
+        self.assertEqual(len(errors_a), 1, errors_a)
+        self.assertEqual(type(errors_a[0]).__name__, "StaleRequestError")
 
         output_b, errors_b = [], []
         thread_b = threading.Thread(
