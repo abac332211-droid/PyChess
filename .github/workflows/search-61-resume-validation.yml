@@ -22,6 +22,7 @@ on:
       - "tests/test_search61_fastchess_gate.py"
       - "tests/test_search61_position_identity.py"
       - "tests/test_search61_state12_verifier.py"
+      - "tests/test_search61_workflow_governance.py"
       - ".github/workflows/search-61-resume-validation.yml"
   pull_request:
     branches: [main]
@@ -42,9 +43,19 @@ on:
       - "tests/test_search61_fastchess_gate.py"
       - "tests/test_search61_position_identity.py"
       - "tests/test_search61_state12_verifier.py"
+      - "tests/test_search61_workflow_governance.py"
       - "pychess_engine/uci.py"
       - ".github/workflows/search-61-resume-validation.yml"
   workflow_dispatch:
+    inputs:
+      authorize_strict_smoke:
+        description: Explicitly authorize the isolated Fastchess Strict smoke; default keeps it disabled.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_STRICT_SMOKE
+        default: DENY
 
 permissions:
   contents: read
@@ -76,6 +87,7 @@ jobs:
           python -m unittest tests.test_search61_fastchess_gate -v
           python -m unittest tests.test_search61_position_identity -v
           python -m unittest tests.test_search61_state12_verifier -v
+          python -m unittest tests.test_search61_workflow_governance -v
           python -m unittest tests.test_engine_ab_benchmark.TestEngineABBenchmark.test_fastchess_command_enables_engine_and_search_telemetry -v
           python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
 
@@ -170,7 +182,7 @@ jobs:
           retention-days: 14
 
   fastchess-strict-smoke:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_strict_smoke == 'I_AUTHORIZE_STRICT_SMOKE'
     name: Fastchess Strict smoke test (not a strength measurement)
     needs: resume-unit
     runs-on: ubuntu-24.04

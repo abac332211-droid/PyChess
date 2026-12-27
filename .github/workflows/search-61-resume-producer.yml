@@ -1,11 +1,16 @@
 name: SEARCH-61 cross-run Artifact producer
 
 on:
-  push:
-    branches:
-      - benchmark/search-61-equal-resource-strength-2026-12-25
-    paths:
-      - "search61-producer-trigger.txt"
+  workflow_dispatch:
+    inputs:
+      authorize_execution:
+        description: Explicitly authorize this single SEARCH-61 execution path.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_ONE_SEARCH61_OPERATION
+        default: DENY
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ concurrency:
 
 jobs:
   produce:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION'
     name: Real Fastchess reference and interrupted first-leg checkpoint
     runs-on: ubuntu-24.04
     timeout-minutes: 90

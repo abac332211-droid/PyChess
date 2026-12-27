@@ -1,8 +1,15 @@
 name: SEARCH-61 durable multi-batch continuation
 on:
-  push:
-    branches: [benchmark/search-61-equal-resource-strength-2026-12-25]
-    paths: ["search61-multibatch-trigger.txt"]
+  workflow_dispatch:
+    inputs:
+      authorize_execution:
+        description: Explicitly authorize this single SEARCH-61 execution path.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_ONE_SEARCH61_OPERATION
+        default: DENY
 permissions:
   contents: read
   actions: read
@@ -13,6 +20,7 @@ concurrency:
 
 jobs:
   continue:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION'
     name: Restore state and execute exactly the next durable pair
     runs-on: ubuntu-24.04
     timeout-minutes: 120

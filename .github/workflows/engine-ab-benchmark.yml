@@ -1,11 +1,16 @@
 name: engine-ab-benchmark
 
 on:
-  push:
-    branches:
-      - research/engine-ab-baseline-2026-12-14
   workflow_dispatch:
     inputs:
+      authorize_execution:
+        description: Explicitly authorize this paired engine A/B match run.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_ENGINE_AB_MATCHES
+        default: DENY
       baseline_sha:
         description: Full baseline SHA (defaults to PR #23 head)
         required: true
@@ -48,6 +53,7 @@ concurrency:
 
 jobs:
   benchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ENGINE_AB_MATCHES'
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest
     timeout-minutes: 360

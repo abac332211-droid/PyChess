@@ -3,6 +3,14 @@ name: PyChess SEARCH-61 equal-resource playing-strength A/B
 on:
   workflow_dispatch:
     inputs:
+      authorize_strength_tournament:
+        description: Explicitly authorize new SEARCH-61 playing-strength matches and SPRT.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_SEARCH61_STRENGTH_TOURNAMENT
+        default: DENY
       rounds:
         description: Paired opening rounds (minimum 513 for +2 Elo pentanomial H1 reachability; maximum 640 unique openings)
         required: true
@@ -33,6 +41,7 @@ concurrency:
 
 jobs:
   strength-ab:
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_strength_tournament == 'I_AUTHORIZE_SEARCH61_STRENGTH_TOURNAMENT'
     name: SEARCH-61 Fixed Nodes + Fixed Time SPRT
     runs-on: ubuntu-24.04
     timeout-minutes: 360
