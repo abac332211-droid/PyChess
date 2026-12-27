@@ -9,9 +9,9 @@ import hashlib
 import json
 import os
 import re
-import socket
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from typing import Any, Callable, Mapping, Sequence
 
 
@@ -63,6 +63,7 @@ def reserve_durable_claim(
     run_attempt: str,
     resume_of_operation_key: str | None = None,
     checkpoint_sha256: str | None = None,
+    config_sha256: str | None = None,
     environ: Mapping[str, str] | None = None,
     opener: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
@@ -89,8 +90,20 @@ def reserve_durable_claim(
         raise DurableClaimError("GITHUB_REPOSITORY is malformed")
     if not run_id.isdecimal() or not run_attempt.isdecimal() or int(run_attempt) != 1:
         raise DurableClaimError("Durable claim requires a first-attempt numeric GitHub Run identity")
-    if not endpoint.startswith("https://"):
-        raise DurableClaimError("Durable claim endpoint must use HTTPS")
+    if run_key != f"github:{repository}:{run_id}":
+        raise DurableClaimError("Run key does not match the current GitHub repository and Run ID")
+    head_sha = env.get("GITHUB_SHA", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        raise DurableClaimError("GITHUB_SHA must be the exact 40-character lowercase commit SHA")
+    parsed_endpoint = urlsplit(endpoint)
+    if (
+        parsed_endpoint.scheme != "https" or not parsed_endpoint.hostname
+        or parsed_endpoint.username is not None or parsed_endpoint.password is not None
+        or parsed_endpoint.query or parsed_endpoint.fragment
+    ):
+        raise DurableClaimError("Durable claim endpoint must be a plain HTTPS endpoint without userinfo, query or fragment")
+    if config_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", config_sha256):
+        raise DurableClaimError("config_sha256 must be a lowercase SHA-256 digest")
     if resume_of_operation_key is None and checkpoint_sha256 is not None:
         raise DurableClaimError("Resume checkpoint hash was supplied without a prior operation key")
     if resume_of_operation_key is not None:
@@ -113,9 +126,10 @@ def reserve_durable_claim(
             "key": run_key,
             "attempt": int(run_attempt),
             "workflow": env.get("GITHUB_WORKFLOW"),
-            "head_sha": env.get("GITHUB_SHA"),
+            "head_sha": head_sha,
         },
         "command_sha256": digest,
+        "config_sha256": config_sha256,
         "resume": None if resume_of_operation_key is None else {
             "resume_of_operation_key": resume_of_operation_key,
             "checkpoint_sha256": checkpoint_sha256,
@@ -132,7 +146,13 @@ def reserve_durable_claim(
     request = urllib.request.Request(
         url, data=canonical_json(payload), headers=headers, method="POST"
     )
-    send = opener or urllib.request.urlopen
+    def _open_without_redirects(req, timeout):
+        class _DenyRedirects(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, _req, _fp, _code, _msg, _headers, _newurl):
+                return None
+        return urllib.request.build_opener(_DenyRedirects()).open(req, timeout=timeout)
+
+    send = opener or _open_without_redirects
     try:
         with send(request, timeout=10) as response:
             status_code = getattr(response, "status", getattr(response, "code", 200))
@@ -156,6 +176,9 @@ def reserve_durable_claim(
         or body.get("experiment_id") != experiment_id
         or body.get("batch_id") != batch_id
         or str(body.get("run_id")) != run_id
+        or body.get("head_sha") != head_sha
+        or body.get("command_sha256") != digest
+        or body.get("config_sha256") != config_sha256
         or not isinstance(body.get("claim_id"), str)
         or not body["claim_id"].strip()
         or isinstance(body.get("lease_epoch"), bool)

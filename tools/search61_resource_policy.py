@@ -95,6 +95,10 @@ def validate_final_fastchess_config(config: Any) -> str:
     if selected_mode is None:
         raise ResourcePolicyError("Final Fastchess config violates both resource modes: " + "; ".join(errors))
 
+    if isinstance(config.get("concurrency"), bool) or config.get("concurrency") != 1:
+        raise ResourcePolicyError("Final Fastchess config must enforce concurrency=1")
+    if config.get("force_concurrency") not in (None, False):
+        raise ResourcePolicyError("Final Fastchess config cannot force concurrency beyond the pinned value")
     engines = config["engines"]
     for engine in engines:
         options = engine.get("options")
@@ -136,6 +140,12 @@ def validate_fastchess_command(command: Any) -> str:
         if any(item.startswith(("tc=", "wtime=", "btime=", "winc=", "binc=", "movetime=", "movestogo=")) for item in segment):
             raise ResourcePolicyError("Fastchess CLI contains a competing per-engine clock limit")
     common = list(command[each_index + 1:])
+    competing_common = [
+        item for item in common
+        if item.startswith(("nodes=", "wtime=", "btime=", "winc=", "binc=", "movetime=", "movestogo=", "time="))
+    ]
+    if competing_common:
+        raise ResourcePolicyError(f"Fastchess CLI has common competing resource limits: {competing_common}")
     options = [item for item in common if item.startswith("option.")]
     option_map = {}
     for item in options:
@@ -174,6 +184,24 @@ def validate_fastchess_launch(command: Any, *, cwd: Any) -> str | None:
         value = command[positions[0] + 1]
         if not value.startswith("file=") or not value[5:]:
             raise ResourcePolicyError("Fastchess config-file argument must use file=<path>")
+        # Do not permit resource or tournament CLI overrides after the JSON config.
+        index = 1
+        while index < len(command):
+            token = command[index]
+            if token == "-config":
+                if index != positions[0] or index + 1 >= len(command):
+                    raise ResourcePolicyError("Fastchess config-file argument is duplicated or malformed")
+                index += 2
+                continue
+            if token == "-events":
+                if index + 1 >= len(command) or not command[index + 1].startswith("file="):
+                    raise ResourcePolicyError("Fastchess events argument must use file=<path>")
+                index += 2
+                continue
+            if token in {"-strict", "info=true", "interval=250"}:
+                index += 1
+                continue
+            raise ResourcePolicyError(f"Fastchess config launch contains an unapproved CLI override: {token!r}")
         from pathlib import Path
         import json
         path = Path(value[5:])

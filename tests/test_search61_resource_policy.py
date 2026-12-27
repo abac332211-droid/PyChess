@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import copy
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from tools.search61_resource_policy import (
     FIXED_NODES_PER_MOVE, FIXED_TIME_INCREMENT_MS, FIXED_TIME_MS,
@@ -122,6 +125,32 @@ class Search61ResourcePolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(ResourcePolicyError, "competing clock"):
             validate_fastchess_command(command)
 
+
+
+
+    def test_final_config_rejects_changed_concurrency_or_forced_concurrency(self):
+        from tools.search61_resource_policy import validate_final_fastchess_config
+        for change in ({"concurrency": 2}, {"force_concurrency": True}):
+            config = self._config({"nodes": FIXED_NODES_PER_MOVE, "plies": 0})
+            config.update(change)
+            with self.subTest(change=change):
+                with self.assertRaises(ResourcePolicyError):
+                    validate_final_fastchess_config(config)
+
+    def test_direct_cli_rejects_common_scope_node_limit(self):
+        from tools.search61_resource_policy import validate_fastchess_command
+        command = self._direct_command("fixed_time") + ["nodes=100000"]
+        with self.assertRaisesRegex(ResourcePolicyError, "common competing"):
+            validate_fastchess_command(command)
+
+    def test_config_cli_rejects_late_resource_override(self):
+        from tools.search61_resource_policy import validate_fastchess_launch
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "config.json"
+            path.write_text(json.dumps(self._config({"nodes": FIXED_NODES_PER_MOVE, "plies": 0})), encoding="utf-8")
+            command = ["fastchess", "-config", f"file={path}", "nodes=1000"]
+            with self.assertRaisesRegex(ResourcePolicyError, "unapproved CLI override"):
+                validate_fastchess_launch(command, cwd=temporary)
 
 
 if __name__ == "__main__":

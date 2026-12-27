@@ -51,6 +51,9 @@ class _AtomicFakeStore:
                     "experiment_id": payload["experiment_id"],
                     "batch_id": payload["batch_id"],
                     "run_id": payload["run"]["id"],
+                    "head_sha": payload["run"]["head_sha"],
+                    "command_sha256": payload["command_sha256"],
+                    "config_sha256": payload["config_sha256"],
                     "lease_epoch": 1,
                 }
                 self.claims[key] = {
@@ -77,6 +80,9 @@ class _AtomicFakeStore:
                 "experiment_id": payload["experiment_id"],
                 "batch_id": payload["batch_id"],
                 "run_id": payload["run"]["id"],
+                "head_sha": payload["run"]["head_sha"],
+                "command_sha256": payload["command_sha256"],
+                "config_sha256": payload["config_sha256"],
                 "lease_epoch": 2,
                 "resume_of_operation_key": prior_key,
                 "checkpoint_sha256": resume["checkpoint_sha256"],
@@ -115,6 +121,7 @@ class DurableClaimClientTests(unittest.TestCase):
             command=["/usr/bin/fastchess", "-rounds", "1"],
             run_key=f"github:owner/PyChess:{run_id}",
             run_attempt="1",
+            config_sha256="f" * 64,
             resume_of_operation_key=resume_of_operation_key,
             checkpoint_sha256=checkpoint_sha256,
             environ=_environment(run_id),
@@ -212,6 +219,29 @@ class DurableClaimClientTests(unittest.TestCase):
                 opener=lambda *_args, **_kwargs: self.fail("No external request is allowed"),
             )
 
+
+    def test_claim_response_is_bound_to_exact_config_digest(self):
+        store = _AtomicFakeStore()
+        claim = self._claim(store, run_id=61001)
+        self.assertEqual(store.claims[claim["operation_key"]]["body"]["config_sha256"], "f" * 64)
+
+    def test_run_key_must_match_repository_and_run_id(self):
+        with self.assertRaisesRegex(DurableClaimError, "Run key"):
+            reserve_durable_claim(
+                experiment_id="e" * 64, operation_id="op", batch_id="batch",
+                command=["fastchess"], run_key="github:other/repo:61001", run_attempt="1",
+                environ=_environment(61001),
+                opener=lambda *_args, **_kwargs: self.fail("network must not be reached"),
+            )
+
+    def test_redirect_status_is_rejected(self):
+        with self.assertRaisesRegex(DurableClaimError, "unexpected HTTP status"):
+            reserve_durable_claim(
+                experiment_id="e" * 64, operation_id="op", batch_id="batch",
+                command=["fastchess"], run_key="github:owner/PyChess:61001", run_attempt="1",
+                environ=_environment(61001), opener=lambda *_args, **_kwargs: _Response({}, 302),
+            )
+
     def test_wrong_service_response_binding_fails_closed(self):
         environment = _environment(61001)
         def bad_opener(_request, timeout):
@@ -223,6 +253,9 @@ class DurableClaimClientTests(unittest.TestCase):
                 "experiment_id": "e" * 64,
                 "batch_id": "batch-1",
                 "run_id": "61001",
+                "head_sha": "a" * 40,
+                "command_sha256": "b" * 64,
+                "config_sha256": "f" * 64,
                 "lease_epoch": 1,
             })
 
