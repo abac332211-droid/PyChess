@@ -141,7 +141,7 @@ def wait_analysis(page):
 def install_uci_search_observer(page):
     """Install bounded, request-correlated observation for live UCI searches."""
     page.evaluate("""() => {
-      window.__waitForUciSearch = async (fetchImpl, state, expectedKind, requestInit) => {
+      window.__waitForUciSearch = async (fetchImpl, state, expectedKind, requestInit, previousSearchId = null) => {
         const startedAt = Date.now();
         const deadline = startedAt + 20000;
         const perRequestTimeoutMs = 1500;
@@ -191,7 +191,9 @@ def install_uci_search_observer(page):
             healthSamples.push({
               elapsedMs: Date.now() - startedAt,
               searchBusy: health.searchBusy,
-              searchPhase: health.searchPhase
+              searchPhase: health.searchPhase,
+              activeSearchId: health.testDiagnostics?.activeSearchId ?? null,
+              lastCompletedSearchId: health.testDiagnostics?.lastCompletedSearchId ?? null
             });
           } catch (error) {
             consecutiveHealthFailures += 1;
@@ -205,7 +207,12 @@ def install_uci_search_observer(page):
           } finally {
             window.clearTimeout(timer);
           }
-          if (health && health.searchBusy === true &&
+          const previousSearchFinished = previousSearchId === null || (
+            health && health.testDiagnostics &&
+            health.testDiagnostics.lastCompletedSearchId === previousSearchId &&
+            health.testDiagnostics.activeSearchId !== previousSearchId
+          );
+          if (health && previousSearchFinished && health.searchBusy === true &&
               (health.searchPhase === "awaiting_info" ||
                health.searchPhase === "searching")) {
             const snapshot = window.__PYCHESS_TEST__.snapshot();
@@ -1644,7 +1651,9 @@ def main():
                 if (url === '/api/best-move') {
                   const pending = original(...args);
                   window.__mixedTap.paths.push('play');
-                  await window.__waitForUciSearch(original, window.__mixedTap, 'play', args[1]);
+                  await window.__waitForUciSearch(
+                    original, window.__mixedTap, 'play', args[1], window.__mixedTap.studySearchId
+                  );
                   window.__mixedTap.playRequest = JSON.parse(args[1].body);
                   window.__mixedTap.playSearchId = window.__mixedTap.healthAtCapture.testDiagnostics.activeSearchId;
                   window.__mixedTap.playHealthAtCapture = window.__mixedTap.healthAtCapture;
