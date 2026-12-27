@@ -2792,8 +2792,8 @@ def main():
             }""")
             assert touch_uci, "No naturally tappable move target in touch browser"
             touch_point = mobile_page.evaluate("""uci => {
-              const svg = document.querySelector('#arrows');
-              const target = svg.querySelector('.arrow-hit-path[data-uci="' + uci + '"]');
+              const target = document.querySelector('#arrows .arrow-hit-path[data-uci="' + uci + '"]');
+              const svg = target && target.ownerSVGElement;
               const match = target && target.getAttribute('d').match(
                 /^M\\s*([-+0-9.eE]+)\\s+([-+0-9.eE]+)\\s+L\\s*([-+0-9.eE]+)\\s+([-+0-9.eE]+)$/
               );
