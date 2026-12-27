@@ -2863,6 +2863,9 @@ def main():
                 timeout=120000,
             )
             wait_analysis(mobile_page)
+            # Keep the known legal destination for b1c3 fully in view before
+            # measuring SVG client coordinates for either touch policy.
+            mobile_page.locator("#sq-c3").scroll_into_view_if_needed()
 
             # Derive tap points from the actual screen-space SVG geometry.
             # Search the rendered 36px hit stroke at one-CSS-pixel intervals;
@@ -3033,6 +3036,7 @@ def main():
             assert touch_plans, knight_touch_diagnostics
             touch_plan = touch_plans[0]
             touch_uci = touch_plan["uci"]
+            assert touch_uci == "b1c3", touch_plan
             touch_point = touch_plan["point"]
             assert touch_plan["legal"] is True, touch_plan
             assert touch_plan["hitPath"] is True, touch_plan
@@ -3181,6 +3185,9 @@ def main():
             assert before_play_tap["snapshot"]["mode"] == "play", before_play_tap
             assert before_play_tap["snapshot"]["studyAnalysisEnabled"] is True, before_play_tap
             assert before_play_tap["playPoint"]["insideDestination"] is True, before_play_tap
+            assert before_play_tap["elementsAtPoint"], before_play_tap
+            assert before_play_tap["elementsAtPoint"][0]["uci"] == play_uci, before_play_tap
+            assert before_play_tap["elementsAtPoint"][0]["className"] == "arrow-hit-path", before_play_tap
 
             playwright_http_events = []
             def record_play_request(request):
