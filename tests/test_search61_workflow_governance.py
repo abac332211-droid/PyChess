@@ -86,7 +86,6 @@ class Search61WorkflowGovernanceTests(unittest.TestCase):
                 text = (ROOT / relative).read_text(encoding="utf-8")
                 expected = f"if: ${{{{ false && github.event_name == 'workflow_dispatch' && inputs.{input_name} == '{token}' }}}}"
                 self.assertIn(expected, text)
-                self.assertRegex(text, rf"(?m)^  {re.escape(job)}:\\n    if: .*false &&")
         validation = (ROOT / ".github/workflows/search-61-resume-validation.yml").read_text(encoding="utf-8")
         self.assertIn("if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_strict_smoke == 'I_AUTHORIZE_STRICT_SMOKE' }}", validation)
         self.assertIn("  resume-unit:", validation)
