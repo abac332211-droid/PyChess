@@ -72,14 +72,10 @@ class PositionIdentityTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from tools.search61_fixed_time_runner import _parse_fixed_time_batch
-        from tools.search61_resume_runner import OPENING_SEED, fastchess_opening_order
         from tools.search61_position_identity import canonical_epd_identity
-        from tools import benchmark_engine_ab as bench
 
         source_fen = "8/8/8/8/8/8/4k3/6K1 w - - 0 1"
         source_epd = " ".join(source_fen.split()[:4])
-        order = [source_epd] + ["8/8/8/8/8/8/4k3/6K1 w - -"] * 639
-        order = list(dict.fromkeys(order)) if False else order
         identity = {
             "opening_order": [hashlib.sha256(line.encode("utf-8")).hexdigest() for line in [source_epd] * 640],
         }
@@ -89,17 +85,16 @@ class PositionIdentityTests(unittest.TestCase):
             batch = root / "batch"
             batch.mkdir()
             opening = root / "repair.epd"
-            opening.write_text(source_epd + "\\n", encoding="utf-8")
-            start = canonical_epd_identity(source_fen)
+            opening.write_text(source_epd + "\n", encoding="utf-8")
             events = [
                 {"event": "game_started", "game": 1, "round": 1, "white": "PyChess-candidate", "black": "PyChess-baseline", "start_fen": source_fen},
                 {"event": "game_finished", "game": 1, "round": 1, "result": "1/2-1/2", "plies": 0, "pgn_game_id": 1, "termination": "normal", "reason": "Draw by insufficient mating material"},
             ]
-            (batch / "events.ndjson").write_text("".join(json.dumps(item) + "\\n" for item in events), encoding="utf-8")
+            (batch / "events.ndjson").write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
             (batch / "games.pgn").write_text(
-                '[Event "fixed-time adapter fixture"]\\n[Site "unit-test"]\\n[Round "1"]\\n[GameId "1"]\\n'
-                '[White "PyChess-candidate"]\\n[Black "PyChess-baseline"]\\n[Result "1/2-1/2"]\\n'
-                f'[Termination "normal"]\\n[FEN "{source_fen}"]\\n\\n1/2-1/2\\n',
+                '[Event "fixed-time adapter fixture"]\n[Site "unit-test"]\n[Round "1"]\n[GameId "1"]\n'
+                '[White "PyChess-candidate"]\n[Black "PyChess-baseline"]\n[Result "1/2-1/2"]\n'
+                f'[Termination "normal"]\n[FEN "{source_fen}"]\n\n1/2-1/2\n',
                 encoding="utf-8",
             )
             state = {"identity": identity}
@@ -124,7 +119,8 @@ class PositionIdentityTests(unittest.TestCase):
         from tools.search61_crash_window_probe import _validate_crash_probe_opening
         legal = "k7/8/8/3pP3/8/8/8/4K3 w - d6 0 1"
         _validate_crash_probe_opening(legal, legal)
-        with self.assertRaisesRegex(ValueError, "differs"):
+        from tools.search61_resume_runner import ResumeError
+        with self.assertRaisesRegex(ResumeError, "differs"):
             _validate_crash_probe_opening(
                 "k3r3/8/8/3pP3/8/8/8/4K3 w - - 0 1",
                 "k7/8/8/3pP3/8/8/8/4K3 w - d6",

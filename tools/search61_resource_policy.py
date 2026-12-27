@@ -64,9 +64,11 @@ def validate_fastchess_config(
     engines = config.get("engines")
     if not isinstance(engines, list) or len(engines) != 2:
         raise ResourcePolicyError("Fastchess config must contain exactly two engines")
-    names = tuple(engine.get("name") if isinstance(engine, dict) else None for engine in engines)
-    if len(set(names)) != 2 or set(names) != set(expected_engine_names):
-        raise ResourcePolicyError(f"Fastchess engine names differ: {names!r}")
+    if any(not isinstance(engine, dict) for engine in engines):
+        raise ResourcePolicyError("Fastchess engine entries must be objects")
+    names = tuple(engine.get("name") for engine in engines)
+    if names != expected_engine_names:
+        raise ResourcePolicyError(f"Fastchess engine order/names differ: {names!r}")
     signatures = []
     for engine in engines:
         if set(engine).intersection(_RESOURCE_TIME_KEYS | {"tc"}):
@@ -95,10 +97,10 @@ def validate_final_fastchess_config(config: Any) -> str:
     if selected_mode is None:
         raise ResourcePolicyError("Final Fastchess config violates both resource modes: " + "; ".join(errors))
 
-    if isinstance(config.get("concurrency"), bool) or config.get("concurrency") != 1:
-        raise ResourcePolicyError("Final Fastchess config must enforce concurrency=1")
-    if config.get("force_concurrency") not in (None, False):
-        raise ResourcePolicyError("Final Fastchess config cannot force concurrency beyond the pinned value")
+    if type(config.get("concurrency")) is not int or config.get("concurrency") != 1:
+        raise ResourcePolicyError("Final Fastchess config must enforce integer concurrency=1")
+    if "force_concurrency" in config and config["force_concurrency"] is not False:
+        raise ResourcePolicyError("Final Fastchess config requires force_concurrency=false")
     engines = config["engines"]
     for engine in engines:
         options = engine.get("options")

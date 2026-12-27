@@ -153,5 +153,14 @@ class Search61ResourcePolicyTests(unittest.TestCase):
                 validate_fastchess_launch(command, cwd=temporary)
 
 
+
+    def test_final_config_rejects_candidate_baseline_order_swap(self):
+        from tools.search61_resource_policy import validate_final_fastchess_config
+        config = self._config({"nodes": FIXED_NODES_PER_MOVE, "plies": 0})
+        config["engines"].reverse()
+        with self.assertRaisesRegex(ResourcePolicyError, "engine order"):
+            validate_final_fastchess_config(config)
+
+
 if __name__ == "__main__":
     unittest.main()
