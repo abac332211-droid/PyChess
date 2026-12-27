@@ -37,7 +37,7 @@ class Search61WorkflowGovernanceTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?m)^  (?:push|pull_request):")
                 self.assertIn(f"      {input_name}:", text)
                 self.assertIn(f"          - {token}", text)
-                guard = f"if: github.event_name == 'workflow_dispatch' && inputs.{input_name} == '{token}'"
+                guard = f"if: ${{{{ false && github.event_name == 'workflow_dispatch' && inputs.{input_name} == '{token}' }}}}"
                 self.assertIn(guard, text)
                 self.assertRegex(text, rf"(?m)^  {re.escape(job)}:\n    if: .*{re.escape(input_name)}")
 
@@ -57,7 +57,7 @@ class Search61WorkflowGovernanceTests(unittest.TestCase):
         self.assertIn("      authorize_strict_smoke:", text)
         self.assertIn("          - I_AUTHORIZE_STRICT_SMOKE", text)
         self.assertIn(
-            "if: github.event_name == 'workflow_dispatch' && inputs.authorize_strict_smoke == 'I_AUTHORIZE_STRICT_SMOKE'",
+            "if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_strict_smoke == 'I_AUTHORIZE_STRICT_SMOKE' }}",
             text,
         )
 
@@ -80,6 +80,18 @@ class Search61WorkflowGovernanceTests(unittest.TestCase):
         self.assertIn("        default: DENY", depth)
 
 
+    def test_all_eight_execution_routes_are_hard_disabled_until_reviewed_environment_exists(self):
+        for relative, (job, input_name, token) in EXECUTION_GATES.items():
+            with self.subTest(workflow=relative):
+                text = (ROOT / relative).read_text(encoding="utf-8")
+                expected = f"if: ${{{{ false && github.event_name == 'workflow_dispatch' && inputs.{input_name} == '{token}' }}}}"
+                self.assertIn(expected, text)
+                self.assertRegex(text, rf"(?m)^  {re.escape(job)}:\\n    if: .*false &&")
+        validation = (ROOT / ".github/workflows/search-61-resume-validation.yml").read_text(encoding="utf-8")
+        self.assertIn("if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_strict_smoke == 'I_AUTHORIZE_STRICT_SMOKE' }}", validation)
+        self.assertIn("  resume-unit:", validation)
+        self.assertIn("  artifact-checkpoint:", validation)
+        self.assertIn("  artifact-restore:", validation)
     def test_manual_dispatch_defaults_to_deny(self):
         for relative in EXECUTION_GATES:
             with self.subTest(workflow=relative):

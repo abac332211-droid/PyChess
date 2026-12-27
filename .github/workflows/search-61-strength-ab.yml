@@ -41,7 +41,7 @@ concurrency:
 
 jobs:
   strength-ab:
-    if: github.event_name == 'workflow_dispatch' && inputs.authorize_strength_tournament == 'I_AUTHORIZE_SEARCH61_STRENGTH_TOURNAMENT'
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_strength_tournament == 'I_AUTHORIZE_SEARCH61_STRENGTH_TOURNAMENT' }}
     name: SEARCH-61 Fixed Nodes + Fixed Time SPRT
     runs-on: ubuntu-24.04
     timeout-minutes: 360

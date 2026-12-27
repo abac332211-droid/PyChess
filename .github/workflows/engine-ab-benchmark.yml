@@ -53,7 +53,7 @@ concurrency:
 
 jobs:
   benchmark:
-    if: github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ENGINE_AB_MATCHES'
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ENGINE_AB_MATCHES' }}
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest
     timeout-minutes: 360

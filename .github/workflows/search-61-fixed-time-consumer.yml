@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   consume:
-    if: github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION'
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION' }}
     name: Restore Fixed Time Artifact and finish only the missing color
     runs-on: ubuntu-24.04
     timeout-minutes: 90

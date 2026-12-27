@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   continue:
-    if: github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION'
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION' }}
     name: Restore state and execute exactly the next durable pair
     runs-on: ubuntu-24.04
     timeout-minutes: 120

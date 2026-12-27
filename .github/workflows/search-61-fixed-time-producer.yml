@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   produce:
-    if: github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION'
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ONE_SEARCH61_OPERATION' }}
     name: Real Fastchess Fixed Time 10+1 partial-pair checkpoint
     runs-on: ubuntu-24.04
     timeout-minutes: 90
