@@ -323,6 +323,35 @@ class FastchessGateTests(unittest.TestCase):
                         self.fail("Durable claim service is mandatory")
                 popen.assert_not_called()
 
+
+    def test_fastchess_alias_cli_requires_durable_claim_before_popen(self):
+        output = self.root / "alias-fastchess-denied"
+        output.mkdir()
+        command = [
+            "fc-wrapper",
+            "-engine", "cmd=python", "args=engine.py", "dir=candidate",
+            "name=PyChess-candidate", "nodes=100000",
+            "-engine", "cmd=python", "args=engine.py", "dir=baseline",
+            "name=PyChess-baseline", "nodes=100000",
+            "-each", "option.Hash=32", "option.OwnBook=false",
+            "option.Threads=1", "-concurrency", "1",
+        ]
+        with patch.dict(os.environ, {
+            "SEARCH61_CLAIM_API_URL": "",
+            "SEARCH61_CLAIM_API_TOKEN": "",
+            "GITHUB_SHA": "a" * 40,
+        }, clear=False):
+            with patch("tools.search61_fastchess_gate.subprocess.Popen") as popen:
+                with self.assertRaisesRegex(FastchessGateError, "Durable SEARCH-61 claim denied"):
+                    with launch_fastchess(
+                        command, cwd=self.root, output_dir=output,
+                        operation_id="search61:" + ("e" * 64) + ":batch-alias",
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        env=dict(os.environ),
+                    ):
+                        self.fail("Fastchess CLI alias must not bypass durable Claims")
+                popen.assert_not_called()
+
     def test_config_snapshot_remains_unchanged_after_source_file_mutation(self):
         import json
         from tools.search61_resource_policy import FIXED_NODES_PER_MOVE

@@ -321,6 +321,11 @@ def launch_fastchess(
     is_fastchess = (
         executable.name.lower() in {"fastchess", "fastchess.exe"}
         or resolved_executable.name.lower() in {"fastchess", "fastchess.exe"}
+        # The CLI shape is authoritative when a wrapper/symlink gives the
+        # executable a non-standard filename. Every Fastchess launch uses one
+        # of these two entry forms and must therefore require the durable Claim.
+        or "-engine" in command
+        or "-config" in command
     )
     prepared_command = list(command)
     frozen_config_dir: Path | None = None
