@@ -14,8 +14,16 @@ class Search61ResourcePolicyTests(unittest.TestCase):
         baseline_limit = candidate_limit if baseline_limit is None else baseline_limit
         return {
             "engines": [
-                {"name": "PyChess-candidate", "limit": copy.deepcopy(candidate_limit)},
-                {"name": "PyChess-baseline", "limit": copy.deepcopy(baseline_limit)},
+                {
+                    "name": "PyChess-candidate",
+                    "limit": copy.deepcopy(candidate_limit),
+                    "options": [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]],
+                },
+                {
+                    "name": "PyChess-baseline",
+                    "limit": copy.deepcopy(baseline_limit),
+                    "options": [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]],
+                },
             ],
             "concurrency": 1,
         }
