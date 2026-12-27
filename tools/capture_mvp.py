@@ -2770,6 +2770,14 @@ def main():
             mobile_page = mobile_context.new_page()
             mobile_page.on("pageerror", lambda error: errors.append(str(error)))
             mobile_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            # A fresh browser context starts in play mode with both analysis
+            # toggles off. Enable piece study explicitly while preserving the
+            # play mode, then verify a touch tap can produce analysis options.
+            mobile_page.locator("#mode-teach").click()
+            mobile_page.wait_for_function("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return s.mode === 'play' && s.studyAnalysisEnabled === true;
+            }""", timeout=15000)
             mobile_page.locator("#sq-e2").tap()
             mobile_page.wait_for_function(
                 "() => document.querySelectorAll('#move-list .move-option').length >= 1",
