@@ -261,6 +261,39 @@ class FastchessGateTests(unittest.TestCase):
         self.assertTrue(calls)
         self.assertTrue(all(any(k.arg == "operation_id" for k in call.keywords) for call in calls))
 
+
+    def test_final_resource_policy_rejects_mixed_config_before_spawning(self):
+        config = {
+            "engines": [
+                {
+                    "name": "PyChess-candidate",
+                    "limit": {"nodes": 100000, "plies": 0},
+                    "options": [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]],
+                },
+                {
+                    "name": "PyChess-baseline",
+                    "limit": {"nodes": 100000, "plies": 0, "tc": {"time": 10000, "increment": 1000}},
+                    "options": [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]],
+                },
+            ],
+            "concurrency": 1,
+        }
+        config_path = self.root / "config.input.json"
+        import json
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        output = self.root / "final-resource-policy"
+        output.mkdir()
+        with self.assertRaisesRegex(FastchessGateError, "Final Fastchess resource policy"):
+            with launch_fastchess(
+                ["fastchess", "-config", f"file={config_path}"],
+                cwd=self.root, output_dir=output,
+                operation_id="gate-test:invalid-resource-config",
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=dict(os.environ),
+            ):
+                self.fail("mixed final config must be rejected before Popen")
+
+
     def test_launchers_have_no_direct_popen_calls(self):
         paths = (
             Path("tools/benchmark_engine_ab.py"),

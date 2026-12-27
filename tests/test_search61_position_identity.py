@@ -46,6 +46,24 @@ class PositionIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             canonical_epd_identity("8/8/8/8/8/8/8/8 w - -")
 
+    def test_benchmark_and_multibatch_adapters_share_legal_ep_identity(self):
+        from tools.benchmark_engine_ab import _canonical_fastchess_fen
+        from tools.search61_multibatch_orchestrator import _canonical_opening_fen
+        from tools.search61_resume_runner import canonical_epd_identity as resume_identity
+
+        cases = (
+            "k7/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            "k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            "k7/8/8/3p4/8/8/8/4K3 w - d6 0 1",
+        )
+        for fen in cases:
+            with self.subTest(fen=fen):
+                expected = canonical_epd_identity(fen)
+                self.assertEqual(_canonical_fastchess_fen(fen), expected)
+                self.assertEqual(_canonical_opening_fen(fen), expected)
+                self.assertEqual(resume_identity(fen), expected)
+
+
 
 if __name__ == "__main__":
     unittest.main()

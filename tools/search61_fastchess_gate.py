@@ -22,6 +22,8 @@ import tempfile
 import time
 from typing import Any, Iterator, Sequence
 
+from tools.search61_resource_policy import ResourcePolicyError, validate_fastchess_launch
+
 
 class FastchessGateError(RuntimeError):
     """Fastchess launch was rejected because exclusivity could not be proven."""
@@ -235,6 +237,10 @@ def launch_fastchess(
         not isinstance(item, str) or not item for item in command
     ):
         raise FastchessGateError("Fastchess command must be a non-empty argv sequence")
+    try:
+        validate_fastchess_launch(command, cwd=cwd)
+    except ResourcePolicyError as exc:
+        raise FastchessGateError(f"Final Fastchess resource policy rejected launch: {exc}") from exc
     lock_path, claim_dir = _gate_paths()
     lock_fd = _open_global_lock(lock_path, command)
     claim_path: Path | None = None

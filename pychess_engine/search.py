@@ -121,6 +121,7 @@ class Searcher:
         self.superseded = False
         self.stop_reason: str | None = None
         self.stop_reason_lock = threading.Lock()
+        self.search_returned = False
         self.search_completed_event = threading.Event()
         self.ponder_hit_event = threading.Event()
         self.done_event = threading.Event()
@@ -148,11 +149,28 @@ class Searcher:
     def finalize_stop_reason(self, fallback: str = "unknown") -> str:
         return self.set_stop_reason(fallback)
 
+    def mark_search_returned(self) -> str:
+        """Linearize normal search completion before the UCI worker publishes its event."""
+        with self.stop_reason_lock:
+            if self.stop_reason is None:
+                self.stop_reason = "natural_completion"
+            self.search_returned = True
+            return self.stop_reason
+
     def request_stop(self, superseded=False, reason="external_stop"):
-        self.set_stop_reason(reason)
-        if superseded:
-            self.superseded = True
-        self._abort = True
+        allowed = {
+            "node_limit", "time_limit", "external_stop",
+            "natural_completion", "process_shutdown", "unknown",
+        }
+        if reason not in allowed:
+            raise ValueError(f"Unsupported search stop reason: {reason!r}")
+        with self.stop_reason_lock:
+            if self.stop_reason is None and not self.search_returned:
+                self.stop_reason = reason
+            if superseded:
+                self.superseded = True
+            if not self.search_returned:
+                self._abort = True
         self.ponder_hit_event.set()
 
     def on_ponderhit(self):
@@ -175,6 +193,7 @@ class Searcher:
             self.set_stop_reason("unknown")
             self.stop = True
             return
+        # Deterministic simultaneous-limit precedence: node_limit wins over time_limit.
         if self.node_limit is not None and self.nodes >= self.node_limit:
             self.set_stop_reason("node_limit")
             self.stop = True
@@ -585,6 +604,12 @@ class Searcher:
         output_stream.flush()
 
     def search_with_pv(self, max_depth=MAX_PLY, silent=False):
+        result = self._search_with_pv_impl(max_depth=max_depth, silent=silent)
+        if not (self.is_ponder or self.is_infinite):
+            self.mark_search_returned()
+        return result
+
+    def _search_with_pv_impl(self, max_depth=MAX_PLY, silent=False):
         max_depth = max(1, max_depth)
         legal_root = self.pos.legal_moves()
         if not legal_root:

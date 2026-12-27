@@ -75,3 +75,118 @@ def validate_fastchess_config(
     if signatures[0] != signatures[1]:
         raise ResourcePolicyError("Candidate and Baseline resource limits are not identical")
     return signatures[0], signatures[1]
+
+
+_EXPECTED_UCI_OPTIONS = {"Hash": "32", "OwnBook": "false", "Threads": "1"}
+
+
+def validate_final_fastchess_config(config: Any) -> str:
+    """Validate the last JSON configuration before the Fastchess process is spawned."""
+    selected_mode = None
+    errors = []
+    for mode in ("fixed_nodes", "fixed_time"):
+        try:
+            validate_fastchess_config(config, mode)
+        except ResourcePolicyError as exc:
+            errors.append(f"{mode}: {exc}")
+            continue
+        selected_mode = mode
+        break
+    if selected_mode is None:
+        raise ResourcePolicyError("Final Fastchess config violates both resource modes: " + "; ".join(errors))
+
+    engines = config["engines"]
+    for engine in engines:
+        options = engine.get("options")
+        if not isinstance(options, list) or len(options) != len(_EXPECTED_UCI_OPTIONS):
+            raise ResourcePolicyError(f"{engine['name']}: UCI resources must be exactly Hash=32, OwnBook=false, Threads=1")
+        option_map = {}
+        for item in options:
+            if not isinstance(item, list) or len(item) != 2 or not isinstance(item[0], str):
+                raise ResourcePolicyError(f"{engine['name']}: malformed UCI option entry")
+            if item[0] in option_map:
+                raise ResourcePolicyError(f"{engine['name']}: duplicate UCI option {item[0]!r}")
+            option_map[item[0]] = str(item[1])
+        if option_map != _EXPECTED_UCI_OPTIONS:
+            raise ResourcePolicyError(f"{engine['name']}: UCI resource options differ from the pinned protocol")
+    return selected_mode
+
+
+def validate_fastchess_command(command: Any) -> str:
+    """Validate resource limits encoded in the direct Fastchess CLI form."""
+    if not isinstance(command, (list, tuple)) or not command or any(not isinstance(item, str) for item in command):
+        raise ResourcePolicyError("Fastchess command must be a string argv sequence")
+    engine_positions = [index for index, token in enumerate(command) if token == "-engine"]
+    each_positions = [index for index, token in enumerate(command) if token == "-each"]
+    if len(engine_positions) != 2 or len(each_positions) != 1 or each_positions[0] <= engine_positions[-1]:
+        raise ResourcePolicyError("Fastchess CLI must declare exactly two engines followed by one -each resource block")
+    each_index = each_positions[0]
+    segments = []
+    for start, end in ((engine_positions[0], engine_positions[1]), (engine_positions[1], each_index)):
+        segment = list(command[start + 1:end])
+        names = [item.split("=", 1)[1] for item in segment if item.startswith("name=")]
+        if len(names) != 1:
+            raise ResourcePolicyError("Each Fastchess engine must have exactly one explicit name")
+        segments.append((names[0], segment))
+    if [item[0] for item in segments] != ["PyChess-candidate", "PyChess-baseline"]:
+        raise ResourcePolicyError("Fastchess CLI engine order/names differ from Candidate then Baseline")
+
+    node_values = [[item.split("=", 1)[1] for item in segment if item.startswith("nodes=")] for _, segment in segments]
+    for _, segment in segments:
+        if any(item.startswith(("tc=", "wtime=", "btime=", "winc=", "binc=", "movetime=", "movestogo=")) for item in segment):
+            raise ResourcePolicyError("Fastchess CLI contains a competing per-engine clock limit")
+    common = list(command[each_index + 1:])
+    options = [item for item in common if item.startswith("option.")]
+    option_map = {}
+    for item in options:
+        if "=" not in item:
+            raise ResourcePolicyError(f"Malformed Fastchess UCI option {item!r}")
+        key, value = item[len("option."):].split("=", 1)
+        if key in option_map:
+            raise ResourcePolicyError(f"Duplicate Fastchess UCI option {key!r}")
+        option_map[key] = value
+    if option_map != _EXPECTED_UCI_OPTIONS:
+        raise ResourcePolicyError("Fastchess CLI UCI resources differ from the pinned protocol")
+    concurrency_positions = [index for index, item in enumerate(common) if item == "-concurrency"]
+    if len(concurrency_positions) != 1 or concurrency_positions[0] + 1 >= len(common) or common[concurrency_positions[0] + 1] != "1":
+        raise ResourcePolicyError("Fastchess CLI must enforce concurrency=1")
+
+    if node_values == [["100000"], ["100000"]]:
+        if any(item.startswith("tc=") for item in common):
+            raise ResourcePolicyError("Fixed Nodes CLI cannot include a competing clock")
+        return "fixed_nodes"
+    if node_values == [[], []]:
+        clocks = [item for item in common if item.startswith("tc=")]
+        if clocks != ["tc=10+1"]:
+            raise ResourcePolicyError("Fixed Time CLI must use exactly tc=10+1 and no node limit")
+        return "fixed_time"
+    raise ResourcePolicyError("Candidate and Baseline Fastchess CLI resource limits are mixed or unequal")
+
+
+def validate_fastchess_launch(command: Any, *, cwd: Any) -> str | None:
+    """Dispatch to the final-boundary validator for config-file or direct CLI launches."""
+    if not isinstance(command, (list, tuple)) or not command:
+        raise ResourcePolicyError("Fastchess launch command is empty")
+    if "-config" in command:
+        positions = [index for index, token in enumerate(command) if token == "-config"]
+        if len(positions) != 1 or positions[0] + 1 >= len(command):
+            raise ResourcePolicyError("Fastchess config-file argument is malformed")
+        value = command[positions[0] + 1]
+        if not value.startswith("file=") or not value[5:]:
+            raise ResourcePolicyError("Fastchess config-file argument must use file=<path>")
+        from pathlib import Path
+        import json
+        path = Path(value[5:])
+        if not path.is_absolute():
+            path = Path(cwd) / path
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ResourcePolicyError(f"Cannot read final Fastchess config {path}: {exc}") from exc
+        return validate_final_fastchess_config(config)
+    if "-engine" in command:
+        return validate_fastchess_command(command)
+    from pathlib import Path
+    if Path(command[0]).name.lower() == "fastchess":
+        raise ResourcePolicyError("Fastchess executable cannot launch without a validated resource config")
+    return None

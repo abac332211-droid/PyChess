@@ -445,6 +445,72 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertEqual(time_searcher.stop_reason, "time_limit")
         self.assertTrue(time_searcher.stop)
 
+
+    def test_stop_after_search_return_commit_cannot_overwrite_natural_completion(self):
+        engine = EngineState()
+        engine.own_book = False
+        output = io.StringIO()
+        committed = threading.Event()
+        release = threading.Event()
+        stop_requested = threading.Event()
+        original_mark = Searcher.mark_search_returned
+        original_request = Searcher.request_stop
+
+        def gated_mark(searcher):
+            result = original_mark(searcher)
+            committed.set()
+            self.assertTrue(release.wait(timeout=2.0))
+            return result
+
+        def observed_stop(searcher, *args, **kwargs):
+            result = original_request(searcher, *args, **kwargs)
+            stop_requested.set()
+            return result
+
+        with patch.object(Searcher, "mark_search_returned", gated_mark), patch.object(
+            Searcher, "request_stop", observed_stop
+        ):
+            searcher = handle_go(
+                engine, Position(), parse_go(Position(), "go depth 1".split()),
+                output_stream=output,
+            )
+            self.assertTrue(committed.wait(timeout=2.0))
+            stopper = threading.Thread(
+                target=stop_active_search,
+                args=(engine,),
+                kwargs={"superseded": False, "reason": "external_stop"},
+                daemon=True,
+            )
+            stopper.start()
+            self.assertTrue(stop_requested.wait(timeout=2.0))
+            release.set()
+            stopper.join(timeout=3.0)
+            self.assertFalse(stopper.is_alive())
+            self.assertTrue(searcher.done_event.wait(timeout=2.0))
+
+        self.assertEqual(searcher.stop_reason, "natural_completion")
+        self.assertFalse(searcher._abort)
+        self.assertTrue(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
+
+    def test_node_limit_wins_when_node_and_time_limits_become_due_together(self):
+        searcher = Searcher(
+            Position(), TranspositionTable(1), node_limit=1024, movetime=-1.0
+        )
+        for _ in range(1024):
+            searcher._tick()
+        self.assertEqual(searcher.stop_reason, "node_limit")
+        self.assertTrue(searcher.stop)
+
+    def test_search_completion_reason_does_not_leak_between_searchers(self):
+        first = Searcher(Position(), TranspositionTable(1))
+        first.mark_search_returned()
+        second = Searcher(Position(), TranspositionTable(1))
+        second.request_stop(reason="external_stop")
+        second.mark_search_returned()
+        self.assertEqual(first.stop_reason, "natural_completion")
+        self.assertEqual(second.stop_reason, "external_stop")
+
+
     def test_unknown_reason_is_explicit_when_no_cause_can_be_attributed(self):
         searcher = Searcher(Position(), TranspositionTable(1))
         self.assertEqual(searcher.finalize_stop_reason("unknown"), "unknown")

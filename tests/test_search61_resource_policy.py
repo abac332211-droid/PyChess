@@ -68,6 +68,53 @@ class Search61ResourcePolicyTests(unittest.TestCase):
         with self.assertRaises(ResourcePolicyError):
             validate_engine_limit({"nodes": FIXED_NODES_PER_MOVE}, "automatic")
 
+    def _direct_command(self, mode):
+        candidate = ["-engine", "cmd=python", 'args="engine.py"', "dir=candidate", "name=PyChess-candidate"]
+        baseline = ["-engine", "cmd=python", 'args="engine.py"', "dir=baseline", "name=PyChess-baseline"]
+        if mode == "fixed_nodes":
+            candidate.append("nodes=100000")
+            baseline.append("nodes=100000")
+            each = ["-each", "option.Hash=32", "option.OwnBook=false", "option.Threads=1", "-concurrency", "1"]
+        else:
+            each = ["-each", "tc=10+1", "option.Hash=32", "option.OwnBook=false", "option.Threads=1", "-concurrency", "1"]
+        return ["fastchess", *candidate, *baseline, *each]
+
+    def test_final_config_validator_accepts_both_pinned_modes(self):
+        nodes = self._config({"nodes": FIXED_NODES_PER_MOVE, "plies": 0})
+        timed = self._config({
+            "nodes": 0, "plies": 0,
+            "tc": {"time": FIXED_TIME_MS, "increment": FIXED_TIME_INCREMENT_MS,
+                   "fixed_time": 0, "moves": 0, "timemargin": 0},
+        })
+        from tools.search61_resource_policy import validate_final_fastchess_config
+        self.assertEqual(validate_final_fastchess_config(nodes), "fixed_nodes")
+        self.assertEqual(validate_final_fastchess_config(timed), "fixed_time")
+
+    def test_final_config_validator_rejects_option_mutation(self):
+        from tools.search61_resource_policy import validate_final_fastchess_config
+        config = self._config({"nodes": FIXED_NODES_PER_MOVE, "plies": 0})
+        for engine in config["engines"]:
+            engine["options"] = [["Hash", "64"], ["OwnBook", "false"], ["Threads", "1"]]
+        with self.assertRaisesRegex(ResourcePolicyError, "UCI resource options"):
+            validate_final_fastchess_config(config)
+
+    def test_direct_fastchess_command_validator_accepts_pinned_modes(self):
+        from tools.search61_resource_policy import validate_fastchess_command
+        self.assertEqual(validate_fastchess_command(self._direct_command("fixed_nodes")), "fixed_nodes")
+        self.assertEqual(validate_fastchess_command(self._direct_command("fixed_time")), "fixed_time")
+
+    def test_direct_fastchess_command_validator_rejects_mixed_resources(self):
+        from tools.search61_resource_policy import validate_fastchess_command
+        command = self._direct_command("fixed_nodes")
+        command[command.index("nodes=100000")] = "nodes=99999"
+        with self.assertRaisesRegex(ResourcePolicyError, "unequal"):
+            validate_fastchess_command(command)
+        command = self._direct_command("fixed_nodes")
+        command.extend(["tc=10+1"])
+        with self.assertRaisesRegex(ResourcePolicyError, "competing clock"):
+            validate_fastchess_command(command)
+
+
 
 if __name__ == "__main__":
     unittest.main()
