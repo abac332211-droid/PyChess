@@ -2791,11 +2791,33 @@ def main():
               ))?.uci || null;
             }""")
             assert touch_uci, "No naturally tappable move target in touch browser"
+            touch_point = mobile_page.evaluate("""uci => {
+              const svg = document.querySelector('#arrows');
+              const target = svg.querySelector('.arrow-hit-path[data-uci="' + uci + '"]');
+              const match = target && target.getAttribute('d').match(
+                /^M\\s*([-+0-9.eE]+)\\s+([-+0-9.eE]+)\\s+L\\s*([-+0-9.eE]+)\\s+([-+0-9.eE]+)$/
+              );
+              if (!match) throw new Error('Cannot resolve SVG hit-path geometry for ' + uci);
+              const [, x1, y1, x2, y2] = match.map(Number);
+              // Tap near the source end of the arrow, outside its destination
+              // square. A tap inside the destination is intentionally a game
+              // move when a piece is selected in play mode.
+              const point = svg.createSVGPoint();
+              point.x = x1 + (x2 - x1) * 0.05;
+              point.y = y1 + (y2 - y1) * 0.05;
+              const client = point.matrixTransform(target.getScreenCTM());
+              const destination = document.getElementById('sq-' + uci.slice(2, 4));
+              const rect = destination.getBoundingClientRect();
+              const insideDestination = client.x >= rect.left && client.x <= rect.right &&
+                client.y >= rect.top && client.y <= rect.bottom;
+              return {x:client.x, y:client.y, insideDestination};
+            }""", touch_uci)
+            assert not touch_point["insideDestination"], {"uci":touch_uci, **touch_point}
             mobile_page.evaluate("""uci => {
-              const target = document.querySelector('#arrows .arrow-hit[data-uci="' + uci + '"]');
+              const target = document.querySelector('#arrows .arrow-hit-path[data-uci="' + uci + '"]');
               const recorder = {pointerDown: [], pointerUp: [], click: []};
               window.__arrowTouchTrace = recorder;
-            window.__touchUci = uci;
+              window.__touchUci = uci;
               const describe = event => {
                 const element = event.target && event.target.closest
                   ? event.target.closest('[data-uci]') : null;
@@ -2819,12 +2841,13 @@ def main():
                 window.__lastArrowPointerType = event.pointerType;
               }, {once: true, capture: true});
             }""", touch_uci)
-            mobile_page.locator('#arrows .arrow-hit[data-uci="' + touch_uci + '"]').tap()
+            mobile_page.touchscreen.tap(touch_point["x"], touch_point["y"])
             touch_diagnostics = mobile_page.evaluate("""() => ({
               expectedUci: window.__touchUci || null,
               trace: window.__arrowTouchTrace,
               pointerType: window.__lastArrowPointerType,
               selectedMove: window.__PYCHESS_TEST__.snapshot().selectedMove,
+              mode: window.__PYCHESS_TEST__.snapshot().mode,
               moveDetail: document.querySelector('#move-detail').innerText,
               moveDetailHeading: document.querySelector('#move-detail h2')?.innerText || null,
               targetCount: document.querySelectorAll('#arrows .arrow-hit').length
@@ -2836,6 +2859,9 @@ def main():
             assert touch_diagnostics["selectedMove"] == touch_uci, {
                 "expectedUci": touch_uci, **touch_diagnostics
             }
+            assert touch_diagnostics["mode"] == "play", touch_diagnostics
+            assert touch_diagnostics["trace"]["click"][-1]["uci"] == touch_uci, touch_diagnostics
+            assert touch_diagnostics["trace"]["click"][-1]["targetClass"] == "arrow-hit-path", touch_diagnostics
             assert pointer_type == "touch", touch_diagnostics
             evidence["mobile_touch_tap"] = {
                 "uci": touch_uci,
