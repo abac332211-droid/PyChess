@@ -2793,15 +2793,50 @@ def main():
             assert touch_uci, "No naturally tappable move target in touch browser"
             mobile_page.evaluate("""uci => {
               const target = document.querySelector('#arrows .arrow-hit[data-uci="' + uci + '"]');
+              const recorder = {pointerDown: [], pointerUp: [], click: []};
+              window.__arrowTouchTrace = recorder;
+            window.__touchUci = uci;
+              const describe = event => {
+                const element = event.target && event.target.closest
+                  ? event.target.closest('[data-uci]') : null;
+                return {
+                  type: event.type,
+                  pointerType: event.pointerType || null,
+                  tag: event.target && event.target.tagName,
+                  className: event.target && event.target.getAttribute('class'),
+                  uci: element && element.dataset.uci,
+                  targetClass: element && element.getAttribute('class'),
+                  connected: !!(element && element.isConnected)
+                };
+              };
+              for (const type of ['pointerdown', 'pointerup', 'click']) {
+                document.querySelector('#arrows').addEventListener(type, event => {
+                  recorder[type === 'pointerdown' ? 'pointerDown' : type === 'pointerup' ? 'pointerUp' : 'click'].push(describe(event));
+                }, true);
+              }
               window.__lastArrowPointerType = null;
               target.addEventListener('pointerdown', event => {
                 window.__lastArrowPointerType = event.pointerType;
               }, {once: true, capture: true});
             }""", touch_uci)
             mobile_page.locator('#arrows .arrow-hit[data-uci="' + touch_uci + '"]').tap()
-            assert mobile_page.locator("#move-detail h2").inner_text() == touch_uci
-            pointer_type = mobile_page.evaluate("() => window.__lastArrowPointerType")
-            assert pointer_type == "touch", pointer_type
+            touch_diagnostics = mobile_page.evaluate("""() => ({
+              expectedUci: window.__touchUci || null,
+              trace: window.__arrowTouchTrace,
+              pointerType: window.__lastArrowPointerType,
+              selectedMove: window.__PYCHESS_TEST__.snapshot().selectedMove,
+              moveDetail: document.querySelector('#move-detail').innerText,
+              moveDetailHeading: document.querySelector('#move-detail h2')?.innerText || null,
+              targetCount: document.querySelectorAll('#arrows .arrow-hit').length
+            })""")
+            pointer_type = touch_diagnostics["pointerType"]
+            assert touch_diagnostics["moveDetailHeading"] == touch_uci, {
+                "expectedUci": touch_uci, **touch_diagnostics
+            }
+            assert touch_diagnostics["selectedMove"] == touch_uci, {
+                "expectedUci": touch_uci, **touch_diagnostics
+            }
+            assert pointer_type == "touch", touch_diagnostics
             evidence["mobile_touch_tap"] = {
                 "uci": touch_uci,
                 "pointer_type": pointer_type,
