@@ -48,6 +48,7 @@ from tools.search61_resume_runner import (
     write_artifact_manifest,
 )
 from tools import benchmark_engine_ab as bench
+from tools.search61_fastchess_gate import launch_fastchess
 
 
 def _expect_reject(label: str, operation) -> dict[str, Any]:
@@ -104,57 +105,54 @@ def _real_interrupt_during_second_leg(
     with stdout_path.open("x", encoding="utf-8") as stdout, stderr_path.open(
         "x", encoding="utf-8"
     ) as stderr:
-        process = subprocess.Popen(
-            command,
-            cwd=ROOT,
-            stdout=stdout,
-            stderr=stderr,
-            text=True,
+        with launch_fastchess(
+            command, cwd=ROOT, output_dir=output_dir,
+            stdout=stdout, stderr=stderr, text=True,
             env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        deadline = started_at + 900
-        while process.poll() is None and time.monotonic() < deadline:
-            if events_path.is_file():
+        ) as process:
+            deadline = started_at + 900
+            while process.poll() is None and time.monotonic() < deadline:
+                if events_path.is_file():
+                    try:
+                        events = _read_event_lines(events_path, allow_torn_tail=True)
+                    except ResumeError:
+                        events = []
+                    started = [
+                        e for e in events
+                        if e.get("event") == "game_started" and e.get("game") == 1
+                    ]
+                    thinking = [
+                        e for e in events
+                        if e.get("event") == "thinking"
+                        and e.get("game") == 1
+                        and e.get("engine") in ("PyChess-candidate", "PyChess-baseline")
+                    ]
+                    finished = [
+                        e for e in events
+                        if e.get("event") == "game_finished" and e.get("game") == 1
+                    ]
+                    if started and thinking and not finished:
+                        process.send_signal(signal.SIGTERM)
+                        triggered = True
+                        break
+                time.sleep(0.01)
+            if not triggered:
+                process.send_signal(signal.SIGTERM)
                 try:
-                    events = _read_event_lines(events_path, allow_torn_tail=True)
-                except ResumeError:
-                    events = []
-                started = [
-                    e for e in events
-                    if e.get("event") == "game_started" and e.get("game") == 1
-                ]
-                thinking = [
-                    e for e in events
-                    if e.get("event") == "thinking"
-                    and e.get("game") == 1
-                    and e.get("engine") in ("PyChess-candidate", "PyChess-baseline")
-                ]
-                finished = [
-                    e for e in events
-                    if e.get("event") == "game_finished" and e.get("game") == 1
-                ]
-                if started and thinking and not finished:
-                    process.send_signal(signal.SIGTERM)
-                    triggered = True
-                    break
-            time.sleep(0.01)
-        if not triggered:
-            process.send_signal(signal.SIGTERM)
+                    process.wait(timeout=45)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    killed = True
+                raise ResumeError(
+                    "Could not observe a score-bearing Fastchess thinking event before the safety timeout"
+                )
             try:
-                process.wait(timeout=45)
+                returncode = process.wait(timeout=45)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait()
+                returncode = process.wait()
                 killed = True
-            raise ResumeError(
-                "Could not observe a score-bearing Fastchess thinking event before the safety timeout"
-            )
-        try:
-            returncode = process.wait(timeout=45)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            returncode = process.wait()
-            killed = True
 
     events = _read_event_lines(events_path)
     started = [e for e in events if e.get("event") == "game_started" and e.get("game") == 1]

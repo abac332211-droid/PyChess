@@ -216,6 +216,23 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertIn("-sprt", command)
         self.assertNotIn("tc=10+0.1", command)
 
+    def test_fastchess_command_enables_engine_and_search_telemetry(self):
+        command = build_fastchess_command(
+            Path("/tmp/fastchess"), sys.executable,
+            Path("/tmp/baseline"), Path("/tmp/candidate"),
+            Path("/tmp/openings.epd"), Path("/tmp/out"),
+            mode="fixed_nodes", rounds=2, nodes_per_move=100_000,
+            time_control="10+1", hash_mb=32, elo0=0.0, elo1=2.0,
+            alpha=0.05, beta=0.05,
+        )
+        self.assertIn("hashfull=true", command)
+        self.assertIn("latency=true", command)
+        self.assertIn("-show-latency", command)
+        self.assertIn("engine=true", command)
+        self.assertIn("nodes=true", command)
+        self.assertIn("nps=true", command)
+        self.assertIn("pv=true", command)
+
     def test_fixed_time_command_applies_equal_safe_time_control(self):
         command = build_fastchess_command(
             Path("/tmp/fastchess"), sys.executable,

@@ -132,6 +132,7 @@ def _make_fixed_time_batch(
         batch_dir, state["identity"],
         pair_override=pair_override,
         expected_candidate_color=expected_candidate_color,
+        opening_epd_lines=opening_file.read_text(encoding="utf-8").splitlines(),
     )
     return process, parsed
 

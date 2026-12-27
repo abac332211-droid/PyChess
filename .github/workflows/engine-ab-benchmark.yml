@@ -42,11 +42,9 @@ on:
         default: 2
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
+  group: pychess-search61-fastchess-global
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   benchmark:

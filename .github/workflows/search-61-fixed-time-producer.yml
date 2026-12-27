@@ -6,8 +6,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: search61-fixed-time-producer-${{ github.ref }}
+  group: pychess-search61-fastchess-global
   cancel-in-progress: false
+  queue: max
+
 jobs:
   produce:
     name: Real Fastchess Fixed Time 10+1 partial-pair checkpoint

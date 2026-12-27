@@ -7,8 +7,10 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: search61-fixed-time-consumer-${{ github.ref }}
+  group: pychess-search61-fastchess-global
   cancel-in-progress: false
+  queue: max
+
 jobs:
   consume:
     name: Restore Fixed Time Artifact and finish only the missing color

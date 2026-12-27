@@ -12,14 +12,36 @@ on:
       - "tests/test_engine_ab_resume.py"
       - "tests/test_search61_resume_runner.py"
       - "pychess_engine/uci.py"
+      - "tools/search61_fastchess_gate.py"
+      - "tools/search61_position_identity.py"
+      - "tools/search61_crash_window_probe.py"
+      - "tools/search61_fixed_time_runner.py"
+      - "tools/search61_multibatch_orchestrator.py"
+      - "tools/search61_multibatch_recovery.py"
+      - "tools/verify_search61_state12.py"
+      - "tests/test_search61_fastchess_gate.py"
+      - "tests/test_search61_position_identity.py"
+      - "tests/test_search61_state12_verifier.py"
       - ".github/workflows/search-61-resume-validation.yml"
   pull_request:
     branches: [main]
     paths:
       - "tools/benchmark_engine_ab.py"
       - "tools/benchmark_engine_ab_resume.py"
+      - "tools/search61_resume_runner.py"
+      - "tools/search61_fastchess_gate.py"
+      - "tools/search61_position_identity.py"
+      - "tools/search61_crash_window_probe.py"
+      - "tools/search61_fixed_time_runner.py"
+      - "tools/search61_multibatch_orchestrator.py"
+      - "tools/search61_multibatch_recovery.py"
+      - "tools/verify_search61_state12.py"
       - "tests/test_engine_ab_benchmark.py"
       - "tests/test_engine_ab_resume.py"
+      - "tests/test_search61_resume_runner.py"
+      - "tests/test_search61_fastchess_gate.py"
+      - "tests/test_search61_position_identity.py"
+      - "tests/test_search61_state12_verifier.py"
       - "pychess_engine/uci.py"
       - ".github/workflows/search-61-resume-validation.yml"
   workflow_dispatch:
@@ -28,8 +50,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: search61-resume-validation-${{ github.event.pull_request.number || github.ref }}
+  group: pychess-search61-fastchess-global
   cancel-in-progress: false
+  queue: max
 
 jobs:
   resume-unit:
@@ -50,6 +73,10 @@ jobs:
         run: |
           python -m unittest tests.test_engine_ab_resume -v
           python -m unittest tests.test_search61_resume_runner -v
+          python -m unittest tests.test_search61_fastchess_gate -v
+          python -m unittest tests.test_search61_position_identity -v
+          python -m unittest tests.test_search61_state12_verifier -v
+          python -m unittest tests.test_engine_ab_benchmark.TestEngineABBenchmark.test_fastchess_command_enables_engine_and_search_telemetry -v
           python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
 
   artifact-checkpoint:

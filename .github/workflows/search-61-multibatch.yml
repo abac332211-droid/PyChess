@@ -7,8 +7,10 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: search61-multibatch-${{ github.ref }}
+  group: pychess-search61-fastchess-global
   cancel-in-progress: false
+  queue: max
+
 jobs:
   continue:
     name: Restore state and execute exactly the next durable pair

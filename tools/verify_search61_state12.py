@@ -1,0 +1,814 @@
+#!/usr/bin/env python3
+"""Independent offline verifier for a 12-pair / 24-game SEARCH-61 state.
+
+This tool deliberately does not import the resume runner, its recovery code, or its
+state validators. It checks the artifact inventory, batch manifests, state checksum,
+pair/game ledgers, event-chain hashes, PGN/NDJSON agreement, pinned opening order,
+resource-mode configuration, and externally supplied provenance metadata.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import chess
+
+SCHEMA_VERSION = 1
+PAIR_COUNT = 12
+GAME_COUNT = 24
+REQUIRED_FILES = (
+    "games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt",
+    "config.input.json", "config.output.json", "command.json", "validation.json",
+)
+ZERO_HASH = "0" * 64
+RESULTS = {"1-0", "0-1", "1/2-1/2"}
+
+
+class VerificationError(ValueError):
+    pass
+
+
+def canonical_json(value: Any) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+def sha256_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _hex(value: Any, length: int, label: str) -> None:
+    if (
+        not isinstance(value, str) or len(value) != length
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise VerificationError(f"{label} must be {length} lowercase hexadecimal characters")
+
+
+def _fastchess_opening_order(items: list[str], seed: int) -> list[str]:
+    """Independent reproduction of Fastchess v1.8.3-alpha mt19937_64 shuffle."""
+    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= (1 << 64) - 1:
+        raise VerificationError("opening_seed is not an unsigned 64-bit integer")
+    mt = [0] * 312
+    mt[0] = seed
+    mask = (1 << 64) - 1
+    for index in range(1, 312):
+        previous = mt[index - 1]
+        mt[index] = (6364136223846793005 * (previous ^ (previous >> 62)) + index) & mask
+    cursor = 312
+
+    def next_uint64() -> int:
+        nonlocal cursor
+        if cursor >= 312:
+            for index in range(312):
+                value = (mt[index] & 0xFFFFFFFF80000000) + (mt[(index + 1) % 312] & 0x7FFFFFFF)
+                twisted = value >> 1
+                if value & 1:
+                    twisted ^= 0xB5026F5AA96619E9
+                mt[index] = mt[(index + 156) % 312] ^ twisted
+            cursor = 0
+        value = mt[cursor]
+        cursor += 1
+        value ^= (value >> 29) & 0x5555555555555555
+        value ^= (value << 17) & 0x71D67FFFEDA60000
+        value ^= (value << 37) & 0xFFF7EEE000000000
+        value ^= value >> 43
+        return value & mask
+
+    ordered = list(items)
+    for index in range(max(0, len(ordered) - 1)):
+        selected = index + next_uint64() % (len(ordered) - index)
+        ordered[index], ordered[selected] = ordered[selected], ordered[index]
+    return ordered
+
+
+def _parse_position(value: str) -> chess.Board:
+    fields = value.strip().split()
+    if len(fields) not in (4, 6):
+        raise VerificationError("Position must contain four EPD fields or six FEN fields")
+    try:
+        if len(fields) == 4:
+            board, _operations = chess.Board.from_epd(" ".join(fields))
+        else:
+            board = chess.Board(" ".join(fields))
+    except (ValueError, IndexError) as exc:
+        raise VerificationError(f"Invalid EPD/FEN position: {exc}") from exc
+    if not board.is_valid():
+        raise VerificationError("Position is not a valid chess position")
+    return board
+
+
+def _canonical_epd(value: str) -> str:
+    """Semantic opening identity: board, turn, castling and legally available EP."""
+    return " ".join(_parse_position(value).fen(en_passant="legal").split()[:4])
+
+
+def _canonical_fen_state(value: str) -> str:
+    """Complete six-field FEN identity, retaining both move counters."""
+    if len(value.strip().split()) != 6:
+        raise VerificationError("Full FEN-state comparison requires all six fields")
+    result = _parse_position(value).fen(en_passant="legal")
+    if len(result.split()) != 6:
+        raise VerificationError("Canonical full FEN did not retain six fields")
+    return result
+
+
+def _load_json(path: Path, label: str) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise VerificationError(f"Cannot read {label}: {exc}") from exc
+
+
+def _verify_inventory(root: Path, manifest_name: str) -> dict[str, Any]:
+    manifest_path = root / manifest_name
+    manifest = _load_json(manifest_path, "root artifact manifest")
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+        raise VerificationError("Root artifact manifest schema is invalid")
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise VerificationError("Root artifact manifest has no file table")
+    actual: dict[str, Path] = {}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            raise VerificationError(f"Artifact contains a symbolic link: {path.relative_to(root)}")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise VerificationError(f"Artifact contains a non-regular entry: {path.relative_to(root)}")
+        relative = path.relative_to(root).as_posix()
+        if relative != manifest_name:
+            actual[relative] = path
+    if set(actual) != set(files):
+        missing = sorted(set(files) - set(actual))
+        extra = sorted(set(actual) - set(files))
+        raise VerificationError(f"Root manifest inventory mismatch: missing={missing}, extra={extra}")
+    for name, record in files.items():
+        if not isinstance(record, dict):
+            raise VerificationError(f"Invalid root manifest record for {name}")
+        path = actual[name]
+        if path.stat().st_size != record.get("size") or sha256_file(path) != record.get("sha256"):
+            raise VerificationError(f"Root artifact SHA256/size mismatch: {name}")
+    if manifest.get("file_count") != len(files):
+        raise VerificationError("Root manifest file_count differs from its file table")
+    return manifest
+
+
+def _verify_batch_directory(path: Path, experiment_id: str, expected_batch_id: str) -> dict[str, Any]:
+    manifest = _load_json(path / "manifest.json", f"{expected_batch_id} batch manifest")
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != SCHEMA_VERSION:
+        raise VerificationError(f"{expected_batch_id}: batch manifest schema is invalid")
+    if manifest.get("experiment_id") != experiment_id or manifest.get("batch_id") != expected_batch_id:
+        raise VerificationError(f"{expected_batch_id}: experiment/batch identity mismatch")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or set(files) != set(REQUIRED_FILES):
+        raise VerificationError(f"{expected_batch_id}: manifest does not cover the exact required file set")
+    if manifest.get("required_files") != list(REQUIRED_FILES):
+        raise VerificationError(f"{expected_batch_id}: required_files contract differs")
+    for name, record in files.items():
+        file_path = path / name
+        if file_path.is_symlink() or not file_path.is_file():
+            raise VerificationError(f"{expected_batch_id}: missing or unsafe evidence file {name}")
+        if not isinstance(record, dict):
+            raise VerificationError(f"{expected_batch_id}: malformed record for {name}")
+        if file_path.stat().st_size != record.get("size") or sha256_file(file_path) != record.get("sha256"):
+            raise VerificationError(f"{expected_batch_id}: SHA256/size mismatch for {name}")
+    actual = {item.name for item in path.iterdir() if item.name != "manifest.json"}
+    if actual != set(REQUIRED_FILES):
+        raise VerificationError(
+            f"{expected_batch_id}: file inventory mismatch: "
+            f"missing={sorted(set(REQUIRED_FILES)-actual)}, extra={sorted(actual-set(REQUIRED_FILES))}"
+        )
+    if manifest.get("missing_files") != [] or manifest.get("unexpected_files") != []:
+        raise VerificationError(f"{expected_batch_id}: manifest records missing or unexpected files")
+    if manifest.get("complete") is not True:
+        raise VerificationError(f"{expected_batch_id}: batch manifest is not complete")
+    return manifest
+
+
+def _parse_pgn(path: Path, starts: dict[int, dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    content = path.read_text(encoding="utf-8")
+    blocks = [
+        item for item in re.split(r"(?m)(?=^\[Event\s)", content)
+        if item.strip()
+    ]
+    games: dict[int, dict[str, Any]] = {}
+    for block_number, block in enumerate(blocks, 1):
+        header_text, separator, body = block.partition("\n\n")
+        if not separator:
+            raise VerificationError(f"PGN block {block_number} has no header/body separator")
+        tags: dict[str, str] = {}
+        for line in header_text.splitlines():
+            match = re.fullmatch(r'\[([A-Za-z0-9_]+)\s+"(.*)"\]', line.strip())
+            if match:
+                key, value = match.groups()
+                if key in tags:
+                    raise VerificationError(f"PGN block {block_number} duplicates tag {key}")
+                tags[key] = value
+        try:
+            game_id = int(tags["GameId"])
+        except (KeyError, ValueError) as exc:
+            raise VerificationError(f"PGN block {block_number} lacks a numeric GameId") from exc
+        if game_id <= 0 or game_id in games:
+            raise VerificationError(f"PGN has a duplicate/invalid GameId {game_id}")
+        result = tags.get("Result")
+        if result not in RESULTS:
+            raise VerificationError(f"PGN GameId {game_id} has an invalid Result tag")
+        start = starts.get(game_id)
+        fen = tags.get("FEN") or (start or {}).get("start_fen")
+        if not isinstance(fen, str):
+            raise VerificationError(f"PGN GameId {game_id} has no FEN/start position")
+        try:
+            board = chess.Board(fen)
+        except ValueError as exc:
+            raise VerificationError(f"PGN GameId {game_id} has an invalid FEN: {exc}") from exc
+        if not board.is_valid():
+            raise VerificationError(f"PGN GameId {game_id} starts from an invalid position")
+
+        cleaned = re.sub(r"\{.*?\}", " ", body, flags=re.DOTALL)
+        cleaned = re.sub(r";[^\n]*", " ", cleaned)
+        tokens = cleaned.split()
+        moves: list[str] = []
+        movetext_result = None
+        for token in tokens:
+            if re.fullmatch(r"\d+\.(?:\.\.)?", token) or token.startswith("$"):
+                continue
+            if token in RESULTS or token == "*":
+                movetext_result = token
+                continue
+            try:
+                move = chess.Move.from_uci(token)
+                if not board.is_legal(move):
+                    raise ValueError("illegal UCI move")
+            except ValueError:
+                try:
+                    move = board.parse_san(token)
+                except ValueError as exc:
+                    raise VerificationError(
+                        f"PGN GameId {game_id} has an invalid move token {token!r}"
+                    ) from exc
+            board.push(move)
+            moves.append(move.uci())
+        if movetext_result != result:
+            raise VerificationError(f"PGN GameId {game_id} movetext result differs from Result tag")
+        games[game_id] = {
+            "headers": tags, "result": result, "moves": moves,
+            "final_fen": board.fen(en_passant="legal"),
+        }
+    return games
+
+
+def _verify_event_chain(path: Path, state: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = path.read_bytes()
+    if raw and not raw.endswith(b"\n"):
+        raise VerificationError("Event-chain final NDJSON record is truncated")
+    entries = []
+    previous = ZERO_HASH
+    for sequence, line in enumerate(raw.splitlines(), 1):
+        try:
+            record = json.loads(line)
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise VerificationError(f"Malformed event-chain record {sequence}: {exc}") from exc
+        if not isinstance(record, dict) or set(record) != {
+            "sequence", "previous_sha256", "event", "sha256"
+        }:
+            raise VerificationError(f"Invalid event-chain record shape at sequence {sequence}")
+        body = {
+            "sequence": record["sequence"],
+            "previous_sha256": record["previous_sha256"],
+            "event": record["event"],
+        }
+        digest = sha256_bytes(canonical_json(body))
+        if (
+            record["sequence"] != sequence
+            or record["previous_sha256"] != previous
+            or record["sha256"] != digest
+        ):
+            raise VerificationError(f"Event-chain hash/link mismatch at sequence {sequence}")
+        previous = digest
+        entries.append(record)
+    tip = entries[-1]["sha256"] if entries else ZERO_HASH
+    if state.get("event_chain_count") != len(entries) or state.get("event_chain_tip") != tip:
+        raise VerificationError("State event-chain count/tip differs from the journal")
+    return entries
+
+
+def _candidate_result(white_result: str, candidate_color: str) -> str:
+    if white_result == "1/2-1/2":
+        return "D"
+    if candidate_color == "candidate_white":
+        return "W" if white_result == "1-0" else "L"
+    return "L" if white_result == "1-0" else "W"
+
+
+def _resource_config_check(path: Path, mode: str) -> None:
+    config = _load_json(path, path.name)
+    engines = config.get("engines") if isinstance(config, dict) else None
+    if not isinstance(engines, list) or len(engines) != 2:
+        raise VerificationError(f"{path.name}: expected two engine configurations")
+    names = {item.get("name") for item in engines if isinstance(item, dict)}
+    if names != {"PyChess-candidate", "PyChess-baseline"}:
+        raise VerificationError(f"{path.name}: Candidate/Baseline engine names differ")
+    for engine in engines:
+        limit = engine.get("limit")
+        options = engine.get("options")
+        option_map = {
+            str(item[0]): str(item[1]) for item in options
+            if isinstance(item, list) and len(item) == 2
+        } if isinstance(options, list) else {}
+        if option_map != {"Hash": "32", "OwnBook": "false", "Threads": "1"}:
+            raise VerificationError(f"{path.name}: UCI resource options differ for {engine.get('name')}")
+        if not isinstance(limit, dict):
+            raise VerificationError(f"{path.name}: missing engine limit")
+        if mode == "fixed_nodes":
+            if limit.get("nodes") != 100000 or "tc" in limit:
+                raise VerificationError(
+                    f"{path.name}: Fixed Nodes must be nodes=100000 with no tc; mixed resources detected"
+                )
+        elif mode == "fixed_time":
+            tc = limit.get("tc")
+            if (
+                limit.get("nodes") != 0 or not isinstance(tc, dict)
+                or tc.get("time") != 10000 or tc.get("increment") != 1000
+            ):
+                raise VerificationError(f"{path.name}: Fixed Time must be 10+1 with nodes=0")
+        else:
+            raise VerificationError(f"Unknown SEARCH-61 mode: {mode}")
+
+
+def verify_state12(
+    root: Path,
+    *,
+    classification: str,
+    state_name: str = "state.json",
+    provenance_name: str = "provenance.json",
+) -> dict[str, Any]:
+    root = Path(root)
+    checks: list[dict[str, str]] = []
+
+    def add(name: str, status: str, detail: str) -> None:
+        checks.append({"name": name, "status": status, "detail": detail})
+
+    def verify(name: str, operation) -> Any:
+        try:
+            value = operation()
+            add(name, "PASS", "Verified")
+            return value
+        except FileNotFoundError as exc:
+            add(name, "BLOCKED", str(exc))
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            add(name, "FAIL", str(exc))
+        return None
+
+    if classification not in {"original", "derived", "recovered"}:
+        add("classification_argument", "FAIL", "Use original, derived, or recovered")
+        classification = "unknown"
+    else:
+        add("classification_argument", "PASS", classification)
+
+    if not root.is_dir():
+        add("artifact_root", "BLOCKED", f"Artifact root does not exist: {root}")
+        return _report(checks, classification, None)
+
+    root_manifest = verify("root_artifact_manifest", lambda: _verify_inventory(root, "artifact-manifest.json"))
+    state = verify("state_json", lambda: _load_json(root / state_name, state_name))
+    provenance = verify("provenance_json", lambda: _load_json(root / provenance_name, provenance_name))
+
+    if state is None or not isinstance(state, dict):
+        add("state_schema", "BLOCKED", "State could not be loaded as a JSON object")
+        return _report(checks, classification, provenance)
+    if provenance is None or not isinstance(provenance, dict):
+        add("provenance_schema", "BLOCKED", "Independent provenance JSON is unavailable")
+        return _report(checks, classification, provenance)
+
+    provenance_class = provenance.get("source_classification")
+    if provenance_class != classification:
+        add(
+            "source_classification",
+            "FAIL",
+            f"CLI classification {classification!r} differs from provenance {provenance_class!r}",
+        )
+    else:
+        add("source_classification", "PASS", f"Source is classified as {classification}")
+    source_is_original = classification == "original"
+    if source_is_original and provenance.get("capture_kind") != "original-run-output":
+        add("original_capture_proof", "FAIL", "Original classification lacks original-run-output capture evidence")
+        source_is_original = False
+    elif source_is_original:
+        add(
+            "original_capture_proof", "NOT TESTED",
+            "The capture declaration is metadata; independent GitHub run/artifact origin still needs remote verification",
+        )
+        source_is_original = False
+    else:
+        add("original_capture_proof", "PASS", "Derived/recovered data is explicitly not classified as original")
+
+    # State checksum and fixed protocol envelope.
+    def check_state_checksum():
+        state_body = dict(state)
+        stored = state_body.pop("state_sha256", None)
+        _hex(stored, 64, "state_sha256")
+        if stored != sha256_bytes(canonical_json(state_body)):
+            raise VerificationError("Persisted state SHA256 mismatch")
+    verify("state_sha256", check_state_checksum)
+
+    identity = state.get("identity")
+    if not isinstance(identity, dict):
+        add("experiment_identity", "FAIL", "State identity is missing or malformed")
+        identity = {}
+    else:
+        def check_identity():
+            for key in ("baseline_sha", "candidate_sha", "harness_sha"):
+                _hex(identity.get(key), 40, key)
+            for key in (
+                "baseline_uci_blob_sha", "candidate_uci_blob_sha",
+                "shared_uci_sha256", "fastchess_binary_sha256",
+                "opening_sha256", "opening_order_sha256",
+            ):
+                _hex(identity.get(key), 64, key)
+            if identity.get("opening_count") != 640 or not isinstance(identity.get("opening_order"), list):
+                raise VerificationError("Experiment identity does not pin exactly 640 openings")
+            if len(identity["opening_order"]) != 640:
+                raise VerificationError("Experiment opening_order does not contain exactly 640 hashes")
+            for index, digest in enumerate(identity["opening_order"], 1):
+                _hex(digest, 64, f"opening_order[{index}]")
+            if sha256_bytes(canonical_json(identity["opening_order"])) != identity["opening_order_sha256"]:
+                raise VerificationError("opening_order list does not match opening_order_sha256")
+            if identity.get("mode") not in {"fixed_nodes", "fixed_time"}:
+                raise VerificationError("Experiment resource mode is invalid")
+        verify("experiment_identity", check_identity)
+
+    def check_opening_suite():
+        opening_path = root / "openings.epd"
+        if not opening_path.is_file() or opening_path.is_symlink():
+            raise FileNotFoundError("Immutable openings.epd is missing or unsafe")
+        lines = opening_path.read_text(encoding="utf-8").splitlines()
+        if len(lines) != 640 or len(set(lines)) != 640:
+            raise VerificationError("Opening suite must contain 640 unique source EPD lines")
+        if any(len(line.split()) != 4 for line in lines):
+            raise VerificationError("Opening suite contains a line that is not four-field EPD")
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+        if sha256_bytes(payload) != identity.get("opening_sha256"):
+            raise VerificationError("Opening file SHA256 differs from immutable experiment identity")
+        ordered_hashes = _fastchess_opening_order(
+            [sha256_bytes(line.encode("utf-8")) for line in lines],
+            identity.get("opening_seed"),
+        )
+        if ordered_hashes != identity.get("opening_order"):
+            raise VerificationError("Opening order differs from Fastchess mt19937_64 seeded order")
+        return lines
+    opening_lines = verify("opening_suite_and_order", check_opening_suite)
+    ordered_opening_lines = (
+        _fastchess_opening_order(opening_lines, identity.get("opening_seed"))
+        if opening_lines is not None and isinstance(identity, dict)
+        else None
+    )
+
+    batches = state.get("batches")
+    if not isinstance(batches, list) or not batches:
+        add("batch_ledger", "FAIL", "State batch ledger is missing or empty")
+        batches = []
+    batch_by_id: dict[str, dict[str, Any]] = {}
+    batch_manifest_by_id: dict[str, dict[str, Any]] = {}
+    batch_events_by_id: dict[str, dict[str, Any]] = {}
+    for batch in batches:
+        if not isinstance(batch, dict):
+            add("batch_ledger_entry", "FAIL", "Non-object batch ledger entry")
+            continue
+        batch_id = batch.get("batch_id")
+        if not isinstance(batch_id, str) or not batch_id or batch_id in batch_by_id:
+            add("batch_ledger_entry", "FAIL", f"Invalid/duplicate batch ID: {batch_id!r}")
+            continue
+        batch_by_id[batch_id] = batch
+        try:
+            _hex(batch.get("manifest_sha256"), 64, f"{batch_id}.manifest_sha256")
+            if batch.get("complete") is not True:
+                raise VerificationError(f"{batch_id}: ledger does not mark the batch complete")
+            run_id = batch.get("run_id")
+            if not isinstance(run_id, str) or not run_id.isdecimal():
+                raise VerificationError(f"{batch_id}: run_id is not a numeric GitHub Actions run ID")
+            manifest = _verify_batch_directory(
+                root / "batches" / batch_id, state.get("experiment_id"), batch_id
+            )
+            manifest_sha = sha256_bytes(canonical_json(manifest))
+            if manifest_sha != batch["manifest_sha256"]:
+                raise VerificationError(f"{batch_id}: manifest hash differs from state ledger")
+            batch_manifest_by_id[batch_id] = manifest
+            add(f"batch_manifest:{batch_id}", "PASS", "Manifest, inventory, file sizes and SHA256 verified")
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            add(f"batch_manifest:{batch_id}", "FAIL", str(exc))
+            continue
+        try:
+            _resource_config_check(
+                root / "batches" / batch_id / "config.input.json",
+                identity.get("mode"),
+            )
+            _resource_config_check(
+                root / "batches" / batch_id / "config.output.json",
+                identity.get("mode"),
+            )
+            add(
+                f"resource_config:{batch_id}", "PASS",
+                f"Input/output configuration both satisfy {identity.get('mode')} resource semantics",
+            )
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            add(f"resource_config:{batch_id}", "FAIL", str(exc))
+
+    # Verify all run IDs and immutable Git commit pins against external provenance metadata.
+    def check_provenance_ids():
+        run_ids = provenance.get("run_ids")
+        artifact_ids = provenance.get("artifact_ids")
+        if not isinstance(run_ids, list) or not run_ids or any(
+            not isinstance(value, str) or not value.isdecimal() for value in run_ids
+        ):
+            raise VerificationError("provenance.run_ids must be a non-empty list of numeric IDs")
+        if set(run_ids) != {item.get("run_id") for item in batch_by_id.values()}:
+            raise VerificationError("Provenance run IDs differ from batch-ledger run IDs")
+        if not isinstance(artifact_ids, list) or not artifact_ids or any(
+            not isinstance(value, str) or not value.isdecimal() for value in artifact_ids
+        ):
+            raise VerificationError("provenance.artifact_ids must be a non-empty list of numeric IDs")
+        source_artifact_id = provenance.get("source_artifact_id")
+        if source_artifact_id not in artifact_ids:
+            raise VerificationError("source_artifact_id is absent from provenance.artifact_ids")
+        commit_shas = provenance.get("commit_shas")
+        if not isinstance(commit_shas, dict):
+            raise VerificationError("provenance.commit_shas is missing")
+        expected = {
+            "baseline_sha": identity.get("baseline_sha"),
+            "candidate_sha": identity.get("candidate_sha"),
+            "harness_sha": identity.get("harness_sha"),
+        }
+        if commit_shas != expected:
+            raise VerificationError("Provenance commit SHAs differ from immutable experiment identity")
+    verify("run_artifact_and_commit_provenance", check_provenance_ids)
+    add(
+        "remote_artifact_id_resolution", "NOT TESTED",
+        "Numeric Artifact IDs and internal references were checked; GitHub Actions API existence was not queried offline",
+    )
+
+    def check_pair_ledger():
+        pairs = state.get("pairs")
+        if not isinstance(pairs, dict):
+            raise VerificationError("State pair ledger is not an object")
+        if set(pairs) != {str(i) for i in range(1, PAIR_COUNT + 1)}:
+            raise VerificationError("State must contain exactly contiguous pair IDs 1 through 12")
+        if state.get("target_pairs") != 640 or state.get("completed_pairs") != PAIR_COUNT:
+            raise VerificationError("State counters do not describe a 12-of-640 checkpoint")
+        if state.get("last_completed_pair_id") != PAIR_COUNT:
+            raise VerificationError("last_completed_pair_id is not 12")
+        if state.get("quarantined_pairs") != {}:
+            raise VerificationError("State contains quarantined pairs")
+        canonical_game_ids: set[int] = set()
+        batch_local_ids: set[tuple[str, int]] = set()
+        for pair_id in range(1, PAIR_COUNT + 1):
+            pair = pairs[str(pair_id)]
+            if not isinstance(pair, dict) or pair.get("pair_id") != pair_id or pair.get("status") != "complete":
+                raise VerificationError(f"Pair {pair_id} is not a complete ledger record")
+            expected_opening = identity["opening_order"][pair_id - 1]
+            if pair.get("opening_sha256") != expected_opening:
+                raise VerificationError(f"Pair {pair_id} does not use its pinned opening-order hash")
+            games = pair.get("games")
+            if not isinstance(games, dict) or set(games) != {"candidate_white", "candidate_black"}:
+                raise VerificationError(f"Pair {pair_id} does not contain both Candidate colors")
+            for color in ("candidate_white", "candidate_black"):
+                game = games[color]
+                if not isinstance(game, dict) or game.get("status") != "complete":
+                    raise VerificationError(f"Pair {pair_id}/{color} is not complete")
+                expected_game_id = 2 * pair_id - 1 if color == "candidate_white" else 2 * pair_id
+                if game.get("game_id") != expected_game_id or isinstance(game.get("game_id"), bool):
+                    raise VerificationError(f"Pair {pair_id}/{color} has an invalid canonical game ID")
+                if expected_game_id in canonical_game_ids:
+                    raise VerificationError(f"Duplicate canonical game ID {expected_game_id}")
+                canonical_game_ids.add(expected_game_id)
+                if game.get("result") not in ("W", "D", "L"):
+                    raise VerificationError(f"Pair {pair_id}/{color} has an invalid Candidate W/D/L")
+                batch_id = game.get("batch_id")
+                if batch_id not in batch_by_id:
+                    raise VerificationError(f"Pair {pair_id}/{color} references an unregistered batch")
+                fastchess_id = game.get("fastchess_game_id")
+                if isinstance(fastchess_id, bool) or not isinstance(fastchess_id, int) or fastchess_id <= 0:
+                    raise VerificationError(f"Pair {pair_id}/{color} has an invalid Fastchess game ID")
+                local_key = (batch_id, fastchess_id)
+                if local_key in batch_local_ids:
+                    raise VerificationError(f"Duplicate Fastchess game ID within batch: {local_key}")
+                batch_local_ids.add(local_key)
+                evidence = game.get("evidence")
+                if not isinstance(evidence, dict):
+                    raise VerificationError(f"Pair {pair_id}/{color} has no evidence hash set")
+                manifest = batch_manifest_by_id.get(batch_id)
+                if manifest is None:
+                    raise VerificationError(f"Pair {pair_id}/{color} batch files were not verified")
+                digest = batch_by_id[batch_id]["manifest_sha256"]
+                if evidence.get("manifest_sha256") != digest:
+                    raise VerificationError(f"Pair {pair_id}/{color} manifest evidence hash mismatch")
+                files = manifest["files"]
+                if evidence.get("pgn_sha256") != files["games.pgn"]["sha256"]:
+                    raise VerificationError(f"Pair {pair_id}/{color} PGN evidence hash mismatch")
+                if evidence.get("events_sha256") != files["events.ndjson"]["sha256"]:
+                    raise VerificationError(f"Pair {pair_id}/{color} NDJSON evidence hash mismatch")
+        if len(canonical_game_ids) != GAME_COUNT:
+            raise VerificationError("Pair ledger does not contain exactly 24 unique canonical games")
+        return batch_local_ids
+    batch_local_ids = verify("12_pair_24_game_ledger", check_pair_ledger)
+
+    # Verify each committed batch's real Fastchess records and PGN games.
+    if batch_local_ids is not None:
+        all_started = 0
+        all_finished = 0
+        for batch_id, manifest in batch_manifest_by_id.items():
+            batch_dir = root / "batches" / batch_id
+            try:
+                events_path = batch_dir / "events.ndjson"
+                raw = events_path.read_bytes()
+                if raw and not raw.endswith(b"\n"):
+                    raise VerificationError(f"{batch_id}: NDJSON final line is truncated")
+                events = []
+                for line_no, line in enumerate(raw.splitlines(), 1):
+                    try:
+                        event = json.loads(line)
+                    except (UnicodeError, json.JSONDecodeError) as exc:
+                        raise VerificationError(f"{batch_id}: malformed NDJSON line {line_no}: {exc}") from exc
+                    if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+                        raise VerificationError(f"{batch_id}: invalid event record at line {line_no}")
+                    events.append(event)
+                starts: dict[int, dict[str, Any]] = {}
+                finishes: dict[int, dict[str, Any]] = {}
+                for event in events:
+                    if event["event"] == "game_started":
+                        gid = event.get("game")
+                        if isinstance(gid, bool) or not isinstance(gid, int) or gid <= 0 or gid in starts:
+                            raise VerificationError(f"{batch_id}: duplicate/invalid game_started ID {gid!r}")
+                        starts[gid] = event
+                    elif event["event"] == "game_finished":
+                        gid = event.get("game")
+                        if isinstance(gid, bool) or not isinstance(gid, int) or gid <= 0 or gid in finishes:
+                            raise VerificationError(f"{batch_id}: duplicate/invalid game_finished ID {gid!r}")
+                        finishes[gid] = event
+                if not set(finishes).issubset(starts):
+                    raise VerificationError(f"{batch_id}: game_finished without matching game_started")
+                pgn_games = _parse_pgn(batch_dir / "games.pgn", starts)
+                if set(pgn_games) != set(finishes):
+                    raise VerificationError(f"{batch_id}: PGN GameId set differs from finished-game event set")
+                moves_by_game: dict[int, list[dict[str, Any]]] = {}
+                for event in events:
+                    if event["event"] == "move":
+                        gid = event.get("game")
+                        if gid not in starts:
+                            raise VerificationError(f"{batch_id}: move event references unknown game {gid!r}")
+                        moves_by_game.setdefault(gid, []).append(event)
+                for gid, game_info in pgn_games.items():
+                    start = starts[gid]
+                    finish = finishes[gid]
+                    if game_info["headers"].get("White") != start.get("white"):
+                        raise VerificationError(f"{batch_id}: PGN White differs for game {gid}")
+                    if game_info["headers"].get("Black") != start.get("black"):
+                        raise VerificationError(f"{batch_id}: PGN Black differs for game {gid}")
+                    if game_info["headers"].get("FEN"):
+                        if _canonical_fen_state(game_info["headers"]["FEN"]) != _canonical_fen_state(start.get("start_fen", "")):
+                            raise VerificationError(
+                                f"{batch_id}: PGN six-field FEN (including counters) differs from game_started for {gid}"
+                            )
+                    if game_info["result"] != finish.get("result"):
+                        raise VerificationError(f"{batch_id}: PGN result differs from NDJSON for game {gid}")
+                    move_events = sorted(moves_by_game.get(gid, []), key=lambda item: item.get("ply", 0))
+                    if len(move_events) != len(game_info["moves"]) or len(move_events) != finish.get("plies"):
+                        raise VerificationError(f"{batch_id}: PGN/NDJSON ply count differs for game {gid}")
+                    if [item.get("move") for item in move_events] != game_info["moves"]:
+                        raise VerificationError(f"{batch_id}: PGN and NDJSON move sequences differ for game {gid}")
+                    current_fen = game_info["headers"].get("FEN") or start["start_fen"]
+                    board = chess.Board(current_fen)
+                    for ply, move_event in enumerate(move_events, 1):
+                        if move_event.get("ply") != ply:
+                            raise VerificationError(f"{batch_id}: non-contiguous ply sequence for game {gid}")
+                        move = chess.Move.from_uci(move_event["move"])
+                        if not board.is_legal(move):
+                            raise VerificationError(f"{batch_id}: illegal move {move_event['move']} in game {gid}")
+                        board.push(move)
+                        if move_event.get("fen") != board.fen(en_passant="legal"):
+                            raise VerificationError(f"{batch_id}: move FEN mismatch in game {gid} ply {ply}")
+                # Cross-link every ledger leg to its exact local Fastchess game.
+                for pair_id in range(1, PAIR_COUNT + 1):
+                    pair = state["pairs"][str(pair_id)]
+                    for color, game in pair["games"].items():
+                        if game["batch_id"] != batch_id:
+                            continue
+                        gid = game["fastchess_game_id"]
+                        start = starts.get(gid)
+                        finish = finishes.get(gid)
+                        pgn = pgn_games.get(gid)
+                        if start is None or finish is None or pgn is None:
+                            raise VerificationError(f"{batch_id}: ledger game {gid} is absent from source evidence")
+                        expected_names = (
+                            ("PyChess-candidate", "PyChess-baseline")
+                            if color == "candidate_white"
+                            else ("PyChess-baseline", "PyChess-candidate")
+                        )
+                        if (start.get("white"), start.get("black")) != expected_names:
+                            raise VerificationError(f"{batch_id}: Candidate color mapping mismatch for game {gid}")
+                        candidate_outcome = _candidate_result(finish["result"], color)
+                        if candidate_outcome != game["result"]:
+                            raise VerificationError(f"{batch_id}: Candidate result mismatch for game {gid}")
+                        if start.get("round") != pair_id:
+                            raise VerificationError(f"{batch_id}: Fastchess round does not equal pair {pair_id}")
+                        if ordered_opening_lines is not None:
+                            expected_opening_hash = sha256_bytes(
+                                ordered_opening_lines[pair_id - 1].encode("utf-8")
+                            )
+                            if pair["opening_sha256"] != expected_opening_hash:
+                                raise VerificationError(f"Pair {pair_id}: source opening hash differs from shuffled suite")
+                            expected_line = ordered_opening_lines[pair_id - 1]
+                            if _canonical_epd(start["start_fen"]) != _canonical_epd(expected_line):
+                                raise VerificationError(f"{batch_id}: game {gid} start position differs from pinned opening")
+                all_started += len(starts)
+                all_finished += len(finishes)
+                add(f"pgn_ndjson:{batch_id}", "PASS", f"{len(pgn_games)} PGN games match event IDs, colors, outcomes and legal moves")
+            except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+                add(f"pgn_ndjson:{batch_id}", "FAIL", str(exc))
+        add(
+            "total_game_evidence",
+            "PASS" if all_finished == GAME_COUNT and all_started == GAME_COUNT else "FAIL",
+            f"started={all_started}, finished={all_finished}, required_exact={GAME_COUNT}",
+        )
+
+    # Hash-chain replay: every registered batch must have exactly one matching commit event.
+    def check_event_chain():
+        entries = _verify_event_chain(root / "events.chain.ndjson", state)
+        commits: dict[str, str] = {}
+        for entry in entries:
+            event = entry["event"]
+            if not isinstance(event, dict):
+                raise VerificationError("Event-chain event payload is not an object")
+            if event.get("kind") == "batch_committed":
+                batch_id = event.get("batch_id")
+                digest = event.get("manifest_sha256")
+                if batch_id in commits:
+                    raise VerificationError(f"Duplicate batch_committed event for {batch_id}")
+                if batch_id not in batch_by_id or batch_by_id[batch_id]["manifest_sha256"] != digest:
+                    raise VerificationError(f"Event-chain batch reference/hash is not registered: {batch_id}")
+                commits[batch_id] = digest
+        if set(commits) != set(batch_by_id):
+            raise VerificationError("Event chain does not commit exactly the registered batch set")
+        if entries and entries[-1]["event"].get("completed_pairs") != state.get("completed_pairs"):
+            raise VerificationError("Final event-chain completed_pairs differs from state")
+    verify("event_chain_integrity_and_replay", check_event_chain)
+
+    return _report(checks, classification, provenance, source_is_original=source_is_original)
+
+
+def _report(
+    checks: list[dict[str, str]],
+    classification: str,
+    provenance: Any,
+    *,
+    source_is_original: bool | None = None,
+) -> dict[str, Any]:
+    statuses = {item["status"] for item in checks}
+    overall = "FAIL" if "FAIL" in statuses else (
+        "BLOCKED" if {"BLOCKED", "NOT TESTED"} & statuses else "PASS"
+    )
+    if source_is_original is None:
+        source_is_original = False
+    return {
+        "overall": overall,
+        "source_classification": classification,
+        "source_is_original": bool(source_is_original),
+        "source_artifact_id": provenance.get("source_artifact_id") if isinstance(provenance, dict) else None,
+        "checks": checks,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True, help="Extracted artifact root")
+    parser.add_argument("--classification", choices=("original", "derived", "recovered"), required=True)
+    parser.add_argument("--state-file", default="state.json")
+    parser.add_argument("--provenance-file", default="provenance.json")
+    args = parser.parse_args()
+    report = verify_state12(
+        args.root,
+        classification=args.classification,
+        state_name=args.state_file,
+        provenance_name=args.provenance_file,
+    )
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
+    return 0 if report["overall"] == "PASS" else (1 if report["overall"] == "FAIL" else 2)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

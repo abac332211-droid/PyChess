@@ -27,8 +27,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: pychess-search-61-strength-ab
+  group: pychess-search61-fastchess-global
   cancel-in-progress: false
+  queue: max
 
 jobs:
   strength-ab:

@@ -28,6 +28,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pychess_engine.position import Position
+from tools.search61_fastchess_gate import launch_fastchess
+from tools.search61_position_identity import canonical_epd_identity
 
 
 # Twenty fixed, independently named legal opening lines. They are converted to
@@ -228,8 +230,8 @@ def apply_shared_protocol_overlay(
         "applied_to_both": True,
     }
 def _canonical_fastchess_fen(fen: str) -> str:
-    """Normalize an opening identity to Fastchess's first four legal FEN fields."""
-    return " ".join(chess.Board(fen).fen(en_passant="legal").split()[:4])
+    """Return the shared four-field, legal-en-passant position identity."""
+    return canonical_epd_identity(fen)
 
 
 def build_opening_epd(seed: int = DEFAULT_OPENING_SEED) -> tuple[list[str], list[dict[str, object]]]:
@@ -346,9 +348,11 @@ def build_fastchess_command(
         "-concurrency", "1", "-maxmoves", str(MAX_MOVES), "-report", "penta=true", "-sprt", f"elo0={elo0}", f"elo1={elo1}",
         f"alpha={alpha}", f"beta={beta}", "model=logistic", "-strict",
         "-event", f"PyChess_AB_{label}", "-pgnout", f"file={output_dir / 'games.pgn'}",
-        "notation=uci", "nodes=true", "nps=true", "pv=true", "timeleft=true", "append=false",
+        "notation=uci", "nodes=true", "nps=true", "pv=true", "timeleft=true",
+        "hashfull=true", "latency=true", "append=false",
         "-events", f"file={output_dir / 'events.ndjson'}", "info=true", "interval=250",
-        "-log", f"file={output_dir / 'fastchess.log'}", "level=info", "append=false"])
+        "-show-latency", "-log", f"file={output_dir / 'fastchess.log'}",
+        "level=info", "append=false", "engine=true"])
     return command
 def _fastchess_itp(f, a: float, b: float, f_a: float, f_b: float) -> float:
     """Match the ITP parameters and stopping tolerance in Fastchess v1.8.3-alpha."""
@@ -1193,25 +1197,26 @@ def run_experiment(
     with stdout_path.open("x", encoding="utf-8") as stdout_file, stderr_path.open(
         "x", encoding="utf-8"
     ) as stderr_file:
-        process = subprocess.Popen(
+        with launch_fastchess(
             command,
             cwd=ROOT,
+            output_dir=output_dir,
             stdout=stdout_file,
             stderr=stderr_file,
             text=True,
             env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        try:
-            returncode = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            # Fastchess handles SIGTERM by stopping workers and writing its config.
-            process.send_signal(signal.SIGTERM)
+        ) as process:
             try:
-                returncode = process.wait(timeout=30)
+                returncode = process.wait(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
-                process.kill()
-                returncode = process.wait()
+                timed_out = True
+                # Fastchess handles SIGTERM by stopping workers and writing its config.
+                process.send_signal(signal.SIGTERM)
+                try:
+                    returncode = process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    returncode = process.wait()
 
     stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
     stderr = stderr_path.read_text(encoding="utf-8", errors="replace")

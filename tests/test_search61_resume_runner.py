@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -96,6 +97,27 @@ class Search61ResourceModeTests(unittest.TestCase):
         self.assertEqual(config["limit"]["nodes"], 0)
         self.assertEqual(config["limit"]["tc"]["time"], 10000)
         self.assertEqual(config["limit"]["tc"]["increment"], 1000)
+
+    def test_telemetry_capture_flags_are_enabled_without_starting_fastchess(self):
+        from tools.search61_resume_runner import _base_config
+        from tools.benchmark_engine_ab_resume import new_state
+        from tests.test_engine_ab_resume import identity
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = _base_config(
+                state=new_state(identity()),
+                baseline_dir=root / "baseline",
+                candidate_dir=root / "candidate",
+                opening_file=root / "openings.epd",
+                output_dir=root / "output",
+                mode="fixed_nodes",
+                rounds=1,
+                games=2,
+            )
+        self.assertTrue(config["pgn"]["track_hashfull"])
+        self.assertTrue(config["pgn"]["track_latency"])
+        self.assertTrue(config["show_latency"])
+        self.assertTrue(config["log"]["engine_coms"])
 
     def test_fixed_nodes_recovery_accepts_nodes_only_and_rejects_mixed_limit(self):
         experiment = identity()

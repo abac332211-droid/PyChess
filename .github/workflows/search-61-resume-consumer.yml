@@ -12,8 +12,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: search61-crossrun-consumer-${{ github.ref }}
+  group: pychess-search61-fastchess-global
   cancel-in-progress: false
+  queue: max
 
 jobs:
   consume:

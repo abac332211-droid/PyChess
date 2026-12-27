@@ -28,6 +28,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools import benchmark_engine_ab as bench
+from tools.search61_fastchess_gate import launch_fastchess
+from tools.search61_position_identity import canonical_epd_identity, source_epd_identity
 from tools.benchmark_engine_ab_resume import (
     BASELINE_SHA,
     CANDIDATE_SHA,
@@ -157,10 +159,10 @@ def _base_config(
             "track_nodes": True,
             "track_seldepth": False,
             "track_nps": True,
-            "track_hashfull": False,
+            "track_hashfull": True,
             "track_tbhits": False,
             "track_timeleft": True,
-            "track_latency": False,
+            "track_latency": True,
             "track_pv": True,
             "min": False,
             "crc": False,
@@ -190,14 +192,14 @@ def _base_config(
         "report_penta": True,
         "affinity": False,
         "check_mate_pvs": False,
-        "show_latency": False,
+        "show_latency": True,
         "log": {
             "file": str((output_dir / "fastchess.log").resolve()),
             "append_file": False,
             "level": 2,
             "compress": False,
             "realtime": True,
-            "engine_coms": False,
+            "engine_coms": True,
         },
         "engines": [candidate, baseline],
         "stats": {},
@@ -266,35 +268,36 @@ def run_fastchess(
     with stdout_path.open("x", encoding="utf-8") as stdout_file, stderr_path.open(
         "x", encoding="utf-8"
     ) as stderr_file:
-        process = subprocess.Popen(
-            command, cwd=ROOT, stdout=stdout_file, stderr=stderr_file, text=True,
+        with launch_fastchess(
+            command, cwd=ROOT, output_dir=output_dir,
+            stdout=stdout_file, stderr=stderr_file, text=True,
             env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        deadline = started_at + timeout_seconds
-        while process.poll() is None:
-            if stop_after_finished is not None and events_path.is_file():
-                try:
-                    events = _read_event_lines(events_path, allow_torn_tail=True)
-                    finished_count = sum(event["event"] == "game_finished" for event in events)
-                    if finished_count >= stop_after_finished:
-                        # SIGTERM is Fastchess's documented graceful interruption signal.
-                        process.send_signal(signal.SIGTERM)
-                        interrupted_intentionally = True
-                        break
-                except ResumeError:
-                    # The writer may be in the middle of one record; retry until newline.
-                    pass
-            if time.monotonic() >= deadline:
+        ) as process:
+            deadline = started_at + timeout_seconds
+            while process.poll() is None:
+                if stop_after_finished is not None and events_path.is_file():
+                    try:
+                        events = _read_event_lines(events_path, allow_torn_tail=True)
+                        finished_count = sum(event["event"] == "game_finished" for event in events)
+                        if finished_count >= stop_after_finished:
+                            # SIGTERM is Fastchess's documented graceful interruption signal.
+                            process.send_signal(signal.SIGTERM)
+                            interrupted_intentionally = True
+                            break
+                    except ResumeError:
+                        # The writer may be in the middle of one record; retry until newline.
+                        pass
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    process.send_signal(signal.SIGTERM)
+                    break
+                time.sleep(0.01)
+            try:
+                returncode = process.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                returncode = process.wait()
                 timed_out = True
-                process.send_signal(signal.SIGTERM)
-                break
-            time.sleep(0.01)
-        try:
-            returncode = process.wait(timeout=45)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            returncode = process.wait()
-            timed_out = True
 
     stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
     stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
@@ -334,9 +337,29 @@ def parse_fastchess_batch(
     *,
     pair_override: int | None = None,
     expected_candidate_color: str | None = None,
+    opening_epd_lines: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Parse real Fastchess PGN+NDJSON. Partial/aborted games remain attempts only."""
+    """Parse Fastchess evidence against pinned source EPD and canonical legal positions."""
     batch_dir = Path(batch_dir)
+    expected_openings: dict[int, str] = {}
+    if opening_epd_lines is not None:
+        if len(opening_epd_lines) == 640:
+            ordered_openings = fastchess_opening_order(opening_epd_lines, OPENING_SEED)
+            for index, line in enumerate(ordered_openings, 1):
+                if len(line.split()) != 4:
+                    raise ResumeError(f"Pinned opening {index} is not a four-field EPD")
+                if sha256_bytes(line.encode("utf-8")) != identity["opening_order"][index - 1]:
+                    raise ResumeError(f"Pinned opening source SHA differs at pair {index}")
+                expected_openings[index] = line
+        elif len(opening_epd_lines) == 1 and pair_override is not None:
+            line = opening_epd_lines[0]
+            if len(line.split()) != 4:
+                raise ResumeError("Single repair opening is not a four-field EPD")
+            if sha256_bytes(line.encode("utf-8")) != identity["opening_order"][pair_override - 1]:
+                raise ResumeError(f"Single repair opening source SHA differs at pair {pair_override}")
+            expected_openings[pair_override] = line
+        else:
+            raise ResumeError("Parser requires the complete 640-line EPD suite or one explicit repair EPD")
     events = _read_event_lines(batch_dir / "events.ndjson")
     started_events = [event for event in events if event["event"] == "game_started"]
     finished_events = [event for event in events if event["event"] == "game_finished"]
@@ -434,15 +457,26 @@ def parse_fastchess_batch(
             raise ResumeError(f"Repair game {gid} used Candidate {color}, expected {expected_candidate_color}")
         if pair_override is None and start.get("round") != pair_id:
             raise ResumeError(f"Game {gid} pair round changed unexpectedly")
-        # Fastchess's OpeningBook consumes the four EPD identity fields verbatim.
-        # Preserve the EP square exactly as it was supplied in the EPD row.
-        epd = " ".join(start_fen.split()[:4])
-        if len(epd.split()) != 4:
-            raise ResumeError(f"Game {gid} start FEN cannot be reduced to the pinned EPD fields")
-        opening_sha = sha256_bytes(epd.encode("utf-8"))
         expected_opening_sha = identity["opening_order"][pair_id - 1]
-        if opening_sha != expected_opening_sha:
-            raise ResumeError(f"Game {gid} did not use pinned opening at pair {pair_id}")
+        if opening_epd_lines is None:
+            # Legacy parser use without a source suite: retain the exact four-field source comparison.
+            epd = source_epd_identity(start_fen)
+            opening_sha = sha256_bytes(epd.encode("utf-8"))
+            if opening_sha != expected_opening_sha:
+                raise ResumeError(f"Game {gid} did not use pinned opening at pair {pair_id}")
+        else:
+            expected_epd = expected_openings.get(pair_id)
+            if expected_epd is None:
+                raise ResumeError(f"Pair {pair_id} has no supplied source EPD")
+            observed_position = canonical_epd_identity(start_fen)
+            expected_position = canonical_epd_identity(expected_epd)
+            if observed_position != expected_position:
+                raise ResumeError(
+                    f"Game {gid} position differs from the pinned EPD after legal-EP normalization: "
+                    f"observed={observed_position!r} expected={expected_position!r}"
+                )
+            # State retains the immutable source EPD hash, not Fastchess's normalized FEN hash.
+            opening_sha = expected_opening_sha
         canonical_game_id = 2 * pair_id - 1 if color == "candidate_white" else 2 * pair_id
         legs.append({
             "pair_id": pair_id,
@@ -469,13 +503,24 @@ def parse_fastchess_batch(
         if color is None or isinstance(pair_id, bool) or not isinstance(pair_id, int) or not 1 <= pair_id <= 640:
             raise ResumeError(f"Incomplete game {gid} has unknown pair or Candidate color")
         reason = aborted.get(gid, {}).get("reason")
+        observed_fen = str(start.get("start_fen", ""))
+        expected_opening_sha = identity["opening_order"][pair_id - 1]
+        if opening_epd_lines is None:
+            attempt_opening_sha = sha256_bytes(
+                source_epd_identity(observed_fen).encode("utf-8")
+            )
+            if attempt_opening_sha != expected_opening_sha:
+                raise ResumeError(f"Incomplete game {gid} did not use the pinned opening at pair {pair_id}")
+        else:
+            expected_epd = expected_openings.get(pair_id)
+            if expected_epd is None or canonical_epd_identity(observed_fen) != canonical_epd_identity(expected_epd):
+                raise ResumeError(f"Incomplete game {gid} position differs from its pinned source EPD")
+            attempt_opening_sha = expected_opening_sha
         attempts.append({
             "pair_id": pair_id, "candidate_color": color,
             "status": "aborted" if gid in aborted else "not_finished",
             "fastchess_game_id": gid, "reason": reason,
-            "opening_sha256": sha256_bytes(
-                " ".join(str(start.get("start_fen", "")).split()[:4]).encode("utf-8")
-            ),
+            "opening_sha256": attempt_opening_sha,
         })
     return {
         "started_games": len(starts),
@@ -620,6 +665,7 @@ def _make_batch(
         batch_dir, state["identity"],
         pair_override=(pair_override if pair_override is not None else (1 if games == 1 else None)),
         expected_candidate_color=(expected_candidate_color if expected_candidate_color is not None else ("black" if reverse and games == 1 else "white" if games == 1 else None)),
+        opening_epd_lines=opening_file.read_text(encoding="utf-8").splitlines(),
     )
     if stop_after_finished is not None and parsed["finished_games"] != stop_after_finished:
         raise ResumeError("Intentional interruption did not stop at the exact requested completed-game count")
@@ -717,9 +763,10 @@ def produce_cross_run_artifact(
 
 def _state_from_reference(
     identity: dict[str, Any], reference_dir: Path, run_id: str,
+    opening_epd_lines: list[str],
 ) -> dict[str, Any]:
     state = new_state(identity)
-    parsed = parse_fastchess_batch(reference_dir, identity)
+    parsed = parse_fastchess_batch(reference_dir, identity, opening_epd_lines=opening_epd_lines)
     if parsed["finished_games"] != 2 or len(parsed["legs"]) != 2:
         raise ResumeError("Reference Fastchess batch is not one completed color-swapped pair")
     import_verified_batch(
@@ -808,7 +855,9 @@ def consume_cross_run_artifact(
     verify_batch_manifest(partial_dir, state["experiment_id"])
     reference_dir = root / "reference"
     reference_manifest = verify_batch_manifest(reference_dir, state["experiment_id"])
-    reference_state = _state_from_reference(identity, reference_dir, producer_report["producer_run_id"])
+    reference_state = _state_from_reference(
+        identity, reference_dir, producer_report["producer_run_id"], opening_lines
+    )
     reference_summary = aggregate_pairs(reference_state)
     actual_config = json.loads((reference_dir / "config.output.json").read_text(encoding="utf-8"))
     rebuilt_reference_config = make_fastchess_stats_config(actual_config, reference_state)

@@ -11,8 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: search61-crossrun-producer-${{ github.ref }}
+  group: pychess-search61-fastchess-global
   cancel-in-progress: false
+  queue: max
 
 jobs:
   produce:

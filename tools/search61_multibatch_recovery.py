@@ -203,7 +203,7 @@ def recover(
     color_order: dict[int, list[str]] = {}
     for item in parsed.get("leg_summaries", []):
         pair_id = item["pair_id"]
-        observed = " ".join(item["start_fen"].split()[:4])
+        observed = orches._canonical_opening_fen(item["start_fen"])
         expected = orches._canonical_opening_fen(original_order[pair_id - 1])
         if observed != expected:
             raise resume.ResumeError(f"Opening mismatch after strict EP normalization at pair {pair_id}")
