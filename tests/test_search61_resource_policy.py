@@ -162,5 +162,18 @@ class Search61ResourcePolicyTests(unittest.TestCase):
             validate_final_fastchess_config(config)
 
 
+
+    def test_final_policy_rejects_secondary_st_depth_and_plies_limits(self):
+        from tools.search61_resource_policy import validate_fastchess_command, validate_final_fastchess_config
+        for key in ("st", "depth", "plies"):
+            with self.subTest(key=key):
+                command = self._direct_command("fixed_nodes") + [f"{key}=10"]
+                with self.assertRaises(ResourcePolicyError):
+                    validate_fastchess_command(command)
+                config = self._config({"nodes": FIXED_NODES_PER_MOVE, "plies": 0})
+                config[key] = 10
+                with self.assertRaises(ResourcePolicyError):
+                    validate_final_fastchess_config(config)
+
 if __name__ == "__main__":
     unittest.main()

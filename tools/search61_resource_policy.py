@@ -59,7 +59,7 @@ def validate_fastchess_config(
 ) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
     if not isinstance(config, dict):
         raise ResourcePolicyError("Fastchess config must be an object")
-    if set(config).intersection(_RESOURCE_TIME_KEYS | {"tc"}):
+    if set(config).intersection(_RESOURCE_TIME_KEYS | {"tc", "st", "depth", "nodes", "plies"}):
         raise ResourcePolicyError("Fastchess top-level config contains an unscoped time limit")
     engines = config.get("engines")
     if not isinstance(engines, list) or len(engines) != 2:
@@ -71,7 +71,7 @@ def validate_fastchess_config(
         raise ResourcePolicyError(f"Fastchess engine order/names differ: {names!r}")
     signatures = []
     for engine in engines:
-        if set(engine).intersection(_RESOURCE_TIME_KEYS | {"tc"}):
+        if set(engine).intersection(_RESOURCE_TIME_KEYS | {"tc", "st", "depth", "nodes", "plies"}):
             raise ResourcePolicyError(f"{engine.get('name')}: unscoped per-engine time limit is forbidden")
         signatures.append(validate_engine_limit(engine.get("limit"), mode, label=str(engine.get("name"))))
     if signatures[0] != signatures[1]:
@@ -139,12 +139,12 @@ def validate_fastchess_command(command: Any) -> str:
 
     node_values = [[item.split("=", 1)[1] for item in segment if item.startswith("nodes=")] for _, segment in segments]
     for _, segment in segments:
-        if any(item.startswith(("tc=", "wtime=", "btime=", "winc=", "binc=", "movetime=", "movestogo=")) for item in segment):
+        if any(item.startswith(("tc=", "wtime=", "btime=", "winc=", "binc=", "movetime=", "movestogo=", "st=", "depth=", "plies=")) for item in segment):
             raise ResourcePolicyError("Fastchess CLI contains a competing per-engine clock limit")
     common = list(command[each_index + 1:])
     competing_common = [
         item for item in common
-        if item.startswith(("nodes=", "wtime=", "btime=", "winc=", "binc=", "movetime=", "movestogo=", "time="))
+        if item.startswith(("nodes=", "wtime=", "btime=", "winc=", "binc=", "movetime=", "movestogo=", "time=", "st=", "depth=", "plies="))
     ]
     if competing_common:
         raise ResourcePolicyError(f"Fastchess CLI has common competing resource limits: {competing_common}")
