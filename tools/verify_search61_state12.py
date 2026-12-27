@@ -670,17 +670,6 @@ def verify_remote_provenance(
 
     Missing mappings or unavailable credentials are NOT TESTED, never PASS.
     """
-    try:
-        _hex(expected_harness_sha, 40, "expected_harness_sha")
-    except VerificationError as exc:
-        return {"status": "FAIL", "detail": str(exc)}
-    commit_shas = provenance.get("commit_shas")
-    if not isinstance(commit_shas, dict) or commit_shas.get("harness_sha") != expected_harness_sha:
-        return {
-            "status": "FAIL",
-            "detail": "Declared provenance harness SHA differs from the immutable experiment Harness SHA.",
-        }
-
     repository = provenance.get("repository")
     artifact_run_map = provenance.get("artifact_run_map")
     artifact_digests = provenance.get("artifact_digests")
@@ -717,6 +706,17 @@ def verify_remote_provenance(
         return {"status": "NOT TESTED", "detail": "run_metadata does not specify every referenced Run ID."}
     if set(artifact_digests) != set(artifact_ids):
         return {"status": "NOT TESTED", "detail": "artifact_digests does not specify every referenced Artifact ID."}
+
+    try:
+        _hex(expected_harness_sha, 40, "expected_harness_sha")
+    except VerificationError as exc:
+        return {"status": "FAIL", "detail": str(exc)}
+    commit_shas = provenance.get("commit_shas")
+    if not isinstance(commit_shas, dict) or commit_shas.get("harness_sha") != expected_harness_sha:
+        return {
+            "status": "FAIL",
+            "detail": "Declared provenance harness SHA differs from the immutable experiment Harness SHA.",
+        }
 
     if get_json is None:
         import os

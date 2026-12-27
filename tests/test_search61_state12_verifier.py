@@ -301,7 +301,7 @@ def _refresh_batch_manifest_and_state_links(root: Path):
             "size": len(payload),
         }
     manifest_path.write_text(
-        json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\\n",
+        json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
     )
     manifest_sha = sha256_bytes(canonical_json(manifest))
@@ -322,10 +322,10 @@ def _refresh_batch_manifest_and_state_links(root: Path):
     event = dict(prior["event"])
     event["manifest_sha256"] = manifest_sha
     record = _event_record(1, "0" * 64, event)
-    chain_path.write_text(json.dumps(record, sort_keys=True) + "\\n", encoding="utf-8")
+    chain_path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
     state["event_chain_count"] = 1
     state["event_chain_tip"] = record["sha256"]
-    state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+    state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     _refresh_state_and_root_manifest(root)
 
 
@@ -527,8 +527,8 @@ class State12VerifierTests(unittest.TestCase):
             events = [{"kind": f"test-{i}"} for i in range(3)]
             records = _test_chain_records(events)
             path.write_text(
-                json.dumps(records[0], sort_keys=True) + "\\n"
-                + json.dumps(records[2], sort_keys=True) + "\\n",
+                json.dumps(records[0], sort_keys=True) + "\n"
+                + json.dumps(records[2], sort_keys=True) + "\n",
                 encoding="utf-8",
             )
             state = {"event_chain_count": 3, "event_chain_tip": records[-1]["sha256"]}
@@ -540,8 +540,8 @@ class State12VerifierTests(unittest.TestCase):
             path = Path(temporary) / "events.chain.ndjson"
             records = _test_chain_records([{"kind": "first"}, {"kind": "second"}])
             path.write_text(
-                json.dumps(records[1], sort_keys=True) + "\\n"
-                + json.dumps(records[0], sort_keys=True) + "\\n",
+                json.dumps(records[1], sort_keys=True) + "\n"
+                + json.dumps(records[0], sort_keys=True) + "\n",
                 encoding="utf-8",
             )
             state = {"event_chain_count": 2, "event_chain_tip": records[-1]["sha256"]}
@@ -553,7 +553,7 @@ class State12VerifierTests(unittest.TestCase):
             path = Path(temporary) / "events.chain.ndjson"
             record = _test_chain_records([{"kind": "batch_committed"}])[0]
             record["event"]["kind"] = "artifact_restored"
-            path.write_text(json.dumps(record, sort_keys=True) + "\\n", encoding="utf-8")
+            path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
             state = {"event_chain_count": 1, "event_chain_tip": record["sha256"]}
             with self.assertRaisesRegex(ValueError, "hash/link mismatch"):
                 _verify_event_chain(path, state)
@@ -564,7 +564,7 @@ class State12VerifierTests(unittest.TestCase):
             records = _test_chain_records([{"kind": "first"}, {"kind": "second"}])
             records[1]["previous_sha256"] = "f" * 64
             path.write_text(
-                "\\n".join(json.dumps(item, sort_keys=True) for item in records) + "\\n",
+                "\n".join(json.dumps(item, sort_keys=True) for item in records) + "\n",
                 encoding="utf-8",
             )
             state = {"event_chain_count": 2, "event_chain_tip": records[-1]["sha256"]}
@@ -581,7 +581,7 @@ class State12VerifierTests(unittest.TestCase):
             extra["pair_id"] = 13
             state["pairs"]["13"] = extra
             state["target_pairs"] = 640
-            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             _refresh_state_and_root_manifest(root)
             report = verify_state12(root, classification="derived")
             check = next(item for item in report["checks"] if item["name"] == "12_pair_24_game_ledger")
@@ -594,7 +594,7 @@ class State12VerifierTests(unittest.TestCase):
             state_path = root / "state.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
             state["pairs"].pop("12")
-            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             _refresh_state_and_root_manifest(root)
             report = verify_state12(root, classification="derived")
             check = next(item for item in report["checks"] if item["name"] == "12_pair_24_game_ledger")
@@ -607,7 +607,7 @@ class State12VerifierTests(unittest.TestCase):
             pgn_path = root / "batches" / "batch-state-12" / "games.pgn"
             pgn = pgn_path.read_text(encoding="utf-8")
             pgn = pgn.replace('[Result "1-0"]', '[Result "0-1"]', 1)
-            pgn = pgn.replace("\\n\\n1-0\\n", "\\n\\n0-1\\n", 1)
+            pgn = pgn.replace("\n\n1-0\n", "\n\n0-1\n", 1)
             pgn_path.write_text(pgn, encoding="utf-8")
             _refresh_batch_manifest_and_state_links(root)
             report = verify_state12(root, classification="derived")
@@ -622,7 +622,7 @@ class State12VerifierTests(unittest.TestCase):
             state_path = root / "state.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
             state["pairs"]["2"]["games"]["candidate_white"]["fastchess_game_id"] = 1
-            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             _refresh_state_and_root_manifest(root)
             report = verify_state12(root, classification="derived")
             check = next(item for item in report["checks"] if item["name"] == "12_pair_24_game_ledger")
@@ -636,7 +636,7 @@ class State12VerifierTests(unittest.TestCase):
             manifest_path = root / "batches" / "batch-state-12" / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest["complete"] = False
-            manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             _refresh_state_and_root_manifest(root)
             report = verify_state12(root, classification="derived")
             check = next(item for item in report["checks"] if item["name"] == "batch_manifest:batch-state-12")
@@ -650,7 +650,7 @@ class State12VerifierTests(unittest.TestCase):
             state_path = root / "state.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
             state["completed_pairs"] = 11
-            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             _refresh_state_and_root_manifest(root)
             report = verify_state12(root, classification="derived")
             check = next(item for item in report["checks"] if item["name"] == "event_chain_integrity_and_replay")
