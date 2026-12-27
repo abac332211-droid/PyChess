@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -17,6 +18,113 @@ ROOT = Path(__file__).resolve().parents[1]
 # The browser test API accepts FEN strings; it does not export JS constants
 # into the Python process.
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+# A controllable UCI process used only by the mixed-mode cancellation regression.
+# It keeps each go active until an explicit UCI stop or a test release-file signal.
+CONTROLLED_UCI_MOCK = r'''#!/usr/bin/env python3
+import os
+import sys
+import threading
+
+log_path = os.environ["PYCHESS_TEST_UCI_LOG"]
+release_path = os.environ["PYCHESS_TEST_UCI_RELEASE"]
+stop_release_path = os.environ["PYCHESS_TEST_UCI_STOP_RELEASE"]
+write_lock = threading.Lock()
+state_lock = threading.Lock()
+active_searches = set()
+search_number = 0
+current_event = None
+current_number = None
+multipv = 1
+
+
+def log(message):
+    with open(log_path, "a", encoding="utf-8") as output:
+        output.write(message + "\n")
+        output.flush()
+
+
+def emit(message):
+    with write_lock:
+        print(message, flush=True)
+
+
+def run_search(number, stop_event, root_moves, line_count):
+    with state_lock:
+        if active_searches:
+            log("OVERLAP:" + ",".join(str(item) for item in sorted(active_searches)) + ":" + str(number))
+        active_searches.add(number)
+    for index, move in enumerate(root_moves[:line_count], 1):
+        emit(f"info depth 8 multipv {index} score cp {30 - index} pv {move}")
+    released = False
+    while not stop_event.is_set():
+        if os.path.exists(release_path):
+            released = True
+            break
+        stop_event.wait(0.01)
+    if stop_event.is_set():
+        # Do not emit bestmove yet: let the browser test issue the competing
+        # client request while this search is still active at the UCI boundary.
+        log("STOP_WAIT:" + str(number))
+        while not os.path.exists(stop_release_path):
+            threading.Event().wait(0.01)
+    with state_lock:
+        active_searches.discard(number)
+    if released:
+        log("RELEASE:" + str(number))
+    log("END:" + str(number))
+    emit("bestmove " + (root_moves[0] if root_moves else "0000"))
+
+
+for raw in sys.stdin:
+    command = raw.strip()
+    if command == "uci":
+        emit("id name PyChess Controlled UCI")
+        emit("id author deterministic-test")
+        emit("uciok")
+    elif command.startswith("setoption name MultiPV value "):
+        try:
+            multipv = max(1, int(command.rsplit(" ", 1)[1]))
+        except ValueError:
+            multipv = 1
+    elif command == "isready":
+        emit("readyok")
+    elif command.startswith("position "):
+        pass
+    elif command.startswith("go "):
+        search_number += 1
+        tokens = command.split()
+        if "searchmoves" in tokens:
+            root_moves = tokens[tokens.index("searchmoves") + 1:]
+        else:
+            # best_move_payload requests up to three distinct root MultiPV
+            # lines. Return legal start-position roots so the mock supplies a
+            # complete same-depth set instead of intentionally triggering the
+            # application's incomplete-MultiPV safety rejection.
+            root_moves = ["e2e4", "e2e3", "d2d4"]
+        if not root_moves:
+            root_moves = ["e2e4", "e2e3", "d2d4"]
+        event = threading.Event()
+        current_event = event
+        current_number = search_number
+        with open(log_path, "a", encoding="utf-8") as output:
+            output.write("START:" + str(search_number) + "\n")
+            output.flush()
+        worker = threading.Thread(
+            target=run_search,
+            args=(search_number, event, root_moves, multipv),
+            daemon=True,
+        )
+        worker.start()
+    elif command == "stop":
+        if current_event is not None:
+            log("STOP:" + str(current_number))
+            current_event.set()
+    elif command == "quit":
+        if current_event is not None:
+            current_event.set()
+        break
+'''
 ARTIFACTS = ROOT / "artifacts"
 ARTIFACTS.mkdir(exist_ok=True)
 
@@ -36,6 +144,109 @@ def wait_for_server(url: str, process: subprocess.Popen):
 
 def wait_analysis(page):
     page.locator("#busy").wait_for(state="hidden", timeout=120000)
+
+def install_uci_search_observer(page):
+    """Install bounded, request-correlated observation for live UCI searches."""
+    page.evaluate("""() => {
+      window.__waitForUciSearch = async (fetchImpl, state, expectedKind, requestInit, previousSearchId = null) => {
+        const startedAt = Date.now();
+        const deadline = startedAt + 20000;
+        const perRequestTimeoutMs = 1500;
+        const healthSamples = [];
+        const body = requestInit && typeof requestInit.body === "string"
+          ? requestInit.body : "{}";
+        let request;
+        try {
+          request = JSON.parse(body);
+        } catch (error) {
+          state.failure = {stage: "request-payload", message: String(error)};
+          throw new Error("Cannot decode analysis request identity");
+        }
+        const diagnostics = () => ({
+          expectedKind,
+          requestId: request && request.requestId,
+          clientIdPresent: Boolean(request && request.clientId),
+          healthSamples: healthSamples.slice(-20),
+          httpResponse: state.httpResponse || null,
+          httpError: state.httpError || null,
+          snapshot: window.__PYCHESS_TEST__ ? window.__PYCHESS_TEST__.snapshot() : null
+        });
+        const fail = (stage, message) => {
+          state.failure = {stage, message, ...diagnostics()};
+          throw new Error(message + ": " + JSON.stringify(state.failure));
+        };
+        if (!request || request.requestId === undefined || !request.clientId) {
+          fail("request-identity", "Analysis request is missing clientId/requestId");
+        }
+        let consecutiveHealthFailures = 0;
+        while (Date.now() < deadline) {
+          const controller = new AbortController();
+          const callStarted = Date.now();
+          const timer = window.setTimeout(
+            () => controller.abort(),
+            Math.min(perRequestTimeoutMs, Math.max(1, deadline - callStarted))
+          );
+          let health = null;
+          try {
+            const response = await fetchImpl("/api/health", {
+              signal: controller.signal,
+              cache: "no-store"
+            });
+            if (!response.ok) throw new Error("Health endpoint returned HTTP " + response.status);
+            health = await response.json();
+            consecutiveHealthFailures = 0;
+            healthSamples.push({
+              elapsedMs: Date.now() - startedAt,
+              searchBusy: health.searchBusy,
+              searchPhase: health.searchPhase,
+              activeSearchId: health.testDiagnostics?.activeSearchId ?? null,
+              lastCompletedSearchId: health.testDiagnostics?.lastCompletedSearchId ?? null
+            });
+          } catch (error) {
+            consecutiveHealthFailures += 1;
+            healthSamples.push({
+              elapsedMs: Date.now() - startedAt,
+              error: String(error)
+            });
+            if (consecutiveHealthFailures >= 3) {
+              fail("health-poll", "Three consecutive bounded /api/health requests failed");
+            }
+          } finally {
+            window.clearTimeout(timer);
+          }
+          const previousSearchFinished = previousSearchId === null || (
+            health && health.testDiagnostics &&
+            health.testDiagnostics.lastCompletedSearchId === previousSearchId &&
+            health.testDiagnostics.activeSearchId !== previousSearchId
+          );
+          if (health && previousSearchFinished && health.searchBusy === true &&
+              (health.searchPhase === "awaiting_info" ||
+               health.searchPhase === "searching")) {
+            const snapshot = window.__PYCHESS_TEST__.snapshot();
+            if (health.searchBusy !== true ||
+                !["awaiting_info", "searching"].includes(health.searchPhase) ||
+                snapshot.activeAnalysisKind !== expectedKind ||
+                snapshot.busy !== true ||
+                String(snapshot.activeRequestId) !== String(request.requestId)) {
+              fail("request-correlation", "UCI search phase does not match the active browser request");
+            }
+            state.requestIdentity = {
+              clientId: request.clientId,
+              requestId: request.requestId,
+              kind: expectedKind
+            };
+            state.healthAtCapture = health;
+            state.snapshotAtCapture = snapshot;
+            state.healthSamples = healthSamples.slice(-20);
+            state.engineBusy = true;
+            state.captured = true;
+            return health;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 25));
+        }
+        fail("search-start-timeout", "UCI did not enter an active search phase within 20 seconds");
+      };
+    }""")
 
 
 def fake_move(uci, score, short, color="green", label="best"):
@@ -65,6 +276,7 @@ def main():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
     )
+    mock_server = None
     errors = []
     evidence = {
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
@@ -83,12 +295,42 @@ def main():
     }
     try:
         wait_for_server(base_url + "/api/health", server)
+        with socket.socket() as port_probe:
+            port_probe.bind(("127.0.0.1", 0))
+            mock_port = port_probe.getsockname()[1]
+        mock_base_url = f"http://127.0.0.1:{mock_port}"
+        mock_engine_path = ARTIFACTS / "controlled-uci-engine.py"
+        mock_log_path = ARTIFACTS / "controlled-uci-events.log"
+        mock_release_path = ARTIFACTS / "controlled-uci-release"
+        mock_stop_release_path = ARTIFACTS / "controlled-uci-stop-release"
+        mock_engine_path.write_text(CONTROLLED_UCI_MOCK, encoding="utf-8")
+        mock_log_path.unlink(missing_ok=True)
+        mock_release_path.unlink(missing_ok=True)
+        mock_stop_release_path.unlink(missing_ok=True)
+        mock_environment = os.environ.copy()
+        mock_environment.update({
+            "PYCHESS_TEST_ENGINE_PATH": str(mock_engine_path),
+            "PYCHESS_TEST_DIAGNOSTICS": "1",
+            "PYCHESS_TEST_UCI_LOG": str(mock_log_path),
+            "PYCHESS_TEST_UCI_RELEASE": str(mock_release_path),
+            "PYCHESS_TEST_UCI_STOP_RELEASE": str(mock_stop_release_path),
+        })
+        mock_server = subprocess.Popen(
+            [sys.executable, "-m", "educational_arrows.server", "--port", str(mock_port)],
+            cwd=ROOT,
+            env=mock_environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
+        wait_for_server(mock_base_url + "/api/health", mock_server)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base_url + "/?test=1", wait_until="networkidle")
+            install_uci_search_observer(page)
 
+            print("[browser-evidence] browser and storage checks", flush=True)
             # Confirm both the selectable range and the unchanged default in a real browser.
             depth_options = page.locator("#depth option").evaluate_all(
                 "(options) => options.map(option => option.value)"
@@ -149,31 +391,39 @@ def main():
             assert page.locator("#board > [role=row]").count() == 8
             assert page.locator("#board [role=gridcell]").count() == 64
 
-            # The analysis panel sits beside the board when there is room,
-            # then stacks without shrinking the board on narrow phones.
+            # Keep the Best Move explanation directly beside the board where
+            # there is room; on a narrow phone it stacks below the board.
             page.set_viewport_size({"width": 800, "height": 1050})
             tablet_layout = page.evaluate("""() => {
-              const section = document.querySelector('.board-section').getBoundingClientRect();
               const board = document.querySelector('.board-wrap').getBoundingClientRect();
-              const panel = document.querySelector('.side-panel').getBoundingClientRect();
+              const panel = document.querySelector('#best-move-panel').getBoundingClientRect();
               return {
-                section: {left: section.left, right: section.right, top: section.top, bottom: section.bottom},
                 board: {left: board.left, right: board.right, top: board.top, bottom: board.bottom, width: board.width},
                 panel: {left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom},
-                horizontallyAdjacent: panel.right <= section.left + 1 || section.right <= panel.left + 1,
-                sameGridRow: Math.abs(section.top - panel.top) < 8
+                horizontallyAdjacent: panel.right <= board.left + 1 || board.right <= panel.left + 1,
+                sameGridRow: Math.abs(board.top - panel.top) < 12,
+                panelVisible: getComputedStyle(document.querySelector('#best-move-panel')).display !== 'none'
               };
             }""")
             assert tablet_layout["horizontallyAdjacent"], tablet_layout
             assert tablet_layout["sameGridRow"], tablet_layout
+            assert tablet_layout["panelVisible"], tablet_layout
 
             page.set_viewport_size({"width": 760, "height": 1050})
             breakpoint_layout = page.evaluate("""() => {
+              const board = document.querySelector('.board-wrap').getBoundingClientRect();
+              const panel = document.querySelector('#best-move-panel').getBoundingClientRect();
               const section = document.querySelector('.board-section').getBoundingClientRect();
-              const panel = document.querySelector('.side-panel').getBoundingClientRect();
-              return {sectionBottom: section.bottom, panelTop: panel.top};
+              const utilities = document.querySelector('.side-panel').getBoundingClientRect();
+              return {
+                boardBottom: board.bottom, analysisPanelTop: panel.top,
+                sectionBottom: section.bottom, utilitiesTop: utilities.top,
+                analysisStacksBelowBoard: board.bottom <= panel.top,
+                utilitiesBelowBoardSection: section.bottom <= utilities.top
+              };
             }""")
-            assert breakpoint_layout["sectionBottom"] <= breakpoint_layout["panelTop"], breakpoint_layout
+            assert breakpoint_layout["analysisStacksBelowBoard"], breakpoint_layout
+            assert breakpoint_layout["utilitiesBelowBoardSection"], breakpoint_layout
 
             page.set_viewport_size({"width": 286, "height": 1536})
             phone_layout = page.evaluate("""() => ({
@@ -256,6 +506,7 @@ def main():
             assert legacy_snapshot["mode"] == "teach", legacy_snapshot
             assert legacy_snapshot["history"] is None, legacy_snapshot
             assert legacy_snapshot["playHistoryUnavailable"] is True, legacy_snapshot
+            assert legacy_snapshot["studyAnalysisEnabled"] is True, legacy_snapshot
             assert legacy_page.evaluate("() => Boolean(localStorage.getItem('pychess.game.v1'))")
             legacy_page.locator("#mode-play").click()
             assert legacy_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
@@ -295,6 +546,7 @@ def main():
             invalid_history_snapshot = invalid_history_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert invalid_history_snapshot["mode"] == "teach", invalid_history_snapshot
             assert invalid_history_snapshot["playHistoryUnavailable"] is True, invalid_history_snapshot
+            assert invalid_history_snapshot["studyAnalysisEnabled"] is True, invalid_history_snapshot
             assert invalid_history_snapshot["history"] == ["e2e5"], invalid_history_snapshot
             invalid_history_persisted = invalid_history_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
             assert invalid_history_persisted["history"] == ["e2e5"], invalid_history_persisted
@@ -401,14 +653,56 @@ def main():
             assert v2_snapshot["mode"] == "teach", v2_snapshot
             assert v2_snapshot["history"] is None, v2_snapshot
             assert v2_snapshot["playHistoryUnavailable"] is True, v2_snapshot
+            assert v2_snapshot["studyAnalysisEnabled"] is True, v2_snapshot
             v2_page.locator("#mode-play").click()
             assert v2_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            v2_page.locator("#sq-e2").click()
+            v2_page.locator("#move-list .move-option").first.wait_for(timeout=120000)
             evidence["v2_missing_history_recovery"] = {
                 "fen_preserved": True,
                 "mode": "teach",
                 "play_blocked": True
             }
             v2_context.close()
+
+            # A legacy V2 save that used the old teaching mode but contains a
+            # complete verified game history must restore live play, while
+            # preserving its independent study-analysis preference.
+            v2_study_context = browser.new_context()
+            v2_study_context.add_init_script("""(() => {
+              localStorage.setItem('pychess.game.v2', JSON.stringify({
+                fen: 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2',
+                mode: 'teach',
+                studyAnalysisEnabled: true,
+                playAnalysisEnabled: false,
+                startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+                history: ['e2e4', 'e7e5'],
+                gameStatus: null,
+                gameClaim: null
+              }));
+              localStorage.removeItem('pychess.game.v1');
+            })();""")
+            v2_study_page = v2_study_context.new_page()
+            v2_study_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            v2_study_page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.mode === 'play' && !s.playHistoryUnavailable && " +
+                "s.history.length === 2 && s.studyAnalysisEnabled; }",
+                timeout=15000,
+            )
+            v2_study_snapshot = v2_study_page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert v2_study_snapshot["fen"] == (
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"
+            ), v2_study_snapshot
+            assert v2_study_snapshot["playAnalysisEnabled"] is False, v2_study_snapshot
+            evidence["v2_verified_study_save_restores_live_play"] = {
+                "mode_restored_to_play": True,
+                "history_preserved": True,
+                "study_analysis_preference_preserved": True,
+            }
+            v2_study_context.close()
 
             # Full-position recommendation must work with no selected piece,
             # return a matching legal PV, and draw its own distinct arrow.
@@ -655,6 +949,68 @@ def main():
             assert page.locator("#best-move-button").inner_text() == "تحليل أفضل نقلة للموقف"
             evidence["best_move_cancelled_without_stale_render"] = True
 
+            # A pending full-position search must not freeze the live board.
+            page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setGameHistory(fen, [], 'play')",
+                START_FEN,
+            )
+            current_flags = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            if current_flags["studyAnalysisEnabled"]:
+                page.locator("#mode-teach").click()
+            if current_flags["playAnalysisEnabled"]:
+                page.locator("#mode-play").click()
+            # This scenario also exercises the independent piece-study switch.
+            page.locator("#mode-teach").click()
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__bestMoveDuringPlay = {
+                hold: true, intercepted: false, release: null, cancelPosted: false
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/best-move' && window.__bestMoveDuringPlay.hold) {
+                  window.__bestMoveDuringPlay.hold = false;
+                  window.__bestMoveDuringPlay.intercepted = true;
+                  await new Promise(resolve => {
+                    window.__bestMoveDuringPlay.release = resolve;
+                  });
+                }
+                const response = await originalFetch(...args);
+                if (url === '/api/cancel') window.__bestMoveDuringPlay.cancelPosted = true;
+                return response;
+              };
+            }""")
+            page.locator("#best-move-button").click()
+            page.wait_for_function(
+                "() => window.__bestMoveDuringPlay.intercepted === true", timeout=15000
+            )
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__bestMoveDuringPlay.cancelPosted === true", timeout=15000
+            )
+            page.evaluate(
+                "() => window.__bestMoveDuringPlay.release && window.__bestMoveDuringPlay.release()"
+            )
+            page.locator("#sq-e4 .legal-dot").wait_for(state="visible", timeout=15000)
+            page.locator("#sq-e4").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 2 && !s.busy && !s.bestMoveResult; }",
+                timeout=120000,
+            )
+            moved_during_best_move = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert moved_during_best_move["history"][0] == "e2e4", moved_during_best_move
+            assert moved_during_best_move["fen"] != START_FEN, moved_during_best_move
+            evidence["move_cancels_pending_best_move"] = {
+                "best_move_cancel_posted": True,
+                "human_move_committed": "e2e4",
+                "engine_reply_committed": True,
+                "stale_recommendation_not_rendered": True,
+            }
+            page.locator("#reset-board").click()
+
             page.locator("#sq-e2").click()
             page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
             wait_analysis(page)
@@ -786,6 +1142,7 @@ def main():
             assert "−30 CP" in bidi_style["text"], bidi_style
             evidence["relative_label_bidi"] = bidi_style
 
+            print("[browser-evidence] responsive and board geometry checks", flush=True)
             # Check the actual touch hit region in CSS pixels on a phone viewport.
             page.set_viewport_size({"width": 390, "height": 844})
             page.evaluate(
@@ -827,74 +1184,362 @@ def main():
             # Custom analysis FENs intentionally carry no complete move history,
             # so the UI correctly refuses to switch those positions into play.
             page.locator("#reset-board").click()
+            # Analysis switches are independent and never stop move input.
+            page.locator("#reset-board").click()
+            current_flags = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            if current_flags["studyAnalysisEnabled"]:
+                page.locator("#mode-teach").click()
+            if current_flags["playAnalysisEnabled"]:
+                page.locator("#mode-play").click()
+            initial = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert initial["mode"] == "play", initial
+            assert initial["studyAnalysisEnabled"] is False, initial
+            assert initial["playAnalysisEnabled"] is False, initial
+            page.locator("#mode-teach").click()
+            study_on = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert study_on["mode"] == "play" and study_on["studyAnalysisEnabled"], study_on
             page.locator("#mode-play").click()
-            assert page.evaluate("window.__PYCHESS_TEST__.snapshot().mode") == "play"
-            assert page.locator("#toggle-arrows").is_hidden()
-            arrow_debug = page.evaluate("""() => {
-              const layer = document.querySelector("#arrow-layer");
-              const snapshot = window.__PYCHESS_TEST__.snapshot();
-              return {
-                mode: snapshot.mode,
-                style: layer && layer.getAttribute("style"),
-                display: layer && getComputedStyle(layer).display,
-                visibility: layer && getComputedStyle(layer).visibility,
-                ariaHidden: layer && layer.getAttribute("aria-hidden"),
-                svgVisibility: layer && layer.getAttribute("visibility")
+            both_on = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert both_on["mode"] == "play" and both_on["studyAnalysisEnabled"] and both_on["playAnalysisEnabled"], both_on
+            page.locator("#mode-teach").click()
+            play_only = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert play_only["mode"] == "play" and not play_only["studyAnalysisEnabled"] and play_only["playAnalysisEnabled"], play_only
+            page.locator("#mode-play").click()
+            both_off = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert both_off["mode"] == "play" and not both_off["studyAnalysisEnabled"] and not both_off["playAnalysisEnabled"], both_off
+            page.locator("#sq-e2").click()
+            page.wait_for_function("() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')", timeout=15000)
+            assert page.locator("#sq-e4 .legal-dot").is_visible()
+            evidence["independent_analysis_toggles"] = {
+                "study_analysis_independent": True,
+                "play_analysis_independent": True,
+                "both_off_without_stopping_game": True,
+                "board_still_accepts_moves": True,
+            }
+
+            # Hold the first request only after the HTTP server confirms a
+            # live UCI search. The second endpoint must not start beforehand.
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__serialAnalysis = {
+                original, paths: [], holdStudy: true, studyCaptured: false,
+                engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__serialAnalysis.paths.push('study');
+                  const pending = original(...args);
+                  if (window.__serialAnalysis.holdStudy) {
+                    window.__serialAnalysis.holdStudy = false;
+                    await window.__waitForUciSearch(original, window.__serialAnalysis, "study", args[1]);
+                    window.__serialAnalysis.studyCaptured = true;
+                    await new Promise(resolve => { window.__serialAnalysis.release = resolve; });
+                  }
+                  return pending;
+                }
+                if (url === '/api/best-move') window.__serialAnalysis.paths.push('play');
+                return original(...args);
               };
             }""")
-            assert page.locator("#arrow-layer").is_hidden(), arrow_debug
-            page.locator("#reset-board").click()
             page.locator("#mode-teach").click()
-            assert page.locator("#toggle-arrows").inner_text() == "إخفاء الأسهم"
-            evidence["toggle_mode_reset_consistent"] = True
+            page.wait_for_function(
+                "() => { const s = window.__serialAnalysis; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.studyCaptured === true && s.engineBusy === true; }", timeout=30000
+            )
+            page.locator("#mode-play").click()
+            page.wait_for_timeout(150)
+            serial_before_release = page.evaluate(
+                "() => window.__serialAnalysis.paths.slice()"
+            )
+            assert serial_before_release == ["study"], serial_before_release
+            page.evaluate(
+                "() => window.__serialAnalysis.release && window.__serialAnalysis.release()"
+            )
+            page.wait_for_function(
+                "() => window.__serialAnalysis.paths.includes('play')", timeout=30000
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.moves.length > 0 && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
+            serial_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert serial_snapshot["studyAnalysisEnabled"] and serial_snapshot["playAnalysisEnabled"]
+            assert serial_snapshot["moves"], serial_snapshot
+            assert serial_snapshot["bestMoveResult"], serial_snapshot
+            assert serial_snapshot["activeAnalysisKind"] is None, serial_snapshot
+            assert serial_snapshot["fen"] == START_FEN, serial_snapshot
+            assert serial_snapshot["history"] == [], serial_snapshot
+            evidence["independent_searches_serialized"] = {
+                "request_order": ["selected_piece_study", "whole_position_play_analysis"],
+                "study_result_retained": True,
+                "whole_position_result_retained": True,
+                "single_engine_searches_not_overlapped": True,
+            }
+            page.evaluate("() => { window.fetch = window.__serialAnalysis.original; }")
+            page.locator("#mode-teach").click()  # Keep whole-position analysis on.
 
-            # Hold both an old analysis response and the play-mode status response.
-            # The latter is released only after a legal move for the selected piece exists.
+            print("[browser-evidence] live UCI serialization and toggle isolation", flush=True)
+            # Disabling piece study during a live whole-position UCI search
+            # must not abort that independent request.
+            # The serial-search check above already completed this position at
+            # depth 8. Select a different depth and wait for its result before
+            # installing the interceptor; selecting 8 again would be a no-op
+            # and would leave no fresh full-position request to hold.
+            page.locator("#depth").select_option("7")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && " +
+                "s.bestMoveResult.requestedDepth === 7; }",
+                timeout=120000,
+            )
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__toggleIsolation = {
+                original, paths: [], captured: false, engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') window.__toggleIsolation.paths.push('study');
+                if (url === '/api/best-move') {
+                  window.__toggleIsolation.paths.push('play');
+                  const pending = original(...args);
+                  if (!window.__toggleIsolation.captured) {
+                    await window.__waitForUciSearch(original, window.__toggleIsolation, "play", args[1]);
+                    window.__toggleIsolation.captured = true;
+                    await new Promise(resolve => { window.__toggleIsolation.release = resolve; });
+                  }
+                  return pending;
+                }
+                return original(...args);
+              };
+            }""")
+            page.locator("#depth").select_option("8")
+            page.wait_for_function(
+                "() => { const s = window.__toggleIsolation; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
+            )
+            page.locator("#mode-teach").click()
+            page.locator("#mode-teach").click()
+            during_isolated_search = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert during_isolated_search["playAnalysisEnabled"], during_isolated_search
+            assert not during_isolated_search["studyAnalysisEnabled"], during_isolated_search
+            assert during_isolated_search["activeAnalysisKind"] == "play", during_isolated_search
+            page.evaluate(
+                "() => window.__toggleIsolation.release && window.__toggleIsolation.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
+            isolated_paths = page.evaluate(
+                "() => window.__toggleIsolation.paths.slice()"
+            )
+            assert isolated_paths == ["play"], isolated_paths
+            isolated_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert isolated_snapshot["fen"] == START_FEN, isolated_snapshot
+            assert isolated_snapshot["history"] == [], isolated_snapshot
+            evidence["toggling_study_off_preserves_play_search"] = {
+                "play_search_completed": True,
+                "study_search_not_started": True,
+                "position_and_history_unchanged": True,
+                "engine_was_busy_when_study_was_disabled": True,
+            }
+            page.evaluate("() => { window.fetch = window.__toggleIsolation.original; }")
+            page.locator("#mode-play").click()
+
+            # Reverse isolation: disable whole-position analysis while the
+            # selected-piece UCI search is actively running.
+            # Use a fresh, higher-branching legal position so a warmed TT cannot
+            # collapse the repeated two-move pawn search before health polling.
+            reverse_fen = "4k3/8/8/8/3R4/8/8/4K3 w - - 0 1"
+            page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                reverse_fen,
+            )
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.selected === 'd4' && s.legalMoves.length >= 10; }",
+                timeout=15000,
+            )
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__reverseIsolation = {
+                original, paths: [], captured: false, engineBusy: false, release: null,
+                httpResponse: null, httpError: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  window.__reverseIsolation.paths.push('study');
+                  const pending = original(...args);
+                  if (!window.__reverseIsolation.captured) {
+                    pending.then(response => {
+                      window.__reverseIsolation.httpResponse = {
+                        status: response.status, ok: response.ok
+                      };
+                    }).catch(error => {
+                      window.__reverseIsolation.httpError = String(error);
+                    });
+                    await window.__waitForUciSearch(original, window.__reverseIsolation, "study", args[1]);
+                    window.__reverseIsolation.captured = true;
+                    await new Promise(resolve => { window.__reverseIsolation.release = resolve; });
+                  }
+                  return pending;
+                }
+                if (url === '/api/best-move') window.__reverseIsolation.paths.push('play');
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-teach").click()
+            page.wait_for_function(
+                "() => { const s = window.__reverseIsolation; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
+            )
+            page.locator("#mode-play").click()
+            page.locator("#mode-play").click()
+            reverse_snapshot = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert reverse_snapshot["studyAnalysisEnabled"], reverse_snapshot
+            assert not reverse_snapshot["playAnalysisEnabled"], reverse_snapshot
+            assert reverse_snapshot["activeAnalysisKind"] == "study", reverse_snapshot
+            page.evaluate(
+                "() => window.__reverseIsolation.release && window.__reverseIsolation.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.moves.length > 0 && s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            reverse_paths = page.evaluate(
+                "() => window.__reverseIsolation.paths.slice()"
+            )
+            assert reverse_paths == ["study"], reverse_paths
+            evidence["toggling_play_off_preserves_study_search"] = {
+                "study_search_completed": True,
+                "play_search_not_started": True,
+                "position_and_history_unchanged": True,
+                "engine_was_busy_when_play_was_disabled": True,
+            }
+            page.evaluate("() => { window.fetch = window.__reverseIsolation.original; }")
+            page.locator("#mode-teach").click()
+            page.locator("#depth").select_option("3")
+            page.wait_for_timeout(100)
+
+            # The reverse-isolation scenario intentionally leaves a custom rook
+            # position. Restore the initial game before asserting e2e4 below.
+            page.locator("#reset-board").click()
+            reset_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert reset_snapshot["mode"] == "play", reset_snapshot
+            assert reset_snapshot["fen"] == START_FEN, reset_snapshot
+            assert reset_snapshot["history"] == [], reset_snapshot
+            assert not reset_snapshot["playHistoryUnavailable"], reset_snapshot
+            assert reset_snapshot["gameStatus"] is None, reset_snapshot
+
+            # Hold status revalidation only after the browser has actually issued
+            # the request and the server has returned its HTTP response. Recording
+            # request-start separately prevents a missing request from being
+            # misreported as a server response timeout.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
-              window.__delayNextAnalysis = true;
-              window.__analysisResponseCaptured = false;
-              window.__releaseDelayedAnalysis = null;
-              window.__delayNextStatus = false;
+              window.__delayNextStatus = true;
+              window.__statusRequestStarted = false;
               window.__statusResponseCaptured = false;
               window.__statusResponseReturned = false;
+              window.__statusResponseStatus = null;
+              window.__statusResponseError = null;
               window.__releaseDelayedStatus = null;
               window.fetch = async (...args) => {
-                const response = await originalFetch(...args);
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
-                if (url === '/api/analyze' && window.__delayNextAnalysis) {
-                  window.__delayNextAnalysis = false;
-                  window.__analysisResponseCaptured = true;
-                  await new Promise(resolve => { window.__releaseDelayedAnalysis = resolve; });
+                if (url !== '/api/status' || !window.__delayNextStatus) {
+                  return originalFetch(...args);
                 }
-                if (url === '/api/status' && window.__delayNextStatus) {
-                  window.__delayNextStatus = false;
-                  window.__statusResponseCaptured = true;
-                  await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
-                  window.__statusResponseReturned = true;
+                window.__delayNextStatus = false;
+                window.__statusRequestStarted = true;
+                let response;
+                try {
+                  response = await originalFetch(...args);
+                } catch (error) {
+                  window.__statusResponseError = String(error);
+                  throw error;
                 }
+                window.__statusResponseStatus = {
+                  status: response.status, ok: response.ok
+                };
+                window.__statusResponseCaptured = true;
+                await new Promise(resolve => { window.__releaseDelayedStatus = resolve; });
+                window.__statusResponseReturned = true;
                 return response;
               };
             }""")
-            page.locator("#sq-e2").click()
-            page.wait_for_function("() => window.__analysisResponseCaptured === true", timeout=120000)
-            page.evaluate("() => { window.__delayNextStatus = true; }")
-            page.locator("#mode-play").click()
-            page.wait_for_function("() => window.__statusResponseCaptured === true", timeout=15000)
+            status_before = page.evaluate("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return {
+                mode: s.mode, fen: s.fen, history: s.history,
+                playHistoryUnavailable: s.playHistoryUnavailable,
+                gameStatus: s.gameStatus
+              };
+            }""")
+            assert status_before["mode"] == "play", status_before
+            assert isinstance(status_before["history"], list), status_before
+            assert not status_before["playHistoryUnavailable"], status_before
+            assert status_before["gameStatus"] is None, status_before
+
+            # Do not return this async operation from page.evaluate: Playwright
+            # would await it, while this test deliberately holds its response
+            # until after the selected-piece assertions below.
+            page.evaluate("() => { void window.__PYCHESS_TEST__.refreshStatus(); }")
+            try:
+                page.wait_for_function(
+                    "() => window.__statusRequestStarted === true", timeout=15000
+                )
+            except Exception as error:
+                diagnostics = page.evaluate("""() => ({
+                  requestStarted: window.__statusRequestStarted,
+                  responseCaptured: window.__statusResponseCaptured,
+                  responseError: window.__statusResponseError,
+                  snapshot: window.__PYCHESS_TEST__.snapshot()
+                })""")
+                raise AssertionError(
+                    "The status revalidation path did not issue /api/status: " +
+                    json.dumps(diagnostics, ensure_ascii=False)
+                ) from error
+            try:
+                page.wait_for_function(
+                    "() => window.__statusResponseCaptured === true || " +
+                    "window.__statusResponseError !== null",
+                    timeout=15000,
+                )
+            except Exception as error:
+                diagnostics = page.evaluate("""() => ({
+                  requestStarted: window.__statusRequestStarted,
+                  responseCaptured: window.__statusResponseCaptured,
+                  responseReturned: window.__statusResponseReturned,
+                  responseStatus: window.__statusResponseStatus,
+                  responseError: window.__statusResponseError,
+                  snapshot: window.__PYCHESS_TEST__.snapshot()
+                })""")
+                raise AssertionError(
+                    "The /api/status request started but no HTTP response was captured: " +
+                    json.dumps(diagnostics, ensure_ascii=False)
+                ) from error
+            status_response = page.evaluate("""() => ({
+              status: window.__statusResponseStatus,
+              error: window.__statusResponseError
+            })""")
+            assert status_response["error"] is None, status_response
+            assert status_response["status"] == {"status": 200, "ok": True}, status_response
             page.locator("#sq-e2").click()
             page.wait_for_function(
                 "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
                 timeout=15000,
             )
-            page.evaluate("() => window.__releaseDelayedAnalysis && window.__releaseDelayedAnalysis()")
-            page.wait_for_timeout(250)
-            assert page.locator("#arrows .arrow-path").count() == 0
-            # Legal-move facts are ready before the independent status request.
-            assert page.locator("#analysis-depth").inner_text() == "قانونية فقط"
             selected_legal_moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")
-            assert "e2e4" in selected_legal_moves
-            assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
-            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             page.evaluate("() => window.__releaseDelayedStatus && window.__releaseDelayedStatus()")
             page.wait_for_function(
                 "() => window.__statusResponseReturned === true && " +
@@ -902,20 +1547,327 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#sq-e4 .legal-dot").is_visible()
-            assert page.locator("#analysis-depth").inner_text() == "متوقف أثناء اللعب"
+            assert page.locator("#analysis-depth").inner_text() == "دراسة القطعة متوقفة أثناء اللعب"
             assert page.locator("#move-list").inner_text() == "اختر أحد المربعات المعلّمة على الرقعة"
-            assert page.locator("#move-count").inner_text() == str(len(page.evaluate("() => window.__PYCHESS_TEST__.snapshot().legalMoves")))
+            assert page.locator("#move-count").inner_text() == str(len(selected_legal_moves))
             evidence["status_revalidation_preserves_selected_piece_moves"] = {
-                "held_status_request": True,
+                "http_request_issued": True,
+                "http_status": status_response["status"]["status"],
+                "held_status_response": True,
                 "legal_move_after_status_response": "e2e4",
                 "selected_move_preserved": True,
             }
-            evidence["stale_response"] = "Late completed real-UCI response did not repopulate arrows or overwrite play mode."
 
+            # Both analysis switches remain off while gameplay remains available.
+            after_analysis_off = page.evaluate("window.__PYCHESS_TEST__.snapshot()")
+            assert after_analysis_off["mode"] == "play", after_analysis_off
+            assert not after_analysis_off["studyAnalysisEnabled"] and not after_analysis_off["playAnalysisEnabled"], after_analysis_off
+            assert page.locator("#sq-e2").is_enabled()
+            evidence["play_remains_available_with_analysis_off"] = True
+
+            print("[browser-evidence] invalid-tap and stale-response regression checks", flush=True)
+            # An invalid board tap must not invalidate or strand an enabled
+            # whole-position search that is already active in the UCI engine.
+            page.locator("#reset-board").click()
+            page.locator("#depth").select_option("8")
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__invalidTap = {
+                original, captured: false, engineBusy: false, release: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/best-move') {
+                  const pending = original(...args);
+                  if (!window.__invalidTap.captured) {
+                    await window.__waitForUciSearch(original, window.__invalidTap, "play", args[1]);
+                    window.__invalidTap.captured = true;
+                    await new Promise(resolve => { window.__invalidTap.release = resolve; });
+                  }
+                  return pending;
+                }
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__invalidTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.captured === true && s.engineBusy === true; }", timeout=30000
+            )
+            before_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            page.locator("#sq-d4").click()
+            after_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert after_invalid_tap["activeAnalysisKind"] == "play", after_invalid_tap
+            assert after_invalid_tap["activeRequestId"] == before_invalid_tap["activeRequestId"], after_invalid_tap
+            assert after_invalid_tap["requestId"] == before_invalid_tap["requestId"], after_invalid_tap
+            page.evaluate(
+                "() => window.__invalidTap.release && window.__invalidTap.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null && s.activeAnalysisKind === null; }",
+                timeout=120000,
+            )
+            assert page.evaluate("() => window.__PYCHESS_TEST__.snapshot().playAnalysisEnabled")
+            evidence["invalid_tap_preserves_auto_play_analysis"] = {
+                "search_was_active_before_tap": True,
+                "request_identity_unchanged": True,
+                "full_position_result_retained": True,
+            }
+            page.evaluate("() => { window.fetch = window.__invalidTap.original; }")
+            page.locator("#mode-play").click()
+
+            # This regression uses a controllable UCI child process. Its first go
+            # cannot finish naturally: only the matching UCI stop releases it.
+            # This removes the timing race between observing "searching" and the tap.
+            page.goto(mock_base_url + "/?test=1", wait_until="networkidle")
+            install_uci_search_observer(page)
+            page.locator("#depth").select_option("8")
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
+                timeout=15000,
+            )
+            page.evaluate("""() => {
+              const original = window.fetch.bind(window);
+              window.__mixedTap = {
+                original, paths: [], cancels: [], engineBusy: false,
+                cancelPosted: false, studyRequest: null, studySearchId: null,
+                playRequest: null, playSearchId: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze') {
+                  const pending = original(...args);
+                  window.__mixedTap.paths.push('study');
+                  await window.__waitForUciSearch(original, window.__mixedTap, 'study', args[1]);
+                  window.__mixedTap.studyRequest = JSON.parse(args[1].body);
+                  window.__mixedTap.studySearchId = window.__mixedTap.healthAtCapture.testDiagnostics.activeSearchId;
+                  window.__mixedTap.studyHealthAtCapture = window.__mixedTap.healthAtCapture;
+                  return pending;
+                }
+                if (url === '/api/cancel') {
+                  const body = JSON.parse(args[1].body);
+                  const response = await original(...args);
+                  window.__mixedTap.cancelPosted = true;
+                  window.__mixedTap.cancels.push({
+                    body, status: response.status, payload: await response.clone().json()
+                  });
+                  return response;
+                }
+                if (url === '/api/best-move') {
+                  const pending = original(...args);
+                  window.__mixedTap.paths.push('play');
+                  window.__mixedTap.playRequest = JSON.parse(args[1].body);
+                  await window.__waitForUciSearch(
+                    original, window.__mixedTap, 'play', args[1], window.__mixedTap.studySearchId
+                  );
+                  window.__mixedTap.playSearchId = window.__mixedTap.healthAtCapture.testDiagnostics.activeSearchId;
+                  window.__mixedTap.playHealthAtCapture = window.__mixedTap.healthAtCapture;
+                  return pending;
+                }
+                return original(...args);
+              };
+            }""")
+            page.locator("#mode-teach").click()
+            page.wait_for_function(
+                "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.studyRequest !== null && s.studySearchId !== null && s.engineBusy === true; }",
+                timeout=30000,
+            )
+            before_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert before_invalid_tap["activeAnalysisKind"] == "study", before_invalid_tap
+            assert before_invalid_tap["busy"] is True, before_invalid_tap
+            study_request_identity = page.evaluate("() => window.__mixedTap.studyRequest")
+            assert before_invalid_tap["activeRequestId"] == study_request_identity["requestId"], (
+                before_invalid_tap, study_request_identity
+            )
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return s.studyAnalysisEnabled && s.playAnalysisEnabled && s.activeAnalysisKind === 'study'; }",
+                timeout=15000,
+            )
+            page.locator("#sq-d4").click()
+            page.wait_for_function(
+                "() => window.__mixedTap.cancelPosted === true && window.__mixedTap.cancels.length === 1",
+                timeout=15000,
+            )
+            # Wait for the replacement request's stop attempt while search A
+            # is still held inside the UCI mock, before it can emit bestmove.
+            # This makes the supersede-vs-cancel race deterministic.
+            page.wait_for_function("""async () => {
+              const s = window.__mixedTap;
+              if (!s.playRequest) return false;
+              const response = await s.original('/api/health', {cache:'no-store'});
+              const health = await response.json();
+              const trace = health.testDiagnostics.stopTrace || [];
+              const attempt = trace.find(event =>
+                event.searchId === s.studySearchId &&
+                event.source === '_begin_client_request' &&
+                event.triggerRequestId === String(s.playRequest.requestId)
+              );
+              if (!attempt) return false;
+              s.preReleaseHealth = health;
+              s.preReleaseSupersedeAttempt = attempt;
+              return true;
+            }""", timeout=15000)
+            pre_release = page.evaluate("""() => ({
+              health: window.__mixedTap.preReleaseHealth,
+              attempt: window.__mixedTap.preReleaseSupersedeAttempt,
+              playRequest: window.__mixedTap.playRequest
+            })""")
+            assert pre_release["health"]["searchBusy"] is True, pre_release
+            assert pre_release["attempt"]["sent"] is False, pre_release
+            assert pre_release["attempt"]["outcome"] == "suppressed_already_sent_for_search", pre_release
+            assert pre_release["attempt"]["searchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+            assert pre_release["health"]["testDiagnostics"]["stopCommandCount"] == 1, pre_release
+            assert pre_release["health"]["testDiagnostics"]["activeSearchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+            assert pre_release["health"]["testDiagnostics"]["lastCompletedSearchId"] != page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+            stop_wait_deadline = time.monotonic() + 5.0
+            while time.monotonic() < stop_wait_deadline:
+                if "STOP_WAIT:1" in mock_log_path.read_text(encoding="utf-8").splitlines():
+                    break
+                time.sleep(0.01)
+            pre_release_events = mock_log_path.read_text(encoding="utf-8").splitlines()
+            assert "STOP:1" in pre_release_events, pre_release_events
+            assert "STOP_WAIT:1" in pre_release_events, pre_release_events
+            assert "END:1" not in pre_release_events, pre_release_events
+            # Only now allow A to emit bestmove. The wrapper's existing wait
+            # then observes readyok before B becomes the active UCI search.
+            mock_stop_release_path.write_text("release\\n", encoding="utf-8")
+            page.wait_for_function(
+                "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.playSearchId !== null && s.playHealthAtCapture !== undefined && s.playHealthAtCapture.searchBusy === true; }",
+                timeout=30000,
+            )
+            mixed_snapshot = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            mixed_details = page.evaluate("""() => {
+              const s = window.__mixedTap;
+              const h = s.playHealthAtCapture;
+              return {
+                paths: s.paths.slice(),
+                studyRequest: s.studyRequest,
+                studySearchId: s.studySearchId,
+                playRequest: s.playRequest,
+                playSearchId: s.playSearchId,
+                cancel: s.cancels[0],
+                diagnosticsAtNextStart: h.testDiagnostics,
+                stopTrace: h.testDiagnostics.stopTrace,
+                phaseAtNextStart: h.searchPhase
+              };
+            }""")
+            assert mixed_details["paths"] == ["study", "play"], mixed_details
+            assert mixed_details["cancel"]["status"] == 200, mixed_details
+            assert mixed_details["cancel"]["body"]["requestId"] == mixed_details["studyRequest"]["requestId"], mixed_details
+            assert mixed_details["cancel"]["body"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
+            assert mixed_details["cancel"]["payload"]["cancelled"] is True, mixed_details
+            assert mixed_details["cancel"]["payload"]["stale"] is False, mixed_details
+            assert mixed_details["cancel"]["payload"].get("pending") is not True, mixed_details
+            diagnostics = mixed_details["diagnosticsAtNextStart"]
+            assert diagnostics["lastCancel"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
+            assert diagnostics["lastCancel"]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+            assert diagnostics["lastCancel"]["pending"] is False, mixed_details
+            assert diagnostics["lastCancel"]["searchId"] == mixed_details["studySearchId"], mixed_details
+            assert diagnostics["lastCancel"]["stopSent"] is True, mixed_details
+            assert diagnostics["lastStopSearchId"] == mixed_details["studySearchId"], mixed_details
+            assert diagnostics["stopCommandCount"] == 1, mixed_details
+            stop_trace = mixed_details["stopTrace"]
+            sent_stops = [event for event in stop_trace if event["sent"]]
+            suppressed_stops = [
+                event for event in stop_trace
+                if event["outcome"] == "suppressed_already_sent_for_search"
+            ]
+            assert len(sent_stops) == 1, mixed_details
+            assert sent_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
+            assert sent_stops[0]["reason"] == "explicit_cancel", mixed_details
+            assert sent_stops[0]["source"] == "cancel_request", mixed_details
+            assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+            assert len(suppressed_stops) == 1, mixed_details
+            assert suppressed_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
+            assert suppressed_stops[0]["reason"] == "superseded_by_client_request", mixed_details
+            assert suppressed_stops[0]["source"] == "_begin_client_request", mixed_details
+            assert suppressed_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+            assert suppressed_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
+            assert diagnostics["lastCompletedSearchId"] == mixed_details["studySearchId"], mixed_details
+            assert diagnostics["activeSearchId"] == mixed_details["playSearchId"], mixed_details
+            assert mixed_details["playSearchId"] != mixed_details["studySearchId"], mixed_details
+            assert mixed_details["phaseAtNextStart"] in ("awaiting_info", "searching"), mixed_details
+            assert mixed_snapshot["studyAnalysisEnabled"], mixed_snapshot
+            assert mixed_snapshot["playAnalysisEnabled"], mixed_snapshot
+            assert mixed_snapshot["mode"] == "play", mixed_snapshot
+            assert mixed_snapshot["fen"] == START_FEN, mixed_snapshot
+            assert mixed_snapshot["history"] == [], mixed_snapshot
+            assert mixed_snapshot["activeAnalysisKind"] == "play", mixed_snapshot
+            assert mixed_snapshot["busy"] is True, mixed_snapshot
+
+            # Release the second go explicitly so its fresh response is also
+            # applied, then verify the old and new searches never overlapped.
+            mock_release_path.write_text("release\n", encoding="utf-8")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return !s.busy && s.activeAnalysisKind === null && s.bestMoveResult !== null; }",
+                timeout=30000,
+            )
+            mixed_final = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert mixed_final["bestMoveResult"]["uci"] == "e2e4", mixed_final
+            assert mixed_final["fen"] == START_FEN, mixed_final
+            assert mixed_final["history"] == [], mixed_final
+            final_health = page.evaluate("""async () => {
+              const response = await window.__mixedTap.original('/api/health', {cache:'no-store'});
+              return response.json();
+            }""")
+            assert final_health["searchBusy"] is False, final_health
+            assert final_health["searchPhase"] == "idle", final_health
+            assert final_health["testDiagnostics"]["lastCompletedSearchId"] == mixed_details["playSearchId"], final_health
+            uci_events = mock_log_path.read_text(encoding="utf-8").splitlines()
+            required_events = ["START:1", "STOP:1", "STOP_WAIT:1", "END:1", "START:2", "RELEASE:2", "END:2"]
+            event_indexes = [uci_events.index(event) for event in required_events]
+            assert event_indexes == sorted(event_indexes), uci_events
+            assert uci_events.count("STOP:1") == 1, uci_events
+            assert not any(event.startswith("OVERLAP:") for event in uci_events), uci_events
+            (ARTIFACTS / "uci-stop-trace.json").write_text(
+                json.dumps({
+                    "studyRequest": mixed_details["studyRequest"],
+                    "studySearchId": mixed_details["studySearchId"],
+                    "playRequest": mixed_details["playRequest"],
+                    "playSearchId": mixed_details["playSearchId"],
+                    "cancelResponse": mixed_details["cancel"],
+                    "attempts": mixed_details["stopTrace"],
+                    "mockUciEvents": uci_events,
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            assert page.evaluate("() => window.__mixedTap.cancelPosted")
+            evidence["invalid_tap_cancels_study_and_resumes_queued_play_analysis"] = {
+                "study_request_cancel_posted_and_acknowledged": True,
+                "cancel_request_identity_matched": True,
+                "uci_stop_sent_for_that_search": True,
+                "old_search_completed_before_next_search": True,
+                "next_search_started_with_distinct_identity": True,
+                "next_search_result_applied": mixed_final["bestMoveResult"]["uci"],
+                "uci_searches_did_not_overlap": True,
+                "both_switches_remained_enabled_during_transition": True,
+                "position_and_history_unchanged": True,
+            }
+            page.locator("#mode-play").click()
+            page.locator("#mode-teach").click()
+            inactive_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert inactive_snapshot["mode"] == "play", inactive_snapshot
+            assert not inactive_snapshot["studyAnalysisEnabled"], inactive_snapshot
+            assert not inactive_snapshot["playAnalysisEnabled"], inactive_snapshot
+            assert not inactive_snapshot["busy"], inactive_snapshot
+            page.goto(base_url + "/?test=1", wait_until="networkidle")
+            install_uci_search_observer(page)
+
+            print("[browser-evidence] mixed-mode invalid-tap recovery", flush=True)
             # A delayed analysis response must not undo a Reset after it was completed.
             page.reload(wait_until="networkidle")
             # The previous scenario deliberately persisted play mode across reload;
-            # switch back to teaching mode so the next square selection starts /api/analyze.
+            # Enable piece analysis so the next live-play selection starts /api/analyze.
             page.locator("#mode-teach").click()
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
@@ -963,6 +1915,59 @@ def main():
                 "busy_hidden": True,
                 "toggle_disabled_without_moves": True,
             }
+
+            # A live move must be accepted while selected-piece analysis is
+            # pending; the stale analysis is cancelled before /api/play begins.
+            page.reload(wait_until="networkidle")
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__playDuringPieceAnalysis = {
+                hold: true, intercepted: false, release: null, cancelPosted: false
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/analyze' && window.__playDuringPieceAnalysis.hold) {
+                  window.__playDuringPieceAnalysis.hold = false;
+                  window.__playDuringPieceAnalysis.intercepted = true;
+                  await new Promise(resolve => {
+                    window.__playDuringPieceAnalysis.release = resolve;
+                  });
+                }
+                const response = await originalFetch(...args);
+                if (url === '/api/cancel') window.__playDuringPieceAnalysis.cancelPosted = true;
+                return response;
+              };
+            }""")
+            page.locator("#sq-e2").click()
+            page.wait_for_function(
+                "() => window.__playDuringPieceAnalysis.intercepted === true", timeout=120000
+            )
+            page.locator("#sq-e4 .legal-dot").wait_for(state="visible", timeout=15000)
+            page.locator("#sq-e4").click()
+            page.wait_for_function(
+                "() => window.__playDuringPieceAnalysis.cancelPosted === true", timeout=15000
+            )
+            page.evaluate(
+                "() => window.__playDuringPieceAnalysis.release && window.__playDuringPieceAnalysis.release()"
+            )
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.history.length === 2 && !s.busy && !s.analysisBusy; }",
+                timeout=120000,
+            )
+            moved_during_piece_analysis = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert moved_during_piece_analysis["history"][0] == "e2e4", moved_during_piece_analysis
+            assert moved_during_piece_analysis["fen"] != START_FEN, moved_during_piece_analysis
+            assert moved_during_piece_analysis["bestMoveResult"] is None, moved_during_piece_analysis
+            evidence["move_cancels_pending_piece_analysis"] = {
+                "analysis_cancel_posted": True,
+                "human_move_committed": "e2e4",
+                "engine_reply_committed": True,
+                "stale_analysis_did_not_block_gameplay": True,
+            }
+            page.locator("#reset-board").click()
 
             # Force deterministic out-of-order responses for A/B. The older
             # request's cancel and body are released after the newer B response.
@@ -1016,25 +2021,34 @@ def main():
                   };
                 }""")
             def begin_ab():
+                before = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                if not before["studyAnalysisEnabled"]:
+                    page.locator("#mode-teach").click()
+                ready = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                assert ready["studyAnalysisEnabled"], ready
+                expected_mode = ready["mode"]
                 page.locator("#sq-e2").click()
                 page.wait_for_function("() => window.__pendingAnalyzes.length === 1")
                 a = page.evaluate("() => window.__pendingAnalyzes[0].body.requestId")
                 # Invoke the normal piece-selection handler while A is pending.
                 # The UI click layer blocks extra clicks while busy; this controlled
                 # hook verifies request identity and cancellation ordering itself.
-                page.evaluate("() => { void window.__PYCHESS_TEST__.selectPiece('d2'); }")
+                page.evaluate("() => { void window.__PYCHESS_TEST__.selectPieceForResponseRace('d2'); }")
                 page.wait_for_function("() => window.__pendingAnalyzes.length === 2")
+                page.wait_for_function("() => window.__pendingCancels.length === 1")
                 b = page.evaluate("() => window.__pendingAnalyzes[1].body.requestId")
+                cancelled = page.evaluate("() => window.__pendingCancels[0].body.requestId")
                 assert a != b
-                return a, b
+                assert cancelled == a, {"requestA": a, "requestB": b, "cancelled": cancelled}
+                return a, b, expected_mode
             def release_analysis(index):
                 page.evaluate("(i) => window.__pendingAnalyzes[i].resolve()", index)
             def release_cancel():
                 page.evaluate("() => window.__pendingCancels.forEach(item => item.resolve())")
-            def assert_b_still_current():
+            def assert_b_still_current(expected_mode):
                 snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
                 assert snapshot["selected"] == "d2", snapshot
-                assert snapshot["mode"] == "teach", snapshot
+                assert snapshot["mode"] == expected_mode, snapshot
                 assert snapshot["selectedMove"] == "d2d4", snapshot
                 assert page.locator("#move-detail h2").inner_text() == "d2d4"
                 assert page.locator("#move-count").inner_text() == "2"
@@ -1042,7 +2056,7 @@ def main():
                 assert page.locator("#busy").is_hidden()
             page.reload(wait_until="networkidle")
             install_ordered_fetch()
-            a_id, b_id = begin_ab()
+            a_id, b_id, mode_ab = begin_ab()
             assert b_id > a_id
             # B reaches the UI first; A then arrives late; finally cancel(A) arrives.
             release_analysis(1)
@@ -1051,7 +2065,7 @@ def main():
             page.wait_for_timeout(100)
             release_cancel()
             page.wait_for_timeout(100)
-            assert_b_still_current()
+            assert_b_still_current(mode_ab)
             evidence["request_order_B_then_A_then_cancel_A"] = {
                 "request_a": a_id, "request_b": b_id,
                 "rendered_after_all_arrivals": "d2d4",
@@ -1061,14 +2075,14 @@ def main():
             # Repeat with cancel(A) delivered before the delayed A response.
             page.reload(wait_until="networkidle")
             install_ordered_fetch()
-            a_id2, b_id2 = begin_ab()
+            a_id2, b_id2, mode_ab2 = begin_ab()
             assert b_id2 > a_id2
             release_cancel()
             release_analysis(1)
             page.wait_for_function("() => document.querySelector('#move-detail h2').textContent === 'd2d4'")
             release_analysis(0)
             page.wait_for_timeout(150)
-            assert_b_still_current()
+            assert_b_still_current(mode_ab2)
             evidence["request_order_cancel_A_then_B_then_A"] = {
                 "request_a": a_id2, "request_b": b_id2,
                 "rendered_after_all_arrivals": "d2d4",
@@ -1144,7 +2158,15 @@ def main():
             )
             page.locator("#sq-g6").click()
             page.locator("#sq-g7 .legal-dot").wait_for(timeout=15000)
-            page.locator("#sq-g7").click()
+            # Simulate the physical click rather than locator.click(): the SVG
+            # arrow hit path is deliberately above the square and must dispatch
+            # to its handler, which now prioritizes a legal game destination.
+            target_box = page.locator("#sq-g7").bounding_box()
+            assert target_box is not None
+            page.mouse.click(
+                target_box["x"] + target_box["width"] / 2,
+                target_box["y"] + target_box["height"] / 2,
+            )
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('كش مات')", timeout=15000)
             assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
@@ -1219,8 +2241,8 @@ def main():
             )
             assert page.locator("#claim-draw").is_visible()
 
-            # A delayed claim response must be ignored after the originating
-            # play session is invalidated by switching into teaching mode.
+            # Analysis toggles do not change game mode. Reset is the game
+            # transition that must invalidate a delayed draw-claim response.
             page.evaluate("""() => {
               const originalFetch = window.fetch.bind(window);
               window.__claimRaceTest = {
@@ -1256,23 +2278,22 @@ def main():
                 "() => window.__claimRaceTest.intercepted === true", timeout=15000
             )
             page.locator("#mode-teach").click()
-            mode_switched = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert mode_switched["mode"] == "teach", mode_switched
-            assert mode_switched["fen"] == mode_before_claim["fen"], mode_switched
-            assert mode_switched["history"] == mode_before_claim["history"], mode_switched
-            assert mode_switched["gameStatus"] is None, mode_switched
-            # Return to play before releasing the old response. The fresh
-            # /api/status generation must invalidate the earlier claim.
-            page.locator("#mode-play").click()
-            page.wait_for_function(
-                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
-                "return s.mode === 'play' && s.gameStatus === null && " +
-                "s.claimOptions.some(option => option.claim === 'threefold_repetition'); }",
-                timeout=15000,
-            )
-            returned_to_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert returned_to_play["fen"] == mode_switched["fen"], returned_to_play
-            assert returned_to_play["history"] == mode_switched["history"], returned_to_play
+            toggled_analysis = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert toggled_analysis["mode"] == "play", toggled_analysis
+            assert toggled_analysis["studyAnalysisEnabled"] == (
+                not mode_before_claim["studyAnalysisEnabled"]
+            ), toggled_analysis
+            assert toggled_analysis["fen"] == mode_before_claim["fen"], toggled_analysis
+            assert toggled_analysis["history"] == mode_before_claim["history"], toggled_analysis
+            assert toggled_analysis["gameStatus"] is None, toggled_analysis
+
+            page.locator("#reset-board").click()
+            reset_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert reset_snapshot["mode"] == "play", reset_snapshot
+            assert reset_snapshot["fen"] == START_FEN, reset_snapshot
+            assert reset_snapshot["history"] == [], reset_snapshot
+            assert reset_snapshot["gameStatus"] is None, reset_snapshot
+
             page.evaluate("() => window.__claimRaceTest.release()")
             page.wait_for_function(
                 "() => window.__claimRaceTest.released === true", timeout=15000
@@ -1280,18 +2301,19 @@ def main():
             page.wait_for_timeout(100)
             stale_claim_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert stale_claim_snapshot["mode"] == "play", stale_claim_snapshot
-            assert stale_claim_snapshot["fen"] == returned_to_play["fen"], stale_claim_snapshot
-            assert stale_claim_snapshot["history"] == returned_to_play["history"], stale_claim_snapshot
+            assert stale_claim_snapshot["fen"] == reset_snapshot["fen"], stale_claim_snapshot
+            assert stale_claim_snapshot["history"] == reset_snapshot["history"], stale_claim_snapshot
             assert stale_claim_snapshot["gameStatus"] is None, stale_claim_snapshot
             assert stale_claim_snapshot["gameClaim"] is None, stale_claim_snapshot
-            assert any(
+            assert not any(
                 option["claim"] == "threefold_repetition"
                 for option in stale_claim_snapshot["claimOptions"]
             ), stale_claim_snapshot
-            evidence["stale_draw_claim_after_mode_round_trip"] = {
-                "delayed_response_released_after_return_to_play": True,
-                "fen_and_history_preserved": True,
-                "fresh_status_claim_options_preserved": True,
+            evidence["stale_draw_claim_after_reset"] = {
+                "analysis_toggle_preserved_play_mode": True,
+                "reset_invalidated_old_claim": True,
+                "fresh_position_and_history_preserved": True,
+                "stale_terminal_state_not_applied": True,
             }
 
             # A pending claim must not mutate the old position while a legal human
@@ -1517,6 +2539,7 @@ def main():
             assert "وضعية ميتة" in page.locator("#status").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
+            print("[browser-evidence] game, undo, and automatic refresh checks", flush=True)
             # Full-position analysis stays available as a separate, non-playing
             # action while the user is in live play mode.
             start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -1555,16 +2578,121 @@ def main():
                 "depth_selector_visible": True
             }
             page.locator("#opponent-level").select_option("1")
+            # Change depth to invalidate the preceding manual result; the play
+            # toggle must start its own automatic whole-position analysis.
+            page.locator("#depth").select_option("3")
+            page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return !s.busy && s.bestMoveResult !== null; }",
+                timeout=120000,
+            )
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__playMoveDiagnostics = {
+                originalFetch, requestStarted: false, requestBody: null,
+                response: null, error: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/play') {
+                  window.__playMoveDiagnostics.requestStarted = true;
+                  try {
+                    const body = typeof args[1]?.body === 'string' ? JSON.parse(args[1].body) : null;
+                    window.__playMoveDiagnostics.requestBody = body;
+                    const response = await originalFetch(...args);
+                    window.__playMoveDiagnostics.response = {
+                      status: response.status,
+                      body: await response.clone().json()
+                    };
+                    return response;
+                  } catch (error) {
+                    window.__playMoveDiagnostics.error = String(error);
+                    throw error;
+                  }
+                }
+                return originalFetch(...args);
+              };
+            }""")
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
             page.wait_for_function(
-                "() => document.querySelector('#status').textContent.includes('رد المحرك')",
-                timeout=120000,
+                "() => window.__playMoveDiagnostics.requestStarted === true",
+                timeout=15000,
             )
-            level_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            try:
+                page.wait_for_function(
+                    "() => window.__playMoveDiagnostics.response !== null || " +
+                    "window.__playMoveDiagnostics.error !== null",
+                    timeout=45000,
+                )
+            except Exception as exc:
+                diagnostics = page.evaluate("""async () => {
+                  const d = window.__playMoveDiagnostics;
+                  let health = null;
+                  try {
+                    const response = await d.originalFetch('/api/health', {cache:'no-store'});
+                    health = {status:response.status, body:await response.json()};
+                  } catch (error) { health = {error:String(error)}; }
+                  return {
+                    fetch: {requestStarted:d.requestStarted, requestBody:d.requestBody,
+                            response:d.response, error:d.error},
+                    health,
+                    snapshot:window.__PYCHESS_TEST__.snapshot(),
+                    status:document.querySelector('#status').textContent,
+                    busy:document.querySelector('#busy').textContent
+                  };
+                }""")
+                raise AssertionError(
+                    f"/api/play did not complete after legal e2e4; "
+                    f"wait={exc}; diagnostics={diagnostics}"
+                ) from exc
+            # The independent play-analysis switch may immediately replace the
+            # human-facing engine-reply status with its own "searching" status.
+            # Verify the committed move from the HTTP response and game state,
+            # not from a transient status string that the next analysis owns.
+            page.wait_for_function("""() => {
+              const response = window.__playMoveDiagnostics.response;
+              if (!response || response.status !== 200 || !response.body) return false;
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return s.history.length === 2 && s.fen === response.body.fen &&
+                JSON.stringify(s.history) === JSON.stringify(response.body.history);
+            }""", timeout=15000)
+            play_diagnostics = page.evaluate("""() => ({
+              response: window.__playMoveDiagnostics.response,
+              requestBody: window.__playMoveDiagnostics.requestBody,
+              status: document.querySelector('#status').textContent,
+              snapshot: window.__PYCHESS_TEST__.snapshot()
+            })""")
+            play_body = play_diagnostics["response"]["body"]
+            assert play_diagnostics["response"]["status"] == 200, play_diagnostics
+            assert play_body["humanMove"] == "e2e4", play_diagnostics
+            assert play_body.get("engineMove"), play_diagnostics
+            assert play_body["history"] == ["e2e4", play_body["engineMove"]], play_diagnostics
+            assert play_diagnostics["snapshot"]["history"] == play_body["history"], play_diagnostics
+            assert play_diagnostics["snapshot"]["fen"] == play_body["fen"], play_diagnostics
+            assert play_diagnostics["snapshot"]["playAnalysisEnabled"] is True, play_diagnostics
+            level_snapshot = play_diagnostics["snapshot"]
+            page.evaluate("() => { window.fetch = window.__playMoveDiagnostics.originalFetch; }")
             assert level_snapshot["opponentLevel"] == 1, level_snapshot
             assert len(level_snapshot["history"]) == 2, level_snapshot
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen !== startFen && s.history.length === 2 && " +
+                "!s.busy && s.bestMoveResult !== null; }",
+                arg=start_fen,
+                timeout=120000,
+            )
+            after_move_auto = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert after_move_auto["fen"] != start_fen, after_move_auto
+            evidence["automatic_play_analysis_after_committed_move"] = {
+                "new_position_analyzed": True,
+                "history_preserved": len(after_move_auto["history"]) == 2,
+                "recommendation_present": after_move_auto["bestMoveResult"] is not None,
+            }
             evidence["play_mode_engine_reply"] = page.locator("#status").inner_text()
             evidence["opponent_level_separate_from_analysis_depth"] = {
                 "level": level_snapshot["opponentLevel"],
@@ -1584,6 +2712,19 @@ def main():
             undone_play = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert undone_play["gameClaim"] is None, undone_play
             assert page.locator("#undo-move").is_disabled()
+            page.wait_for_function(
+                "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
+                "return s.fen === startFen && s.history.length === 0 && " +
+                "!s.busy && s.bestMoveResult !== null; }",
+                arg=start_fen,
+                timeout=120000,
+            )
+            evidence["automatic_play_analysis_after_undo"] = {
+                "restored_position_analyzed": True,
+                "empty_history_preserved": True,
+                "recommendation_present": True,
+            }
+            page.locator("#mode-play").click()
             page.reload(wait_until="networkidle")
             page.wait_for_function(
                 "(startFen) => { const s = window.__PYCHESS_TEST__.snapshot(); " +
@@ -1593,7 +2734,7 @@ def main():
             )
             assert page.locator("#best-move-panel").is_visible()
             assert page.locator("#depth-settings").is_visible()
-            assert page.locator("#board-title").inner_text() == "اللعب والتحليل"
+            assert page.locator("#board-title").inner_text() == "اللعب مستمر دائمًا"
             # A restored live game must retain the independent full-position
             # analysis action and render its recommendation without playing it.
             page.locator("#best-move-button").click()
@@ -1630,6 +2771,7 @@ def main():
             page.screenshot(path=str(play_screenshot), full_page=True)
             evidence["play_screenshot"] = str(play_screenshot.relative_to(ROOT))
 
+            print("[browser-evidence] final touch interaction checks", flush=True)
             # Emulate a touch-capable phone browser, then tap the SVG hit circle.
             mobile_context = browser.new_context(
                 viewport={"width": 390, "height": 844},
@@ -1640,41 +2782,622 @@ def main():
             mobile_page = mobile_context.new_page()
             mobile_page.on("pageerror", lambda error: errors.append(str(error)))
             mobile_page.goto(base_url + "/?test=1", wait_until="networkidle")
+            # A fresh browser context starts in play mode with both analysis
+            # toggles off. Enable piece study explicitly while preserving the
+            # play mode, then verify a touch tap can produce analysis options.
+            mobile_page.locator("#mode-teach").click()
+            mobile_page.wait_for_function("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return s.mode === 'play' && s.studyAnalysisEnabled === true;
+            }""", timeout=15000)
             mobile_page.locator("#sq-e2").tap()
             mobile_page.wait_for_function(
                 "() => document.querySelectorAll('#move-list .move-option').length >= 1",
                 timeout=120000,
             )
             wait_analysis(mobile_page)
-            touch_uci = mobile_page.evaluate("""() => {
-              const moves = window.__PYCHESS_TEST__.snapshot().moves;
-              return moves.find(move => document.querySelector(
-                '#arrows .arrow-hit[data-uci="' + move.uci + '"]'
-              ))?.uci || null;
+
+            # Preserve the exact opening-position candidate and SVG counts that
+            # led to the historical touch_uci failure. A visible arrow without
+            # an arrow-hit-path means drawArrows intentionally suppressed its
+            # overlapping touch target; record every candidate's disposition.
+            opening_touch_diagnostics = mobile_page.evaluate("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              const candidates = s.moves.map(move => {
+                const dx = Math.abs(move.uci.charCodeAt(2) - move.uci.charCodeAt(0));
+                const dy = Math.abs(Number(move.uci[3]) - Number(move.uci[1]));
+                const visible = document.querySelector('#arrows .arrow-path[data-uci="' + move.uci + '"]');
+                const hitPath = document.querySelector('#arrows .arrow-hit-path[data-uci="' + move.uci + '"]');
+                const hitCircle = document.querySelector('#arrows .arrow-hit[data-uci="' + move.uci + '"]');
+                const reasons = [];
+                if (Math.max(dx, dy) < 2) reasons.push('below-two-square-touch-test-threshold');
+                if (!visible) reasons.push('visible-arrow-not-rendered');
+                if (visible && !hitPath) reasons.push('hit-path-suppressed-by-arrow-overlap-or-target-policy');
+                if (hitPath && !hitCircle) reasons.push('path-without-circle-target');
+                return {
+                  uci: move.uci, dx, dy, longMove: Math.max(dx, dy) >= 2,
+                  isLegal: s.legalMoves.includes(move.uci),
+                  visibleArrow: Boolean(visible),
+                  hitPath: Boolean(hitPath),
+                  hitCircle: Boolean(hitCircle),
+                  visiblePathData: visible?.getAttribute('d') || null,
+                  hitPathData: hitPath?.getAttribute('d') || null,
+                  exclusionReasons: reasons
+                };
+              });
+              return {
+                fen: s.fen,
+                selectedSquare: s.selected,
+                mode: s.mode,
+                studyAnalysisEnabled: s.studyAnalysisEnabled,
+                legalMoveCount: s.legalMoves.length,
+                analysisMoveCount: s.moves.length,
+                visibleArrowCount: document.querySelectorAll('#arrows .arrow-path').length,
+                hitPathCount: document.querySelectorAll('#arrows .arrow-hit-path').length,
+                hitCircleCount: document.querySelectorAll('#arrows .arrow-hit').length,
+                candidates
+              };
             }""")
-            assert touch_uci, "No naturally tappable move target in touch browser"
+            (ARTIFACTS / "mobile-touch-opening-diagnostics.json").write_text(
+                json.dumps(opening_touch_diagnostics, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            # Use a legal, non-terminal position with a knight that has several
+            # non-collinear legal moves. This avoids the opening e2 pawn's
+            # same-ray e2e3/e2e4 hit-path overlap while retaining real UCI
+            # analysis, real SVG generation, and real Playwright touch input.
+            touch_study_fen = "k7/8/8/8/8/8/8/1N2K2R w - - 0 1"
+            mobile_page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                touch_study_fen,
+            )
+            mobile_page.wait_for_function("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return s.fen === "k7/8/8/8/8/8/8/1N2K2R w - - 0 1" &&
+                s.mode === 'play' && s.studyAnalysisEnabled === true && s.selected === null;
+            }""", timeout=15000)
+            mobile_page.locator("#sq-b1").tap()
+            mobile_page.wait_for_function(
+                "() => document.querySelectorAll('#move-list .move-option').length >= 1",
+                timeout=120000,
+            )
+            wait_analysis(mobile_page)
+            # Keep the known legal destination for b1c3 fully in view before
+            # measuring SVG client coordinates for either touch policy.
+            mobile_page.locator("#sq-c3").scroll_into_view_if_needed()
+
+            # Derive tap points from the actual screen-space SVG geometry.
+            # Search the rendered 36px hit stroke at one-CSS-pixel intervals;
+            # retain only points that cannot hit a source/destination square,
+            # a competing circle target, or another hit path.
+            mobile_page.evaluate("""() => {
+              const distanceToSegment = (p, a, b) => {
+                const dx = b.x - a.x, dy = b.y - a.y;
+                const length2 = dx * dx + dy * dy;
+                if (!length2) return Math.hypot(p.x - a.x, p.y - a.y);
+                const t = Math.max(0, Math.min(1,
+                  ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2));
+                return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+              };
+              const rectClearance = (p, r) => {
+                const dx = p.x < r.left ? r.left - p.x :
+                  p.x > r.right ? p.x - r.right :
+                  -Math.min(p.x - r.left, r.right - p.x);
+                const dy = p.y < r.top ? r.top - p.y :
+                  p.y > r.bottom ? p.y - r.bottom :
+                  -Math.min(p.y - r.top, r.bottom - p.y);
+                return dx < 0 && dy < 0 ? Math.max(dx, dy) :
+                  Math.hypot(Math.max(0, dx), Math.max(0, dy));
+              };
+              const pathPoints = path => {
+                const d = path.getAttribute('d');
+                const m = d && d.match(
+                  /^M\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+L\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)$/
+                );
+                if (!m) return null;
+                const svg = path.ownerSVGElement;
+                const matrix = path.getScreenCTM();
+                const make = (x, y) => {
+                  const p = svg.createSVGPoint(); p.x = x; p.y = y;
+                  const q = p.matrixTransform(matrix);
+                  return {x:q.x, y:q.y};
+                };
+                return [make(Number(m[1]), Number(m[2])),
+                        make(Number(m[3]), Number(m[4]))];
+              };
+              const s = window.__PYCHESS_TEST__.snapshot();
+              const source = document.getElementById('sq-' + s.selected);
+              const sourceRect = source.getBoundingClientRect();
+              const destinationSquares = [...new Set(s.legalMoves.map(uci => uci.slice(2, 4)))];
+              const destinations = destinationSquares.map(square => ({
+                square, rect: document.getElementById('sq-' + square).getBoundingClientRect()
+              }));
+              const allPaths = [...document.querySelectorAll('#arrows .arrow-hit-path')];
+              const allCircles = [...document.querySelectorAll('#arrows .arrow-hit')].map(circle => {
+                const svg = circle.ownerSVGElement;
+                const cx = Number(circle.getAttribute('cx'));
+                const cy = Number(circle.getAttribute('cy'));
+                const p = svg.createSVGPoint(); p.x = cx; p.y = cy;
+                const q = p.matrixTransform(circle.getScreenCTM());
+                const m = circle.getScreenCTM();
+                const scale = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
+                return {uci:circle.dataset.uci, x:q.x, y:q.y,
+                        radius:Number(circle.getAttribute('r')) * scale};
+              });
+              const pathGeometry = new Map(allPaths.map(path => [path, pathPoints(path)]));
+              const makePlan = (move, policy) => {
+                const target = allPaths.find(path => path.dataset.uci === move.uci);
+                if (!target) return null;
+                const endpoints = pathGeometry.get(target);
+                if (!endpoints) return null;
+                const [a, b] = endpoints;
+                const length = Math.hypot(b.x - a.x, b.y - a.y);
+                const steps = Math.max(2, Math.ceil(length));
+                const ownDestination = destinations.find(item => item.square === move.uci.slice(2, 4));
+                if (!ownDestination) return null;
+                let best = null;
+                for (let i = 1; i < steps; i += 1) {
+                  const t = i / steps;
+                  const p = {x:a.x + (b.x-a.x)*t, y:a.y + (b.y-a.y)*t};
+                  const sourceMargin = rectClearance(p, sourceRect);
+                  if (sourceMargin <= 2) continue;
+                  const destinationMargins = destinations.map(item => ({
+                    square:item.square, margin:rectClearance(p, item.rect)
+                  }));
+                  if (policy === 'study-detail') {
+                    if (destinationMargins.some(item => item.margin <= 2)) continue;
+                  } else {
+                    if (rectClearance(p, ownDestination.rect) >= -2) continue;
+                    if (destinationMargins.some(item =>
+                      item.square !== ownDestination.square && item.margin <= 2
+                    )) continue;
+                  }
+                  const circleMargins = allCircles.map(circle =>
+                    Math.hypot(p.x-circle.x, p.y-circle.y)-circle.radius-2
+                  );
+                  if (circleMargins.some(margin => margin <= 0)) continue;
+                  const otherPathMargins = allPaths.filter(path => path !== target).map(path => {
+                    const geometry = pathGeometry.get(path);
+                    return geometry ? distanceToSegment(p, geometry[0], geometry[1])-20 : -1;
+                  });
+                  if (otherPathMargins.some(margin => margin <= 0)) continue;
+                  const margins = [
+                    sourceMargin,
+                    ...(policy === 'study-detail'
+                      ? destinationMargins.map(item => item.margin)
+                      : [-rectClearance(p, ownDestination.rect)]),
+                    ...circleMargins, ...otherPathMargins
+                  ];
+                  const clearanceCssPx = Math.min(...margins);
+                  if (!best || clearanceCssPx > best.clearanceCssPx) {
+                    best = {x:p.x, y:p.y, clearanceCssPx, policy,
+                            sourceMarginCssPx:sourceMargin,
+                            ownDestinationMarginCssPx:rectClearance(p, ownDestination.rect)};
+                  }
+                }
+                return best;
+              };
+              const candidates = s.moves.map(move => {
+                const dx = Math.abs(move.uci.charCodeAt(2)-move.uci.charCodeAt(0));
+                const dy = Math.abs(Number(move.uci[3])-Number(move.uci[1]));
+                const visible = document.querySelector('#arrows .arrow-path[data-uci="' + move.uci + '"]');
+                const hitPath = allPaths.find(path => path.dataset.uci === move.uci);
+                const hitCircle = document.querySelector('#arrows .arrow-hit[data-uci="' + move.uci + '"]');
+                const studyPoint = hitPath ? makePlan(move, 'study-detail') : null;
+                const playPoint = hitPath ? makePlan(move, 'play-destination') : null;
+                const exclusionReasons = [];
+                if (!visible) exclusionReasons.push('visible-arrow-not-rendered');
+                if (visible && !hitPath) exclusionReasons.push('hit-path-suppressed-by-overlap-or-target-policy');
+                if (hitPath && !studyPoint) exclusionReasons.push('no-clear-touch-segment-outside-all-legal-destinations');
+                if (hitPath && !playPoint) exclusionReasons.push('no-clear-touch-segment-inside-own-destination');
+                return {
+                  uci:move.uci, from:move.uci.slice(0,2), to:move.uci.slice(2,4),
+                  dx, dy, longMove:Math.max(dx,dy)>=2,
+                  legal:s.legalMoves.includes(move.uci),
+                  visibleArrow:Boolean(visible), hitPath:Boolean(hitPath),
+                  hitCircle:Boolean(hitCircle),
+                  visiblePathData:visible?.getAttribute('d')||null,
+                  hitPathData:hitPath?.getAttribute('d')||null,
+                  studyDetailTouchPoint:studyPoint,
+                  playDestinationTouchPoint:playPoint,
+                  exclusionReasons
+                };
+              });
+              window.__touchGeometrySnapshot = {
+                policyCandidates:candidates,
+                selectedSquare:s.selected,
+                legalMoveCount:s.legalMoves.length,
+                analysisMoveCount:s.moves.length,
+                visibleArrowCount:document.querySelectorAll('#arrows .arrow-path').length,
+                touchPathCount:allPaths.length,
+                hitCircleCount:allCircles.length,
+                sourceSquare: s.selected,
+                legalDestinationSquares:destinationSquares
+              };
+              window.__buildTouchPlan = policy => {
+                const plan=candidates.map(candidate => ({
+                  ...candidate, point:policy==='study-detail'
+                    ? candidate.studyDetailTouchPoint : candidate.playDestinationTouchPoint
+                })).filter(candidate => candidate.legal && candidate.hitPath &&
+                  candidate.point && candidate.point.clearanceCssPx > 2);
+                plan.sort((a,b)=>b.point.clearanceCssPx-a.point.clearanceCssPx);
+                return { ...window.__touchGeometrySnapshot, policy, plans:plan };
+              };
+            }""")
+            knight_touch_diagnostics = mobile_page.evaluate(
+                "() => window.__buildTouchPlan('study-detail')"
+            )
+            (ARTIFACTS / "mobile-touch-knight-geometry.json").write_text(
+                json.dumps(knight_touch_diagnostics, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            touch_plans = knight_touch_diagnostics["plans"]
+            assert touch_plans, knight_touch_diagnostics
+            touch_plan = touch_plans[0]
+            touch_uci = touch_plan["uci"]
+            assert touch_uci == "b1c3", touch_plan
+            touch_point = touch_plan["point"]
+            assert touch_plan["legal"] is True, touch_plan
+            assert touch_plan["hitPath"] is True, touch_plan
+            assert touch_plan["visibleArrow"] is True, touch_plan
+            assert touch_point["policy"] == "study-detail", touch_point
+            assert touch_point["clearanceCssPx"] > 2, touch_plan
+
             mobile_page.evaluate("""uci => {
-              const target = document.querySelector('#arrows .arrow-hit[data-uci="' + uci + '"]');
+              const target = document.querySelector('#arrows .arrow-hit-path[data-uci="' + uci + '"]');
+              const recorder = {pointerDown: [], pointerUp: [], click: []};
+              const originalFetch = window.fetch.bind(window);
+              window.__studyArrowProbe = {originalFetch, playRequests: []};
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/play') {
+                  window.__studyArrowProbe.playRequests.push({
+                    url, method: args[1]?.method || 'GET', body: args[1]?.body || null
+                  });
+                }
+                return originalFetch(...args);
+              };
+              window.__arrowTouchTrace = recorder;
+              window.__touchUci = uci;
+              const describe = event => {
+                const element = event.target && event.target.closest
+                  ? event.target.closest('[data-uci]') : null;
+                return {
+                  type:event.type, pointerType:event.pointerType||null,
+                  tag:event.target&&event.target.tagName,
+                  className:event.target&&event.target.getAttribute('class'),
+                  uci:element&&element.dataset.uci,
+                  targetClass:element&&element.getAttribute('class'),
+                  clientX:event.clientX, clientY:event.clientY,
+                  connected:!!(element&&element.isConnected)
+                };
+              };
+              for (const type of ['pointerdown','pointerup','click']) {
+                document.querySelector('#arrows').addEventListener(type, event => {
+                  recorder[type==='pointerdown'?'pointerDown':
+                    type==='pointerup'?'pointerUp':'click'].push(describe(event));
+                }, true);
+              }
               window.__lastArrowPointerType = null;
               target.addEventListener('pointerdown', event => {
                 window.__lastArrowPointerType = event.pointerType;
-              }, {once: true, capture: true});
+              }, {once:true,capture:true});
             }""", touch_uci)
-            mobile_page.locator('#arrows .arrow-hit[data-uci="' + touch_uci + '"]').tap()
-            assert mobile_page.locator("#move-detail h2").inner_text() == touch_uci
-            pointer_type = mobile_page.evaluate("() => window.__lastArrowPointerType")
-            assert pointer_type == "touch", pointer_type
-            evidence["mobile_touch_tap"] = {
-                "uci": touch_uci,
-                "pointer_type": pointer_type,
-                "viewport": {"width": 390, "height": 844},
-                "device_scale_factor": 2,
-                "selected_detail": mobile_page.locator("#move-detail h2").inner_text(),
+            mobile_page.touchscreen.tap(touch_point["x"], touch_point["y"])
+            touch_diagnostics = mobile_page.evaluate("""() => ({
+              expectedUci:window.__touchUci,
+              trace:window.__arrowTouchTrace,
+              pointerType:window.__lastArrowPointerType,
+              selectedMove:window.__PYCHESS_TEST__.snapshot().selectedMove,
+              mode:window.__PYCHESS_TEST__.snapshot().mode,
+              studyAnalysisEnabled:window.__PYCHESS_TEST__.snapshot().studyAnalysisEnabled,
+              history:window.__PYCHESS_TEST__.snapshot().history,
+              playRequests:window.__studyArrowProbe.playRequests.slice(),
+              moveDetail:document.querySelector('#move-detail').innerText,
+              moveDetailHeading:document.querySelector('#move-detail h2')?.innerText||null,
+              hitPathCount:document.querySelectorAll('#arrows .arrow-hit-path').length,
+              hitCircleCount:document.querySelectorAll('#arrows .arrow-hit').length
+            })""")
+            assert touch_diagnostics["moveDetailHeading"] == touch_uci, {
+                "touchPlan":touch_plan, **touch_diagnostics
             }
+            assert touch_diagnostics["selectedMove"] == touch_uci, {
+                "touchPlan":touch_plan, **touch_diagnostics
+            }
+            assert touch_diagnostics["mode"] == "play", touch_diagnostics
+            assert touch_diagnostics["studyAnalysisEnabled"] is True, touch_diagnostics
+            assert touch_diagnostics["history"] == [], touch_diagnostics
+            assert touch_diagnostics["playRequests"] == [], touch_diagnostics
+            assert touch_diagnostics["trace"]["click"][-1]["uci"] == touch_uci, touch_diagnostics
+            assert touch_diagnostics["trace"]["click"][-1]["targetClass"] == "arrow-hit-path", touch_diagnostics
+            assert touch_diagnostics["pointerType"] == "touch", touch_diagnostics
+            mobile_page.evaluate("() => { window.fetch = window.__studyArrowProbe.originalFetch; }")
+
+            # Reuse the exact same legal move whose study arrow was just opened.
+            # The arrow-path handler intentionally routes a click inside its legal
+            # destination to playMove, but opens details when tapped outside it.
+            # Scroll the destination into view before recomputing screen-space SVG
+            # geometry. The previous artifact contained a negative client-Y point
+            # (-4.79px), so Playwright's touch was outside the mobile viewport.
+            play_uci = touch_uci
+            play_destination = play_uci[2:4]
+            destination_locator = mobile_page.locator("#sq-" + play_destination)
+            destination_locator.scroll_into_view_if_needed()
+            play_destination_bounds = mobile_page.evaluate("""square => {
+              const element=document.getElementById('sq-' + square);
+              const rect=element.getBoundingClientRect();
+              return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,
+                width:rect.width,height:rect.height,
+                viewportWidth:window.innerWidth,viewportHeight:window.innerHeight,
+                scrollX:window.scrollX,scrollY:window.scrollY};
+            }""", play_destination)
+            play_touch_diagnostics = mobile_page.evaluate(
+                "() => window.__buildTouchPlan('play-destination')"
+            )
+            play_touch_plans = [
+                candidate for candidate in play_touch_diagnostics["plans"]
+                if candidate["uci"] == play_uci
+            ]
+            play_touch_plan = play_touch_plans[0] if play_touch_plans else None
+            play_point = play_touch_plan["point"] if play_touch_plan else None
+            play_touch_diagnostics["requiredMove"] = play_uci
+            play_touch_diagnostics["destinationBoundsAfterScroll"] = play_destination_bounds
+            play_touch_diagnostics["selectedPlan"] = play_touch_plan
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps({
+                    "phase":"geometry", "studyMove":touch_uci,
+                    "destination":play_destination, "diagnostics":play_touch_diagnostics
+                }, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            assert play_touch_plan is not None, play_touch_diagnostics
+            assert play_touch_plan["legal"] is True, play_touch_plan
+            assert play_touch_plan["hitPath"] is True, play_touch_plan
+            assert play_touch_plan["visibleArrow"] is True, play_touch_plan
+            assert play_point["ownDestinationMarginCssPx"] < -2, play_touch_plan
+            assert 0 <= play_point["x"] < play_destination_bounds["viewportWidth"], {
+                "playPoint":play_point, "destinationBounds":play_destination_bounds
+            }
+            assert 0 <= play_point["y"] < play_destination_bounds["viewportHeight"], {
+                "playPoint":play_point, "destinationBounds":play_destination_bounds
+            }
+            before_play_tap = mobile_page.evaluate("""data => {
+              const s=window.__PYCHESS_TEST__.snapshot();
+              const destination=document.getElementById('sq-' + data.destination);
+              const rect=destination.getBoundingClientRect();
+              const x=data.point.x, y=data.point.y;
+              return {
+                snapshot:s,
+                destination:{id:destination.id,rect:{left:rect.left,top:rect.top,
+                  right:rect.right,bottom:rect.bottom}},
+                playPoint:{x,y,insideDestination:x>=rect.left&&x<=rect.right&&
+                  y>=rect.top&&y<=rect.bottom},
+                viewport:{width:window.innerWidth,height:window.innerHeight,
+                  scrollX:window.scrollX,scrollY:window.scrollY},
+                elementsAtPoint:document.elementsFromPoint(x,y).slice(0,6).map(el=>({
+                  tag:el.tagName,id:el.id,className:el.getAttribute('class'),
+                  uci:el.dataset.uci||null,square:el.dataset.square||null
+                }))
+              };
+            }""", {"destination":play_destination,"point":play_point})
+            assert before_play_tap["snapshot"]["selected"] == play_uci[:2], before_play_tap
+            assert play_uci in before_play_tap["snapshot"]["legalMoves"], before_play_tap
+            assert before_play_tap["snapshot"]["mode"] == "play", before_play_tap
+            assert before_play_tap["snapshot"]["studyAnalysisEnabled"] is True, before_play_tap
+            assert before_play_tap["playPoint"]["insideDestination"] is True, before_play_tap
+            assert before_play_tap["elementsAtPoint"], before_play_tap
+            assert before_play_tap["elementsAtPoint"][0]["uci"] == play_uci, before_play_tap
+            assert before_play_tap["elementsAtPoint"][0]["className"] == "arrow-hit-path", before_play_tap
+
+            playwright_http_events = []
+            def record_play_request(request):
+                if request.url.split("?", 1)[0].endswith("/api/play"):
+                    playwright_http_events.append({
+                        "event":"request", "url":request.url, "method":request.method,
+                        "postData":request.post_data
+                    })
+            def record_play_response(response):
+                if response.url.split("?", 1)[0].endswith("/api/play"):
+                    playwright_http_events.append({
+                        "event":"response", "url":response.url, "status":response.status
+                    })
+            def record_play_request_failed(request):
+                if request.url.split("?", 1)[0].endswith("/api/play"):
+                    playwright_http_events.append({
+                        "event":"requestfailed", "url":request.url,
+                        "failure":request.failure
+                    })
+            mobile_page.on("request", record_play_request)
+            mobile_page.on("response", record_play_response)
+            mobile_page.on("requestfailed", record_play_request_failed)
+            mobile_page.evaluate("""() => {
+              const originalFetch=window.fetch.bind(window);
+              window.__playTouchProbe={
+                originalFetch, calls:[], requestBody:null, response:null, error:null
+              };
+              window.__playTouchTrace=[];
+              const describe=event=>{
+                const target=event.target;
+                const square=target&&target.closest?target.closest('[data-square]'):null;
+                const arrow=target&&target.closest?target.closest('[data-uci]'):null;
+                const snap=window.__PYCHESS_TEST__.snapshot();
+                const uci=arrow&&arrow.dataset.uci;
+                const destination=uci?document.getElementById('sq-'+uci.slice(2,4)):null;
+                const rect=destination&&destination.getBoundingClientRect();
+                const insideDestination=!!(rect&&event.clientX>=rect.left&&event.clientX<=rect.right&&
+                  event.clientY>=rect.top&&event.clientY<=rect.bottom);
+                return {
+                  type:event.type, pointerType:event.pointerType||null,
+                  targetTag:target&&target.tagName, targetId:target&&target.id,
+                  targetClass:target&&target.getAttribute('class'),
+                  square:square&&square.dataset.square,
+                  uci, clientX:event.clientX, clientY:event.clientY,
+                  insideDestination,
+                  selected:snap.selected, mode:snap.mode,
+                  studyAnalysisEnabled:snap.studyAnalysisEnabled,
+                  legalMoves:snap.legalMoves
+                };
+              };
+              for(const type of ['pointerdown','pointerup','click']) {
+                document.addEventListener(type,event=>{
+                  window.__playTouchTrace.push(describe(event));
+                },true);
+              }
+              window.fetch=async (...args)=>{
+                const url=typeof args[0]==='string'?args[0]:args[0].url;
+                const method=args[1]?.method||'GET';
+                window.__playTouchProbe.calls.push({url,method});
+                if(url==='/api/play') {
+                  window.__playTouchProbe.requestBody=
+                    typeof args[1]?.body==='string'?JSON.parse(args[1].body):null;
+                  try {
+                    const response=await originalFetch(...args);
+                    window.__playTouchProbe.response={
+                      status:response.status, body:await response.clone().json()
+                    };
+                    return response;
+                  } catch(error) {
+                    window.__playTouchProbe.error=String(error);
+                    throw error;
+                  }
+                }
+                return originalFetch(...args);
+              };
+            }""")
+            mobile_page.touchscreen.tap(play_point["x"], play_point["y"])
+            after_play_tap = mobile_page.evaluate("""() => ({
+              probe:{calls:window.__playTouchProbe.calls.slice(),
+                requestBody:window.__playTouchProbe.requestBody,
+                response:window.__playTouchProbe.response,
+                error:window.__playTouchProbe.error},
+              trace:window.__playTouchTrace.slice(),
+              snapshot:window.__PYCHESS_TEST__.snapshot(),
+              viewport:{width:window.innerWidth,height:window.innerHeight,
+                scrollX:window.scrollX,scrollY:window.scrollY}
+            })""")
+            play_touch_artifact = {
+                "phase":"after_touch_before_wait", "uci":play_uci,
+                "destination":play_destination, "touchPoint":play_point,
+                "destinationBounds":play_destination_bounds,
+                "before":before_play_tap, "afterTap":after_play_tap,
+                "playwrightHttpEvents":list(playwright_http_events)
+            }
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps(play_touch_artifact, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            mobile_page.screenshot(path=str(ARTIFACTS / "mobile-touch-play-after-tap.png"))
+            try:
+                mobile_page.wait_for_function("""() => {
+                  const p=window.__playTouchProbe;
+                  return p.response!==null || p.error!==null;
+                }""", timeout=60000)
+            except Exception as exc:
+                failed_diagnostics = mobile_page.evaluate("""() => ({
+                  probe:{calls:window.__playTouchProbe.calls.slice(),
+                    requestBody:window.__playTouchProbe.requestBody,
+                    response:window.__playTouchProbe.response,
+                    error:window.__playTouchProbe.error},
+                  trace:window.__playTouchTrace.slice(),
+                  snapshot:window.__PYCHESS_TEST__.snapshot(),
+                  status:document.querySelector('#status')?.textContent||null,
+                  busy:document.querySelector('#busy')?.textContent||null
+                })""")
+                play_touch_artifact.update({
+                    "phase":"response_wait_failed", "waitError":repr(exc),
+                    "afterFailure":failed_diagnostics,
+                    "playwrightHttpEvents":list(playwright_http_events)
+                })
+                (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                    json.dumps(play_touch_artifact, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                mobile_page.screenshot(path=str(ARTIFACTS / "mobile-touch-play-timeout.png"))
+                raise AssertionError(
+                    "Touch on the legal destination did not produce an /api/play "
+                    "response/error; diagnostics=" + json.dumps(play_touch_artifact, ensure_ascii=False)
+                ) from exc
+            mobile_page.wait_for_function("""() => {
+              const p=window.__playTouchProbe, s=window.__PYCHESS_TEST__.snapshot();
+              return p.response && p.response.body &&
+                s.history.length===p.response.body.history.length &&
+                JSON.stringify(s.history)===JSON.stringify(p.response.body.history) &&
+                s.fen===p.response.body.fen;
+            }""", timeout=15000)
+            play_touch_result = mobile_page.evaluate("""() => ({
+              probe:{calls:window.__playTouchProbe.calls.slice(),
+                requestBody:window.__playTouchProbe.requestBody,
+                response:window.__playTouchProbe.response,
+                error:window.__playTouchProbe.error},
+              trace:window.__playTouchTrace.slice(),
+              snapshot:window.__PYCHESS_TEST__.snapshot()
+            })""")
+            play_body = play_touch_result["probe"]["response"]["body"]
+            click_events = [event for event in play_touch_result["trace"] if event["type"] == "click"]
+            touch_pointer_events = [event for event in play_touch_result["trace"]
+                                    if event["type"] == "pointerdown" and event["pointerType"] == "touch"]
+            play_click = click_events[-1] if click_events else None
+            play_touch_artifact.update({
+                "phase":"completed", "result":play_touch_result,
+                "playwrightHttpEvents":list(playwright_http_events)
+            })
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps(play_touch_artifact, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            assert play_touch_result["probe"]["response"]["status"] == 200, play_touch_artifact
+            assert play_body["humanMove"] == play_uci, play_touch_artifact
+            assert play_body.get("engineMove"), play_touch_artifact
+            assert play_body["history"] == [play_uci, play_body["engineMove"]], play_touch_artifact
+            assert play_touch_result["snapshot"]["history"] == play_body["history"], play_touch_artifact
+            assert play_touch_result["snapshot"]["fen"] == play_body["fen"], play_touch_artifact
+            assert play_touch_result["snapshot"]["mode"] == "play", play_touch_artifact
+            assert play_touch_result["snapshot"]["studyAnalysisEnabled"] is True, play_touch_artifact
+            assert play_click is not None and play_click["uci"] == play_uci, play_touch_artifact
+            assert play_click["insideDestination"] is True, play_touch_artifact
+            assert play_click["targetClass"] == "arrow-hit-path", play_touch_artifact
+            assert touch_pointer_events, play_touch_artifact
+            assert any(event["event"] == "request" for event in playwright_http_events), play_touch_artifact
+            assert any(event["event"] == "response" and event["status"] == 200
+                       for event in playwright_http_events), play_touch_artifact
+            play_post_calls = [
+                call for call in play_touch_result["probe"]["calls"]
+                if call["url"].split("?", 1)[0] == "/api/play"
+                and call["method"].upper() == "POST"
+            ]
+            assert len(play_post_calls) == 1, {
+                "expectedPostCount": 1,
+                "actualPostCount": len(play_post_calls),
+                "postCalls": play_post_calls,
+                "probeCalls": play_touch_result["probe"]["calls"],
+            }
+            mobile_page.evaluate("() => { window.fetch = window.__playTouchProbe.originalFetch; }")
+
+            evidence["mobile_touch_tap_study_detail"] = {
+                "uci":touch_uci, "pointerType":touch_diagnostics["pointerType"],
+                "touchPoint":touch_point, "mode":touch_diagnostics["mode"],
+                "studyEnabled":touch_diagnostics["studyAnalysisEnabled"]
+            }
+            evidence["mobile_touch_tap_legal_destination_plays"] = {
+                "uci":play_uci, "engineReply":play_body["engineMove"],
+                "history":play_body["history"], "httpStatus":200,
+                "touchPoint":play_point
+            }
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps({
+                    "openingPosition":opening_touch_diagnostics,
+                    "knightStudyPosition":knight_touch_diagnostics,
+                    "knightTouchResult":touch_diagnostics,
+                    "openingPlayDestination":play_touch_diagnostics,
+                    "playTouchResult":play_touch_result,
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
             mobile_screenshot = ARTIFACTS / "educational-arrows-mobile.png"
             mobile_page.screenshot(path=str(mobile_screenshot), full_page=True)
             evidence["mobile_screenshot"] = str(mobile_screenshot.relative_to(ROOT))
             mobile_context.close()
+            browser.close()
             browser.close()
 
         evidence["javascript_errors"] = errors
@@ -1683,12 +3406,15 @@ def main():
         )
         print(json.dumps(evidence, ensure_ascii=False, indent=2))
     finally:
-        server.terminate()
-        try:
-            server.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait(timeout=2)
+        for process in (mock_server, server):
+            if process is None:
+                continue
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
 
 
 if __name__ == "__main__":
