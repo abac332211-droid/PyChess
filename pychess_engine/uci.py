@@ -227,7 +227,7 @@ def parse_position_command(parts):
     return position
 
 
-def stop_active_search(engine, superseded=False):
+def stop_active_search(engine, superseded=False, reason='external_stop'):
     """Request cancellation and wait only for a bounded interval.
 
     A Python thread cannot be safely force-killed. If it does not stop in time,
@@ -240,17 +240,17 @@ def stop_active_search(engine, superseded=False):
     if old is None:
         return
 
-    old.request_stop(superseded=superseded)
+    old.request_stop(superseded=superseded, reason=reason)
     thread = old.thread
     if thread is threading.current_thread():
-        old.request_stop(superseded=True)
+        old.request_stop(superseded=True, reason=reason)
         raise SearchStopTimeout("search worker cannot synchronously join itself")
 
     deadline = time.monotonic() + UCI_STOP_TIMEOUT_SECONDS
     if thread is not None:
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
-            old.request_stop(superseded=True)
+            old.request_stop(superseded=True, reason=reason)
             raise SearchStopTimeout(
                 f"search worker did not stop within {UCI_STOP_TIMEOUT_SECONDS:.1f}s"
             )
@@ -327,6 +327,9 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
             searcher.search_completed_event.set()
             if (is_ponder or is_infinite) and not searcher._abort and not searcher.ponder_hit_event.is_set():
                 searcher.ponder_hit_event.wait()
+            reason = searcher.finalize_stop_reason("unknown" if searcher._abort else "natural_completion")
+            print(f"info string pychess_search_stop_reason={reason}", file=output_stream)
+            output_stream.flush()
             if searcher.superseded:
                 return
             start, _limit = searcher._time_control_snapshot()
@@ -336,9 +339,11 @@ def handle_go(engine, pos, go_info, output_stream=None, error_stream=None):
             print(f"bestmove {move_to_uci(best) if best else '0000'}{pm}", file=output_stream)
             output_stream.flush()
         except Exception as exc:
+            searcher.finalize_stop_reason("unknown")
             print(f"info string search failed: {type(exc).__name__}: {exc}", file=error_stream)
             searcher.search_completed_event.set()
             if not searcher.superseded:
+                print(f"info string pychess_search_stop_reason={searcher.stop_reason}", file=output_stream)
                 print("info string no evaluation is available", file=output_stream)
                 print("bestmove 0000", file=output_stream)
                 output_stream.flush()
@@ -494,7 +499,7 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
             elif line == "stop":
                 stop_active_search(engine, superseded=False)
             elif line == "quit":
-                stop_active_search(engine, superseded=True)
+                stop_active_search(engine, superseded=True, reason="process_shutdown")
                 break
         except SearchStopTimeout as e:
             # The engine process is no longer safe to reuse. The parent bridge
@@ -514,6 +519,6 @@ def uci_loop(engine=None, input_stream=None, output_stream=None, error_stream=No
     # process instead of waiting on an unkillable Python thread.
     if not stop_timed_out:
         try:
-            stop_active_search(engine, superseded=True)
+            stop_active_search(engine, superseded=True, reason="process_shutdown")
         except SearchStopTimeout as e:
             print(f"fatal UCI shutdown timeout: {e}", file=error_stream)

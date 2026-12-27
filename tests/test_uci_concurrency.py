@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
-from pychess_engine.tt import TT_EXACT
+from pychess_engine.search import Searcher
+from pychess_engine.tt import TT_EXACT, TranspositionTable
 from pychess_engine.uci import (
     EngineState, SearchStopTimeout, handle_go, handle_setoption, parse_go,
     parse_position_command, stop_active_search, uci_loop,
@@ -421,6 +422,51 @@ class TestUCIConcurrency(unittest.TestCase):
         bestmove = bestmoves[0][1].split()[1]
         self.assertIn(bestmove, [move_to_uci(move) for move in position.legal_moves()])
         self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(searcher.stop_reason, "node_limit")
+        self.assertIn("info string pychess_search_stop_reason=node_limit", lines)
+
+    def test_search_stop_reasons_are_first_writer_wins(self):
+        searcher = Searcher(Position(), TranspositionTable(1))
+        self.assertEqual(searcher.set_stop_reason("node_limit"), "node_limit")
+        self.assertEqual(searcher.set_stop_reason("external_stop"), "node_limit")
+        searcher.request_stop(reason="process_shutdown")
+        self.assertEqual(searcher.finalize_stop_reason("unknown"), "node_limit")
+        self.assertEqual(searcher.stop_reason, "node_limit")
+
+    def test_time_limit_and_node_limit_are_attributed_inside_tick(self):
+        node_searcher = Searcher(Position(), TranspositionTable(1), node_limit=1)
+        node_searcher._tick()
+        self.assertEqual(node_searcher.stop_reason, "node_limit")
+        self.assertTrue(node_searcher.stop)
+
+        time_searcher = Searcher(Position(), TranspositionTable(1), movetime=-1.0)
+        for _ in range(1024):
+            time_searcher._tick()
+        self.assertEqual(time_searcher.stop_reason, "time_limit")
+        self.assertTrue(time_searcher.stop)
+
+    def test_unknown_reason_is_explicit_when_no_cause_can_be_attributed(self):
+        searcher = Searcher(Position(), TranspositionTable(1))
+        self.assertEqual(searcher.finalize_stop_reason("unknown"), "unknown")
+        self.assertEqual(searcher.finalize_stop_reason("natural_completion"), "unknown")
+
+    def test_quit_and_eof_are_recorded_as_process_shutdown(self):
+        for command in ("quit\n", ""):
+            with self.subTest(command=command):
+                engine = EngineState()
+                engine.own_book = False
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    searcher = handle_go(
+                        engine, Position(), parse_go(Position(), "go ponder depth 1".split()),
+                        output_stream=output,
+                    )
+                    self.assertTrue(searcher.search_completed_event.wait(timeout=2.0))
+                    uci_loop(engine, input_stream=io.StringIO(command), output_stream=output)
+                self.assertTrue(searcher.done_event.wait(timeout=2.0))
+                self.assertEqual(searcher.stop_reason, "process_shutdown")
+                self.assertIn("info string pychess_search_stop_reason=process_shutdown", output.getvalue())
+                self.assertFalse(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
 
     def test_normal_search_keeps_completed_depth_info_and_emits_one_bestmove(self):
         engine = EngineState()
@@ -446,6 +492,8 @@ class TestUCIConcurrency(unittest.TestCase):
         self.assertTrue(any(line.startswith("info depth 1 score ") for line in score_lines))
         self.assertEqual(len(bestmoves), 1)
         self.assertFalse(any(line.startswith("info depth 0 score ") for line in score_lines))
+        self.assertEqual(searcher.stop_reason, "natural_completion")
+        self.assertIn("info string pychess_search_stop_reason=natural_completion", output.getvalue())
 
     def test_existing_completed_depth_score_is_not_replaced_by_fallback(self):
         engine = EngineState()

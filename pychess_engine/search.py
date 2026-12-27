@@ -119,6 +119,8 @@ class Searcher:
         self.stop = False
         self._abort = False
         self.superseded = False
+        self.stop_reason: str | None = None
+        self.stop_reason_lock = threading.Lock()
         self.search_completed_event = threading.Event()
         self.ponder_hit_event = threading.Event()
         self.done_event = threading.Event()
@@ -131,7 +133,23 @@ class Searcher:
         self.root_excluded = set()
         self.prev_score = 0
 
-    def request_stop(self, superseded=False):
+    def set_stop_reason(self, reason: str) -> str:
+        allowed = {
+            "node_limit", "time_limit", "external_stop",
+            "natural_completion", "process_shutdown", "unknown",
+        }
+        if reason not in allowed:
+            raise ValueError(f"Unsupported search stop reason: {reason!r}")
+        with self.stop_reason_lock:
+            if self.stop_reason is None:
+                self.stop_reason = reason
+            return self.stop_reason
+
+    def finalize_stop_reason(self, fallback: str = "unknown") -> str:
+        return self.set_stop_reason(fallback)
+
+    def request_stop(self, superseded=False, reason="external_stop"):
+        self.set_stop_reason(reason)
         if superseded:
             self.superseded = True
         self._abort = True
@@ -154,14 +172,17 @@ class Searcher:
     def _tick(self):
         self.nodes += 1
         if self._abort:
+            self.set_stop_reason("unknown")
             self.stop = True
             return
         if self.node_limit is not None and self.nodes >= self.node_limit:
+            self.set_stop_reason("node_limit")
             self.stop = True
             return
         if (self.nodes & 1023) == 0:
             start, limit = self._time_control_snapshot()
             if time.monotonic() - start > limit:
+                self.set_stop_reason("time_limit")
                 self.stop = True
 
     def _draw_claim_state(self, ply, legal_moves=None, assume_nonterminal=False):
@@ -400,6 +421,7 @@ class Searcher:
         if ply > 0 and self.syzygy is not None and self.pos.halfmove == 0:
             tb = self.syzygy.probe_wdl_leaf(self.pos, stop_check=lambda: self._abort)
             if self._abort:
+                self.set_stop_reason("unknown")
                 self.stop = True
                 return 0
             if tb is not None:
@@ -580,6 +602,7 @@ class Searcher:
             if not legal_root:
                 return None, []
         if self.node_limit is not None and self.node_limit <= 0:
+            self.set_stop_reason("node_limit")
             m0 = legal_root[0] if legal_root else None
             return m0, ([m0] if m0 else [])
         if self.syzygy is not None and self.multipv == 1 and self.searchmoves is None:
@@ -673,6 +696,7 @@ class Searcher:
             iter_time = time.monotonic() - iter_start
             start, limit = self._time_control_snapshot()
             if time.monotonic() - start + iter_time * 2 > limit:
+                self.set_stop_reason("time_limit")
                 break
 
         self.root_excluded = set()
