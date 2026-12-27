@@ -3105,9 +3105,9 @@ def main():
             )
             mobile_page.wait_for_function("""() => {
               const s=window.__PYCHESS_TEST__.snapshot();
-              return s.fen===arguments[0] && s.mode==='play' &&
-                s.studyAnalysisEnabled===true && s.selected===null;
-            }""".replace("arguments[0]", "true"), timeout=15000)
+              return s.fen==="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" &&
+                s.mode==='play' && s.studyAnalysisEnabled===true && s.selected===null;
+            }""", timeout=15000)
             mobile_page.locator("#sq-e2").tap()
             mobile_page.wait_for_function(
                 "() => document.querySelectorAll('#move-list .move-option').length >= 1",
