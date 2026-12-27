@@ -14,6 +14,8 @@ on:
       - "tests/test_search61_resume_runner.py"
       - "tests/test_search61_resource_policy.py"
       - "pychess_engine/uci.py"
+      - "pychess_engine/search.py"
+      - "tests/test_uci_concurrency.py"
       - "tools/search61_fastchess_gate.py"
       - "tools/search61_position_identity.py"
       - "tools/search61_crash_window_probe.py"
@@ -49,6 +51,8 @@ on:
       - "tests/test_search61_state12_verifier.py"
       - "tests/test_search61_workflow_governance.py"
       - "pychess_engine/uci.py"
+      - "pychess_engine/search.py"
+      - "tests/test_uci_concurrency.py"
       - ".github/workflows/search-61-resume-validation.yml"
   workflow_dispatch:
     inputs:
@@ -93,6 +97,7 @@ jobs:
           python -m unittest tests.test_search61_position_identity -v
           python -m unittest tests.test_search61_state12_verifier -v
           python -m unittest tests.test_search61_workflow_governance -v
+          python -m unittest tests.test_uci_concurrency -v
           python -m unittest tests.test_engine_ab_benchmark.TestEngineABBenchmark.test_fastchess_command_enables_engine_and_search_telemetry -v
           python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
 

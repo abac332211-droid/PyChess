@@ -1063,7 +1063,7 @@ class TestRunExperimentEvidenceProtection(unittest.TestCase):
             from unittest.mock import patch
             with patch("tools.benchmark_engine_ab.subprocess.Popen") as popen:
                 with self.assertRaises(FileExistsError):
-                    run_experiment(["unused-fastchess"], output_dir, 1)
+                    run_experiment(["unused-fastchess"], output_dir, 1, operation_id="unit-test:existing-evidence")
                 popen.assert_not_called()
             for name, payload in evidence.items():
                 self.assertEqual((output_dir / name).read_bytes(), payload, name)
@@ -1093,7 +1093,7 @@ class TestRunExperimentEvidenceProtection(unittest.TestCase):
                 "tools.benchmark_engine_ab.validate_fastchess_result",
                 return_value={"sprt": {}, "rounds_completed": 0},
             ):
-                result = run_experiment(["fake-fastchess"], output_dir, 5)
+                result = run_experiment(["fake-fastchess"], output_dir, 5, operation_id="unit-test:stdout-stderr")
             self.assertEqual(result["returncode"], 0)
             self.assertEqual((output_dir / "stdout.txt").read_text(), "fastchess stdout\\n")
             self.assertEqual((output_dir / "stderr.txt").read_text(), "fastchess stderr\\n")

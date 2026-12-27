@@ -241,8 +241,8 @@ class FastchessGateTests(unittest.TestCase):
                 and node.func.id == "launch_fastchess"
             ]
             if path.name == "benchmark_engine_ab.py":
-                # The benchmark passes the stable identity through run_experiment.
-                self.assertFalse(calls)
+                self.assertTrue(calls)
+                self.assertTrue(all(any(k.arg == "operation_id" for k in call.keywords) for call in calls))
             elif path.name == "search61_resume_runner.py":
                 self.assertTrue(calls)
                 self.assertTrue(all(any(k.arg == "operation_id" for k in call.keywords) for call in calls))
