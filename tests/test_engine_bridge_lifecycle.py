@@ -467,6 +467,12 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             self.assertTrue(self.bridge.last_cancel["stopSent"])
             self.assertIsNone(self.bridge.session["stop_sent_search_id"])
 
+        # A's stop latch is cleared only after its bestmove/readyok cycle.
+        # Hold B separately so its active stop latch can be observed.
+        stop_release_path = Path(os.environ["PCHESS_MOCK_STOP_RELEASE"])
+        self.assertTrue(stop_release_path.exists())
+        stop_release_path.unlink()
+
         # B starts only after A's bestmove/isready/readyok cycle completed.
         key_b = ("browser", "802")
         output_b, errors_b = [], []
@@ -513,6 +519,14 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             time.sleep(0.005)
         self.assertEqual(self.lines().count("CMD:stop"), 2, self.lines())
         self.wait_for_log("STOP_ACK_WAIT:2")
+        # B is held before bestmove: prove the second stop is latched to B.
+        with self.bridge.state_lock:
+            self.assertIsNone(self.bridge.session["stop_sent_search_id"])
+            self.assertEqual(self.bridge.last_stop_search_id, token_b)
+            self.assertEqual(self.bridge.stop_command_count, 2)
+            self.assertEqual(self.bridge.last_cancel["searchId"], token_b)
+            self.assertTrue(self.bridge.last_cancel["stopSent"])
+        stop_release_path.write_text("release", encoding="utf-8")
 
         thread_b.join(timeout=3.0)
         self.assertFalse(thread_b.is_alive())
