@@ -521,7 +521,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.wait_for_log("STOP_ACK_WAIT:2")
         # B is held before bestmove: prove the second stop is latched to B.
         with self.bridge.state_lock:
-            self.assertIsNone(self.bridge.session["stop_sent_search_id"])
+            self.assertEqual(self.bridge.session["stop_sent_search_id"], token_b)
             self.assertEqual(self.bridge.last_stop_search_id, token_b)
             self.assertEqual(self.bridge.stop_command_count, 2)
             self.assertEqual(self.bridge.last_cancel["searchId"], token_b)
@@ -559,7 +559,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             self.assertEqual(self.bridge.stop_command_count, 2)
             self.assertEqual(self.bridge.last_cancel["searchId"], token_b)
             self.assertTrue(self.bridge.last_cancel["stopSent"])
-            self.assertEqual(self.bridge.session["stop_sent_search_id"], token_b)
+            self.assertIsNone(self.bridge.session["stop_sent_search_id"])
             sent_events = [
                 dict(event) for event in self.bridge.stop_attempt_trace
                 if event["sent"]
