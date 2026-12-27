@@ -2796,41 +2796,250 @@ def main():
                 timeout=120000,
             )
             wait_analysis(mobile_page)
-            touch_uci = mobile_page.evaluate("""() => {
-              const moves = window.__PYCHESS_TEST__.snapshot().moves;
-              return moves.find(move => {
+
+            # Preserve the exact opening-position candidate and SVG counts that
+            # led to the historical touch_uci failure. A visible arrow without
+            # an arrow-hit-path means drawArrows intentionally suppressed its
+            # overlapping touch target; record every candidate's disposition.
+            opening_touch_diagnostics = mobile_page.evaluate("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              const candidates = s.moves.map(move => {
                 const dx = Math.abs(move.uci.charCodeAt(2) - move.uci.charCodeAt(0));
                 const dy = Math.abs(Number(move.uci[3]) - Number(move.uci[1]));
-                return Math.max(dx, dy) >= 2 && document.querySelector(
-                  '#arrows .arrow-hit-path[data-uci="' + move.uci + '"]'
-                );
-              })?.uci || null;
+                const visible = document.querySelector('#arrows .arrow-path[data-uci="' + move.uci + '"]');
+                const hitPath = document.querySelector('#arrows .arrow-hit-path[data-uci="' + move.uci + '"]');
+                const hitCircle = document.querySelector('#arrows .arrow-hit[data-uci="' + move.uci + '"]');
+                const reasons = [];
+                if (Math.max(dx, dy) < 2) reasons.push('below-two-square-touch-test-threshold');
+                if (!visible) reasons.push('visible-arrow-not-rendered');
+                if (visible && !hitPath) reasons.push('hit-path-suppressed-by-arrow-overlap-or-target-policy');
+                if (hitPath && !hitCircle) reasons.push('path-without-circle-target');
+                return {
+                  uci: move.uci, dx, dy, longMove: Math.max(dx, dy) >= 2,
+                  isLegal: s.legalMoves.includes(move.uci),
+                  visibleArrow: Boolean(visible),
+                  hitPath: Boolean(hitPath),
+                  hitCircle: Boolean(hitCircle),
+                  visiblePathData: visible?.getAttribute('d') || null,
+                  hitPathData: hitPath?.getAttribute('d') || null,
+                  exclusionReasons: reasons
+                };
+              });
+              return {
+                fen: s.fen,
+                selectedSquare: s.selected,
+                mode: s.mode,
+                studyAnalysisEnabled: s.studyAnalysisEnabled,
+                legalMoveCount: s.legalMoves.length,
+                analysisMoveCount: s.moves.length,
+                visibleArrowCount: document.querySelectorAll('#arrows .arrow-path').length,
+                hitPathCount: document.querySelectorAll('#arrows .arrow-hit-path').length,
+                hitCircleCount: document.querySelectorAll('#arrows .arrow-hit').length,
+                candidates
+              };
             }""")
-            assert touch_uci, "No naturally tappable move target in touch browser"
-            touch_point = mobile_page.evaluate("""uci => {
-              const target = document.querySelector('#arrows .arrow-hit-path[data-uci="' + uci + '"]');
-              const svg = target && target.ownerSVGElement;
-              const match = target && target.getAttribute('d').match(
-                /^M\\s*([-+0-9.eE]+)\\s+([-+0-9.eE]+)\\s+L\\s*([-+0-9.eE]+)\\s+([-+0-9.eE]+)$/
-              );
-              if (!match) throw new Error('Cannot resolve SVG hit-path geometry for ' + uci);
-              const [, x1, y1, x2, y2] = match.map(Number);
-              // The chosen move spans an intermediate square. Tap 10% along
-              // the hit path: this is outside both endpoint squares and more
-              // than the 18 CSS-pixel hit-circle radius from its midpoint.
-              // Therefore the touch should reach arrow-hit-path, not the circle
-              // that intentionally prioritizes a legal destination tap.
-              const point = svg.createSVGPoint();
-              point.x = x1 + (x2 - x1) * 0.10;
-              point.y = y1 + (y2 - y1) * 0.10;
-              const client = point.matrixTransform(target.getScreenCTM());
-              const destination = document.getElementById('sq-' + uci.slice(2, 4));
-              const rect = destination.getBoundingClientRect();
-              const insideDestination = client.x >= rect.left && client.x <= rect.right &&
-                client.y >= rect.top && client.y <= rect.bottom;
-              return {x:client.x, y:client.y, insideDestination};
-            }""", touch_uci)
-            assert not touch_point["insideDestination"], {"uci":touch_uci, **touch_point}
+            (ARTIFACTS / "mobile-touch-opening-diagnostics.json").write_text(
+                json.dumps(opening_touch_diagnostics, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            # Use a legal, non-terminal position with a knight that has several
+            # non-collinear legal moves. This avoids the opening e2 pawn's
+            # same-ray e2e3/e2e4 hit-path overlap while retaining real UCI
+            # analysis, real SVG generation, and real Playwright touch input.
+            touch_study_fen = "k7/8/8/8/8/8/8/1N2K2R w - - 0 1"
+            mobile_page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                touch_study_fen,
+            )
+            mobile_page.wait_for_function("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return s.fen === "k7/8/8/8/8/8/8/1N2K2R w - - 0 1" &&
+                s.mode === 'play' && s.studyAnalysisEnabled === true && s.selected === null;
+            }""", timeout=15000)
+            mobile_page.locator("#sq-b1").tap()
+            mobile_page.wait_for_function(
+                "() => document.querySelectorAll('#move-list .move-option').length >= 1",
+                timeout=120000,
+            )
+            wait_analysis(mobile_page)
+
+            # Derive tap points from the actual screen-space SVG geometry.
+            # Search the rendered 36px hit stroke at one-CSS-pixel intervals;
+            # retain only points that cannot hit a source/destination square,
+            # a competing circle target, or another hit path.
+            mobile_page.evaluate("""() => {
+              const distanceToSegment = (p, a, b) => {
+                const dx = b.x - a.x, dy = b.y - a.y;
+                const length2 = dx * dx + dy * dy;
+                if (!length2) return Math.hypot(p.x - a.x, p.y - a.y);
+                const t = Math.max(0, Math.min(1,
+                  ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2));
+                return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+              };
+              const rectClearance = (p, r) => {
+                const dx = p.x < r.left ? r.left - p.x :
+                  p.x > r.right ? p.x - r.right :
+                  -Math.min(p.x - r.left, r.right - p.x);
+                const dy = p.y < r.top ? r.top - p.y :
+                  p.y > r.bottom ? p.y - r.bottom :
+                  -Math.min(p.y - r.top, r.bottom - p.y);
+                return dx < 0 && dy < 0 ? Math.max(dx, dy) :
+                  Math.hypot(Math.max(0, dx), Math.max(0, dy));
+              };
+              const pathPoints = path => {
+                const d = path.getAttribute('d');
+                const m = d && d.match(
+                  /^M\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+L\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)$/
+                );
+                if (!m) return null;
+                const svg = path.ownerSVGElement;
+                const matrix = path.getScreenCTM();
+                const make = (x, y) => {
+                  const p = svg.createSVGPoint(); p.x = x; p.y = y;
+                  const q = p.matrixTransform(matrix);
+                  return {x:q.x, y:q.y};
+                };
+                return [make(Number(m[1]), Number(m[2])),
+                        make(Number(m[3]), Number(m[4]))];
+              };
+              const s = window.__PYCHESS_TEST__.snapshot();
+              const source = document.getElementById('sq-' + s.selected);
+              const sourceRect = source.getBoundingClientRect();
+              const destinationSquares = [...new Set(s.legalMoves.map(uci => uci.slice(2, 4)))];
+              const destinations = destinationSquares.map(square => ({
+                square, rect: document.getElementById('sq-' + square).getBoundingClientRect()
+              }));
+              const allPaths = [...document.querySelectorAll('#arrows .arrow-hit-path')];
+              const allCircles = [...document.querySelectorAll('#arrows .arrow-hit')].map(circle => {
+                const svg = circle.ownerSVGElement;
+                const cx = Number(circle.getAttribute('cx'));
+                const cy = Number(circle.getAttribute('cy'));
+                const p = svg.createSVGPoint(); p.x = cx; p.y = cy;
+                const q = p.matrixTransform(circle.getScreenCTM());
+                const m = circle.getScreenCTM();
+                const scale = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
+                return {uci:circle.dataset.uci, x:q.x, y:q.y,
+                        radius:Number(circle.getAttribute('r')) * scale};
+              });
+              const pathGeometry = new Map(allPaths.map(path => [path, pathPoints(path)]));
+              const makePlan = (move, policy) => {
+                const target = allPaths.find(path => path.dataset.uci === move.uci);
+                if (!target) return null;
+                const endpoints = pathGeometry.get(target);
+                if (!endpoints) return null;
+                const [a, b] = endpoints;
+                const length = Math.hypot(b.x - a.x, b.y - a.y);
+                const steps = Math.max(2, Math.ceil(length));
+                const ownDestination = destinations.find(item => item.square === move.uci.slice(2, 4));
+                if (!ownDestination) return null;
+                let best = null;
+                for (let i = 1; i < steps; i += 1) {
+                  const t = i / steps;
+                  const p = {x:a.x + (b.x-a.x)*t, y:a.y + (b.y-a.y)*t};
+                  const sourceMargin = rectClearance(p, sourceRect);
+                  if (sourceMargin <= 2) continue;
+                  const destinationMargins = destinations.map(item => ({
+                    square:item.square, margin:rectClearance(p, item.rect)
+                  }));
+                  if (policy === 'study-detail') {
+                    if (destinationMargins.some(item => item.margin <= 2)) continue;
+                  } else {
+                    if (rectClearance(p, ownDestination.rect) >= -2) continue;
+                    if (destinationMargins.some(item =>
+                      item.square !== ownDestination.square && item.margin <= 2
+                    )) continue;
+                  }
+                  const circleMargins = allCircles.map(circle =>
+                    Math.hypot(p.x-circle.x, p.y-circle.y)-circle.radius-2
+                  );
+                  if (circleMargins.some(margin => margin <= 0)) continue;
+                  const otherPathMargins = allPaths.filter(path => path !== target).map(path => {
+                    const geometry = pathGeometry.get(path);
+                    return geometry ? distanceToSegment(p, geometry[0], geometry[1])-20 : -1;
+                  });
+                  if (otherPathMargins.some(margin => margin <= 0)) continue;
+                  const margins = [
+                    sourceMargin,
+                    ...(policy === 'study-detail'
+                      ? destinationMargins.map(item => item.margin)
+                      : [-rectClearance(p, ownDestination.rect)]),
+                    ...circleMargins, ...otherPathMargins
+                  ];
+                  const clearanceCssPx = Math.min(...margins);
+                  if (!best || clearanceCssPx > best.clearanceCssPx) {
+                    best = {x:p.x, y:p.y, clearanceCssPx, policy,
+                            sourceMarginCssPx:sourceMargin,
+                            ownDestinationMarginCssPx:rectClearance(p, ownDestination.rect)};
+                  }
+                }
+                return best;
+              };
+              const candidates = s.moves.map(move => {
+                const dx = Math.abs(move.uci.charCodeAt(2)-move.uci.charCodeAt(0));
+                const dy = Math.abs(Number(move.uci[3])-Number(move.uci[1]));
+                const visible = document.querySelector('#arrows .arrow-path[data-uci="' + move.uci + '"]');
+                const hitPath = allPaths.find(path => path.dataset.uci === move.uci);
+                const hitCircle = document.querySelector('#arrows .arrow-hit[data-uci="' + move.uci + '"]');
+                const studyPoint = hitPath ? makePlan(move, 'study-detail') : null;
+                const playPoint = hitPath ? makePlan(move, 'play-destination') : null;
+                const exclusionReasons = [];
+                if (!visible) exclusionReasons.push('visible-arrow-not-rendered');
+                if (visible && !hitPath) exclusionReasons.push('hit-path-suppressed-by-overlap-or-target-policy');
+                if (hitPath && !studyPoint) exclusionReasons.push('no-clear-touch-segment-outside-all-legal-destinations');
+                if (hitPath && !playPoint) exclusionReasons.push('no-clear-touch-segment-inside-own-destination');
+                return {
+                  uci:move.uci, from:move.uci.slice(0,2), to:move.uci.slice(2,4),
+                  dx, dy, longMove:Math.max(dx,dy)>=2,
+                  legal:s.legalMoves.includes(move.uci),
+                  visibleArrow:Boolean(visible), hitPath:Boolean(hitPath),
+                  hitCircle:Boolean(hitCircle),
+                  visiblePathData:visible?.getAttribute('d')||null,
+                  hitPathData:hitPath?.getAttribute('d')||null,
+                  studyDetailTouchPoint:studyPoint,
+                  playDestinationTouchPoint:playPoint,
+                  exclusionReasons
+                };
+              });
+              window.__touchGeometrySnapshot = {
+                policyCandidates:candidates,
+                selectedSquare:s.selected,
+                legalMoveCount:s.legalMoves.length,
+                analysisMoveCount:s.moves.length,
+                visibleArrowCount:document.querySelectorAll('#arrows .arrow-path').length,
+                touchPathCount:allPaths.length,
+                hitCircleCount:allCircles.length,
+                sourceSquare: s.selected,
+                legalDestinationSquares:destinationSquares
+              };
+              window.__buildTouchPlan = policy => {
+                const plan=candidates.map(candidate => ({
+                  ...candidate, point:policy==='study-detail'
+                    ? candidate.studyDetailTouchPoint : candidate.playDestinationTouchPoint
+                })).filter(candidate => candidate.legal && candidate.hitPath &&
+                  candidate.point && candidate.point.clearanceCssPx > 2);
+                plan.sort((a,b)=>b.point.clearanceCssPx-a.point.clearanceCssPx);
+                return { ...window.__touchGeometrySnapshot, policy, plans:plan };
+              };
+            }""")
+            knight_touch_diagnostics = mobile_page.evaluate(
+                "() => window.__buildTouchPlan('study-detail')"
+            )
+            (ARTIFACTS / "mobile-touch-knight-geometry.json").write_text(
+                json.dumps(knight_touch_diagnostics, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            touch_plans = knight_touch_diagnostics["plans"]
+            assert touch_plans, knight_touch_diagnostics
+            touch_plan = touch_plans[0]
+            touch_uci = touch_plan["uci"]
+            touch_point = touch_plan["point"]
+            assert touch_plan["legal"] is True, touch_plan
+            assert touch_plan["hitPath"] is True, touch_plan
+            assert touch_plan["visibleArrow"] is True, touch_plan
+            assert touch_point["policy"] == "study-detail", touch_point
+            assert touch_point["clearanceCssPx"] > 2, touch_plan
+
             mobile_page.evaluate("""uci => {
               const target = document.querySelector('#arrows .arrow-hit-path[data-uci="' + uci + '"]');
               const recorder = {pointerDown: [], pointerUp: [], click: []};
@@ -2840,58 +3049,175 @@ def main():
                 const element = event.target && event.target.closest
                   ? event.target.closest('[data-uci]') : null;
                 return {
-                  type: event.type,
-                  pointerType: event.pointerType || null,
-                  tag: event.target && event.target.tagName,
-                  className: event.target && event.target.getAttribute('class'),
-                  uci: element && element.dataset.uci,
-                  targetClass: element && element.getAttribute('class'),
-                  connected: !!(element && element.isConnected)
+                  type:event.type, pointerType:event.pointerType||null,
+                  tag:event.target&&event.target.tagName,
+                  className:event.target&&event.target.getAttribute('class'),
+                  uci:element&&element.dataset.uci,
+                  targetClass:element&&element.getAttribute('class'),
+                  clientX:event.clientX, clientY:event.clientY,
+                  connected:!!(element&&element.isConnected)
                 };
               };
-              for (const type of ['pointerdown', 'pointerup', 'click']) {
+              for (const type of ['pointerdown','pointerup','click']) {
                 document.querySelector('#arrows').addEventListener(type, event => {
-                  recorder[type === 'pointerdown' ? 'pointerDown' : type === 'pointerup' ? 'pointerUp' : 'click'].push(describe(event));
+                  recorder[type==='pointerdown'?'pointerDown':
+                    type==='pointerup'?'pointerUp':'click'].push(describe(event));
                 }, true);
               }
               window.__lastArrowPointerType = null;
               target.addEventListener('pointerdown', event => {
                 window.__lastArrowPointerType = event.pointerType;
-              }, {once: true, capture: true});
+              }, {once:true,capture:true});
             }""", touch_uci)
             mobile_page.touchscreen.tap(touch_point["x"], touch_point["y"])
             touch_diagnostics = mobile_page.evaluate("""() => ({
-              expectedUci: window.__touchUci || null,
-              trace: window.__arrowTouchTrace,
-              pointerType: window.__lastArrowPointerType,
-              selectedMove: window.__PYCHESS_TEST__.snapshot().selectedMove,
-              mode: window.__PYCHESS_TEST__.snapshot().mode,
-              moveDetail: document.querySelector('#move-detail').innerText,
-              moveDetailHeading: document.querySelector('#move-detail h2')?.innerText || null,
-              targetCount: document.querySelectorAll('#arrows .arrow-hit').length
+              expectedUci:window.__touchUci,
+              trace:window.__arrowTouchTrace,
+              pointerType:window.__lastArrowPointerType,
+              selectedMove:window.__PYCHESS_TEST__.snapshot().selectedMove,
+              mode:window.__PYCHESS_TEST__.snapshot().mode,
+              studyAnalysisEnabled:window.__PYCHESS_TEST__.snapshot().studyAnalysisEnabled,
+              history:window.__PYCHESS_TEST__.snapshot().history,
+              moveDetail:document.querySelector('#move-detail').innerText,
+              moveDetailHeading:document.querySelector('#move-detail h2')?.innerText||null,
+              hitPathCount:document.querySelectorAll('#arrows .arrow-hit-path').length,
+              hitCircleCount:document.querySelectorAll('#arrows .arrow-hit').length
             })""")
-            pointer_type = touch_diagnostics["pointerType"]
             assert touch_diagnostics["moveDetailHeading"] == touch_uci, {
-                "expectedUci": touch_uci, **touch_diagnostics
+                "touchPlan":touch_plan, **touch_diagnostics
             }
             assert touch_diagnostics["selectedMove"] == touch_uci, {
-                "expectedUci": touch_uci, **touch_diagnostics
+                "touchPlan":touch_plan, **touch_diagnostics
             }
             assert touch_diagnostics["mode"] == "play", touch_diagnostics
+            assert touch_diagnostics["studyAnalysisEnabled"] is True, touch_diagnostics
+            assert touch_diagnostics["history"] == [], touch_diagnostics
             assert touch_diagnostics["trace"]["click"][-1]["uci"] == touch_uci, touch_diagnostics
             assert touch_diagnostics["trace"]["click"][-1]["targetClass"] == "arrow-hit-path", touch_diagnostics
-            assert pointer_type == "touch", touch_diagnostics
-            evidence["mobile_touch_tap"] = {
-                "uci": touch_uci,
-                "pointer_type": pointer_type,
-                "viewport": {"width": 390, "height": 844},
-                "device_scale_factor": 2,
-                "selected_detail": mobile_page.locator("#move-detail h2").inner_text(),
+            assert touch_diagnostics["pointerType"] == "touch", touch_diagnostics
+
+            # Separate acceptance path: use a real legal destination that
+            # intersects its own hit stroke. The click must prioritize gameplay,
+            # send /api/play, and commit the returned human/engine move sequence.
+            mobile_page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
+                START_FEN,
+            )
+            mobile_page.wait_for_function("""() => {
+              const s=window.__PYCHESS_TEST__.snapshot();
+              return s.fen===arguments[0] && s.mode==='play' &&
+                s.studyAnalysisEnabled===true && s.selected===null;
+            }""".replace("arguments[0]", "true"), timeout=15000)
+            mobile_page.locator("#sq-e2").tap()
+            mobile_page.wait_for_function(
+                "() => document.querySelectorAll('#move-list .move-option').length >= 1",
+                timeout=120000,
+            )
+            wait_analysis(mobile_page)
+            play_touch_diagnostics = mobile_page.evaluate(
+                "() => window.__buildTouchPlan('play-destination')"
+            )
+            play_touch_plans = play_touch_diagnostics["plans"]
+            assert play_touch_plans, play_touch_diagnostics
+            play_touch_plan = play_touch_plans[0]
+            play_uci = play_touch_plan["uci"]
+            play_point = play_touch_plan["point"]
+            assert play_touch_plan["legal"] is True, play_touch_plan
+            assert play_touch_plan["hitPath"] is True, play_touch_plan
+            assert play_touch_plan["visibleArrow"] is True, play_touch_plan
+            assert play_point["ownDestinationMarginCssPx"] < -2, play_touch_plan
+
+            mobile_page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__playTouchProbe = {
+                originalFetch, requestBody:null, response:null, error:null
+              };
+              window.__playTouchTrace = [];
+              const arrows = document.querySelector('#arrows');
+              for (const type of ['pointerdown','pointerup','click']) {
+                arrows.addEventListener(type, event => {
+                  const element=event.target&&event.target.closest
+                    ? event.target.closest('[data-uci]') : null;
+                  window.__playTouchTrace.push({
+                    type, pointerType:event.pointerType||null,
+                    uci:element&&element.dataset.uci,
+                    targetClass:element&&element.getAttribute('class'),
+                    clientX:event.clientX, clientY:event.clientY
+                  });
+                }, true);
+              }
+              window.fetch = async (...args) => {
+                const url=typeof args[0]==='string'?args[0]:args[0].url;
+                if (url==='/api/play') {
+                  window.__playTouchProbe.requestBody =
+                    typeof args[1]?.body==='string'?JSON.parse(args[1].body):null;
+                  try {
+                    const response=await originalFetch(...args);
+                    window.__playTouchProbe.response={
+                      status:response.status, body:await response.clone().json()
+                    };
+                    return response;
+                  } catch(error) {
+                    window.__playTouchProbe.error=String(error);
+                    throw error;
+                  }
+                }
+                return originalFetch(...args);
+              };
+            }""")
+            mobile_page.touchscreen.tap(play_point["x"], play_point["y"])
+            mobile_page.wait_for_function("""() => {
+              const p=window.__playTouchProbe;
+              return p.response!==null || p.error!==null;
+            }""", timeout=60000)
+            play_touch_result = mobile_page.evaluate("""() => ({
+              probe: {
+                requestBody:window.__playTouchProbe.requestBody,
+                response:window.__playTouchProbe.response,
+                error:window.__playTouchProbe.error
+              },
+              trace:window.__playTouchTrace,
+              snapshot:window.__PYCHESS_TEST__.snapshot()
+            })""")
+            play_body = play_touch_result["probe"]["response"]["body"]
+            assert play_touch_result["probe"]["response"]["status"] == 200, play_touch_result
+            assert play_body["humanMove"] == play_uci, play_touch_result
+            assert play_body.get("engineMove"), play_touch_result
+            assert play_body["history"] == [play_uci, play_body["engineMove"]], play_touch_result
+            assert play_touch_result["snapshot"]["history"] == play_body["history"], play_touch_result
+            assert play_touch_result["snapshot"]["fen"] == play_body["fen"], play_touch_result
+            assert play_touch_result["snapshot"]["mode"] == "play", play_touch_result
+            assert play_touch_result["snapshot"]["studyAnalysisEnabled"] is True, play_touch_result
+            assert play_touch_result["trace"][-1]["type"] == "click", play_touch_result
+            assert play_touch_result["trace"][-1]["uci"] == play_uci, play_touch_result
+            assert play_touch_result["trace"][-1]["targetClass"] == "arrow-hit-path", play_touch_result
+            mobile_page.evaluate("() => { window.fetch = window.__playTouchProbe.originalFetch; }")
+
+            evidence["mobile_touch_tap_study_detail"] = {
+                "uci":touch_uci, "pointerType":touch_diagnostics["pointerType"],
+                "touchPoint":touch_point, "mode":touch_diagnostics["mode"],
+                "studyEnabled":touch_diagnostics["studyAnalysisEnabled"]
             }
+            evidence["mobile_touch_tap_legal_destination_plays"] = {
+                "uci":play_uci, "engineReply":play_body["engineMove"],
+                "history":play_body["history"], "httpStatus":200,
+                "touchPoint":play_point
+            }
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps({
+                    "openingPosition":opening_touch_diagnostics,
+                    "knightStudyPosition":knight_touch_diagnostics,
+                    "knightTouchResult":touch_diagnostics,
+                    "openingPlayDestination":play_touch_diagnostics,
+                    "playTouchResult":play_touch_result,
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
             mobile_screenshot = ARTIFACTS / "educational-arrows-mobile.png"
             mobile_page.screenshot(path=str(mobile_screenshot), full_page=True)
             evidence["mobile_screenshot"] = str(mobile_screenshot.relative_to(ROOT))
             mobile_context.close()
+            browser.close()
             browser.close()
 
         evidence["javascript_errors"] = errors
