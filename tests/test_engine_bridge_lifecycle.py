@@ -18,6 +18,7 @@ import time
 
 log_path = os.environ["PCHESS_MOCK_LOG"]
 release_path = os.environ["PCHESS_MOCK_RELEASE"]
+stop_release_path = os.environ["PCHESS_MOCK_STOP_RELEASE"]
 mode = os.environ.get("PCHESS_MOCK_MODE", "normal")
 starts_path = os.environ["PCHESS_MOCK_STARTS"]
 
@@ -78,7 +79,7 @@ for raw in sys.stdin:
 
         def search_worker(index, stop_event=stop_event):
             slow_this = (
-                mode == "slow" or
+                mode in ("slow", "slow_stop_hold") or
                 (mode == "slow_second" and index == 2) or
                 (mode == "first_ignore_then_success" and starts == 1)
             )
@@ -88,6 +89,10 @@ for raw in sys.stdin:
                 emit(f"info depth 1 multipv 1 score cp {30 - 1} pv e2e4")
                 while not stop_event.is_set() and not os.path.exists(release_path):
                     time.sleep(0.005)
+                if stop_event.is_set() and mode == "slow_stop_hold":
+                    log("STOP_ACK_WAIT:" + str(index))
+                    while not os.path.exists(stop_release_path):
+                        time.sleep(0.005)
             else:
                 time.sleep(0.035)
 
@@ -120,6 +125,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.env_patch = patch.dict(os.environ, {
             "PCHESS_MOCK_LOG": str(self.log_path),
             "PCHESS_MOCK_RELEASE": str(self.release_path),
+            "PCHESS_MOCK_STOP_RELEASE": str(root / "stop-release"),
             "PCHESS_MOCK_STARTS": str(self.starts_path),
             "PCHESS_MOCK_MODE": "normal",
         })
@@ -352,6 +358,12 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             self.assertEqual(self.bridge.last_stop_search_id, token_a)
             self.assertEqual(self.bridge.last_cancel["searchId"], token_a)
             self.assertTrue(self.bridge.last_cancel["stopSent"])
+            self.assertEqual(self.bridge.stop_command_count, 1)
+            sent_events = [event for event in self.bridge.stop_attempt_trace if event["sent"]]
+            self.assertEqual(len(sent_events), 1, self.bridge.stop_attempt_trace)
+            self.assertEqual(sent_events[0]["reason"], "explicit_cancel")
+            self.assertEqual(sent_events[0]["source"], "cancel_request")
+            self.assertEqual(sent_events[0]["requestId"], "100")
 
         # B may start only after A returned bestmove and post-search readyok.
         # The mock process snapshots its mode at process start, so explicitly
@@ -378,6 +390,122 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertLess(stop, first_bestmove, log)
         self.assertLess(first_bestmove, ready_after_a, log)
         self.assertLess(ready_after_a, second_go, log)
+
+    def test_cancelled_search_superseded_by_new_request_does_not_send_duplicate_stop(self):
+        self.set_mode("slow_stop_hold")
+        key_a = ("browser", "200")
+        output_a, errors_a = [], []
+
+        def run_client_search(request_id, output, errors):
+            try:
+                output.append(self.bridge.best_move(
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                    depth=1,
+                    client_id="browser",
+                    request_id=request_id,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        thread_a = threading.Thread(
+            target=run_client_search,
+            args=(200, output_a, errors_a),
+            daemon=True,
+        )
+        thread_a.start()
+        self.wait_for_log("CMD:go depth 1")
+        self.wait_for_log("OUT:info depth 1 multipv 1 score cp 29 pv e2e4")
+
+        deadline = time.monotonic() + 2.0
+        token_a = None
+        active_id = None
+        phase = None
+        while time.monotonic() < deadline:
+            with self.bridge.state_lock:
+                token_a = self.bridge.request_search_ids.get(key_a)
+                active_id = self.bridge.active_search_id
+                phase = self.bridge.search_phase
+            if token_a is not None and active_id == token_a and phase == "searching":
+                break
+            time.sleep(0.005)
+        self.assertEqual((active_id, phase), (token_a, "searching"))
+
+        cancelled = self.bridge.cancel_request("browser", 200)
+        self.assertTrue(cancelled["cancelled"], cancelled)
+        self.wait_for_log("CMD:stop")
+        self.wait_for_log("STOP_ACK_WAIT:1")
+
+        # Repeat the explicit cancel and supersede A while it is still held
+        # before bestmove. Neither path may write a second UCI stop for A.
+        repeated = self.bridge.cancel_request("browser", 200)
+        self.assertTrue(repeated["stale"], repeated)
+        token_b, key_b, cancelled_b = self.bridge._begin_client_request("browser", 201)
+        self.assertFalse(cancelled_b)
+        self.assertNotEqual(token_a, token_b)
+        self.assertEqual(self.lines().count("CMD:stop"), 1, self.lines())
+        with self.bridge.state_lock:
+            trace = [dict(event) for event in self.bridge.stop_attempt_trace]
+            self.assertEqual(self.bridge.stop_command_count, 1)
+        sent = [event for event in trace if event["sent"]]
+        suppressed = [
+            event for event in trace
+            if event["outcome"] == "suppressed_already_sent_for_search"
+        ]
+        self.assertEqual(len(sent), 1, trace)
+        self.assertEqual(sent[0]["searchId"], token_a, trace)
+        self.assertEqual(sent[0]["requestId"], "200", trace)
+        self.assertEqual(sent[0]["reason"], "explicit_cancel", trace)
+        self.assertEqual(sent[0]["source"], "cancel_request", trace)
+        self.assertEqual(len(suppressed), 1, trace)
+        self.assertEqual(suppressed[0]["searchId"], token_a, trace)
+        self.assertEqual(suppressed[0]["requestId"], "200", trace)
+        self.assertEqual(suppressed[0]["reason"], "superseded_by_client_request", trace)
+        self.assertEqual(suppressed[0]["source"], "_begin_client_request", trace)
+        self.assertEqual(suppressed[0]["triggerRequestId"], "201", trace)
+
+        # Release A explicitly; B must wait until bestmove and readyok.
+        Path(os.environ["PCHESS_MOCK_STOP_RELEASE"]).write_text("release", encoding="utf-8")
+        thread_a.join(timeout=3.0)
+        self.assertFalse(thread_a.is_alive())
+        self.assertFalse(errors_a, errors_a)
+        self.assertFalse(output_a)
+
+        output_b, errors_b = [], []
+        thread_b = threading.Thread(
+            target=self.run_search_thread,
+            args=(token_b, output_b, errors_b),
+            daemon=True,
+        )
+        thread_b.start()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and self.lines().count("CMD:go depth 1") < 2:
+            time.sleep(0.005)
+        self.assertEqual(self.lines().count("CMD:go depth 1"), 2, self.lines())
+        self.release_path.write_text("release", encoding="utf-8")
+        thread_b.join(timeout=3.0)
+        self.assertFalse(thread_b.is_alive())
+        self.assertFalse(errors_b, errors_b)
+        self.assertEqual(output_b[0][2], "e2e4")
+
+        log = self.lines()
+        first_go = log.index("CMD:go depth 1")
+        first_stop = log.index("CMD:stop", first_go)
+        stop_wait = log.index("STOP_ACK_WAIT:1", first_stop)
+        first_bestmove = log.index("OUT:bestmove e2e4", stop_wait)
+        ready_after_a = log.index("CMD:isready", first_bestmove)
+        ready_ok_after_a = log.index("OUT:readyok", ready_after_a)
+        go_positions = [i for i, line in enumerate(log) if line == "CMD:go depth 1"]
+        self.assertEqual(len(go_positions), 2, log)
+        self.assertLess(first_stop, stop_wait, log)
+        self.assertLess(stop_wait, first_bestmove, log)
+        self.assertLess(first_bestmove, ready_after_a, log)
+        self.assertLess(ready_after_a, ready_ok_after_a, log)
+        self.assertLess(ready_ok_after_a, go_positions[1], log)
+        self.assertEqual(log.count("CMD:stop"), 1, log)
+        self.assertFalse(any(line.startswith("OVERLAP:") for line in log), log)
+        with self.bridge.state_lock:
+            self.bridge.request_search_ids.pop(key_a, None)
+            self.bridge.request_search_ids.pop(key_b, None)
 
     def test_cancel_arriving_before_request_is_tombstoned_not_applied_to_new_search(self):
         before = self.bridge.generation

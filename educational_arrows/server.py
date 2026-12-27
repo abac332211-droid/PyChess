@@ -361,6 +361,8 @@ class EngineBridge:
         self.stop_command_count = 0
         self.last_stop_search_id = None
         self.last_completed_search_id = None
+        self.stop_attempt_sequence = 0
+        self.stop_attempt_trace = []
         self.last_cancel = None
         # Per-request-thread telemetry preserves the legacy best_move_for_level
         # string return type without allowing concurrent HTTP requests to mix metrics.
@@ -521,6 +523,7 @@ class EngineBridge:
                 "ready": False,
                 "reader_thread": None,
                 "active_search_id": None,
+                "stop_sent_search_id": None,
             }
             self.session = session
             self.process = proc
@@ -546,9 +549,60 @@ class EngineBridge:
             self._shutdown_session(session)
             raise
 
-    def _send_stop_if_active(self, search_id: int) -> bool:
+    def _record_stop_attempt_locked(
+        self,
+        search_id: int,
+        *,
+        reason: str,
+        source: str,
+        trigger_request_id=None,
+        session=None,
+        sent: bool,
+        outcome: str,
+    ) -> None:
+        """Record one stop attempt while state_lock is held; bounded to avoid leaks."""
+        self.stop_attempt_sequence += 1
+        request_client_id = None
+        request_id = None
+        for (client_id, candidate_request_id), token in self.request_search_ids.items():
+            if token == search_id:
+                request_client_id = client_id
+                request_id = candidate_request_id
+                break
+        self.stop_attempt_trace.append({
+            "sequence": self.stop_attempt_sequence,
+            "searchId": search_id,
+            "clientId": request_client_id,
+            "requestId": request_id,
+            "triggerRequestId": (
+                str(trigger_request_id) if trigger_request_id is not None else None
+            ),
+            "reason": reason,
+            "source": source,
+            "searchPhase": self.search_phase,
+            "busy": self.busy,
+            "activeSearchId": self.active_search_id,
+            "generation": self.generation,
+            "processId": session.get("process_id") if session is not None else None,
+            "sent": sent,
+            "outcome": outcome,
+        })
+        if len(self.stop_attempt_trace) > 128:
+            del self.stop_attempt_trace[:-128]
+
+    def _send_stop_if_active(
+        self,
+        search_id: int,
+        *,
+        reason: str = "unspecified_invalidation",
+        source: str = "_send_stop_if_active",
+        trigger_request_id=None,
+    ) -> bool:
         # Match the target while holding the same write/state lock order used
         # when a search is installed. A delayed cancellation cannot stop B.
+        # A successful stop remains latched to this search identity until its
+        # bestmove + readyok handshake completes; replacement/cancel paths may
+        # race during that interval but must not write another UCI stop.
         with self.write_lock:
             with self.state_lock:
                 session = self.session
@@ -558,20 +612,50 @@ class EngineBridge:
                     or self.active_search_id != search_id
                     or session["process"].poll() is not None
                 ):
+                    self._record_stop_attempt_locked(
+                        search_id, reason=reason, source=source,
+                        trigger_request_id=trigger_request_id, session=session,
+                        sent=False, outcome="not_active_or_session_unavailable",
+                    )
+                    return False
+                if session.get("stop_sent_search_id") == search_id:
+                    self._record_stop_attempt_locked(
+                        search_id, reason=reason, source=source,
+                        trigger_request_id=trigger_request_id, session=session,
+                        sent=False, outcome="suppressed_already_sent_for_search",
+                    )
                     return False
                 proc = session["process"]
                 try:
                     proc.stdin.write("stop\n")
                     proc.stdin.flush()
                 except (BrokenPipeError, OSError, ValueError):
+                    self._record_stop_attempt_locked(
+                        search_id, reason=reason, source=source,
+                        trigger_request_id=trigger_request_id, session=session,
+                        sent=False, outcome="write_failed",
+                    )
                     return False
                 session["active_search_id"] = search_id
+                session["stop_sent_search_id"] = search_id
                 self._cancel_deadlines[search_id] = time.monotonic() + self.STOP_TIMEOUT
                 self.stop_command_count += 1
                 self.last_stop_search_id = search_id
+                self._record_stop_attempt_locked(
+                    search_id, reason=reason, source=source,
+                    trigger_request_id=trigger_request_id, session=session,
+                    sent=True, outcome="sent_to_uci_stdin",
+                )
                 return True
 
-    def invalidate(self, search_id: int | None = None) -> int:
+    def invalidate(
+        self,
+        search_id: int | None = None,
+        *,
+        reason: str = "request_invalidation",
+        source: str = "invalidate",
+        trigger_request_id=None,
+    ) -> int:
         """Invalidate current work, or only the explicitly named pending/active search."""
         with self.state_lock:
             if search_id is not None:
@@ -587,7 +671,10 @@ class EngineBridge:
                 token = self.generation
                 target = self.active_search_id
         if target is not None:
-            self._send_stop_if_active(target)
+            self._send_stop_if_active(
+                target, reason=reason, source=source,
+                trigger_request_id=trigger_request_id,
+            )
         return token
 
     def _begin_client_request(self, client_id, request_id):
@@ -609,7 +696,12 @@ class EngineBridge:
             target = self.active_search_id
             self.request_search_ids[key] = token
         if target is not None:
-            self._send_stop_if_active(target)
+            self._send_stop_if_active(
+                target,
+                reason="superseded_by_client_request",
+                source="_begin_client_request",
+                trigger_request_id=request_id,
+            )
         return token, key, False
 
     def cancel_request(self, client_id, request_id):
@@ -634,7 +726,11 @@ class EngineBridge:
                     "stopSent": False,
                 }
                 return {"cancelled": True, "stale": False, "pending": True, "generation": generation}
-        token = self.invalidate(search_id)
+        token = self.invalidate(
+            search_id,
+            reason="explicit_cancel",
+            source="cancel_request",
+        )
         with self.state_lock:
             stop_sent = (
                 self.stop_command_count > stop_count_before
@@ -650,7 +746,10 @@ class EngineBridge:
         return {"cancelled": token != generation, "stale": token == generation, "generation": token}
 
     def _begin_request(self) -> int:
-        return self.invalidate()
+        return self.invalidate(
+            reason="superseded_by_legacy_request",
+            source="_begin_request",
+        )
 
     def token_is_current(self, token: int) -> bool:
         with self.state_lock:
@@ -698,6 +797,7 @@ class EngineBridge:
                         self.search_phase = "starting"
                         self.active_search_id = expected_token
                         session["active_search_id"] = expected_token
+                        session["stop_sent_search_id"] = None
                         started = True
                     proc = session["process"]
                     proc.stdin.write(f"setoption name MultiPV value {effective_mpv}\n")
@@ -734,7 +834,11 @@ class EngineBridge:
                             if cancelled:
                                 return expected_token, {}, "0000"
                             raise TimeoutError("UCI engine did not return bestmove after stop")
-                        if self._send_stop_if_active(expected_token):
+                        if self._send_stop_if_active(
+                            expected_token,
+                            reason="bridge_search_timeout",
+                            source="_run_search.deadline",
+                        ):
                             with self.state_lock:
                                 stop_deadline = self._cancel_deadlines.get(expected_token)
                         else:
@@ -851,6 +955,8 @@ class EngineBridge:
                             self.busy = False
                             self.search_phase = "idle"
                         session["active_search_id"] = None
+                        if session.get("stop_sent_search_id") == expected_token:
+                            session["stop_sent_search_id"] = None
                         self._cancel_deadlines.pop(expected_token, None)
 
     def test_diagnostics(self):
@@ -862,6 +968,7 @@ class EngineBridge:
                 "stopCommandCount": self.stop_command_count,
                 "lastStopSearchId": self.last_stop_search_id,
                 "lastCancel": dict(self.last_cancel) if self.last_cancel else None,
+                "stopTrace": [dict(event) for event in self.stop_attempt_trace],
             }
 
     def analyze_moves(
@@ -1124,7 +1231,7 @@ class EngineBridge:
     def close(self):
         # Invalidate first; if a search owns the protocol, it alone consumes
         # bestmove/readyok. Waiting for search_lock prevents a second reader.
-        self.invalidate()
+        self.invalidate(reason="engine_shutdown", source="close")
         with self.search_lock:
             with self.state_lock:
                 session = self.session

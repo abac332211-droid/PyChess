@@ -1704,6 +1704,7 @@ def main():
                 playSearchId: s.playSearchId,
                 cancel: s.cancels[0],
                 diagnosticsAtNextStart: h.testDiagnostics,
+                stopTrace: h.testDiagnostics.stopTrace,
                 phaseAtNextStart: h.searchPhase
               };
             }""")
@@ -1722,6 +1723,23 @@ def main():
             assert diagnostics["lastCancel"]["stopSent"] is True, mixed_details
             assert diagnostics["lastStopSearchId"] == mixed_details["studySearchId"], mixed_details
             assert diagnostics["stopCommandCount"] == 1, mixed_details
+            stop_trace = mixed_details["stopTrace"]
+            sent_stops = [event for event in stop_trace if event["sent"]]
+            suppressed_stops = [
+                event for event in stop_trace
+                if event["outcome"] == "suppressed_already_sent_for_search"
+            ]
+            assert len(sent_stops) == 1, mixed_details
+            assert sent_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
+            assert sent_stops[0]["reason"] == "explicit_cancel", mixed_details
+            assert sent_stops[0]["source"] == "cancel_request", mixed_details
+            assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+            assert len(suppressed_stops) == 1, mixed_details
+            assert suppressed_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
+            assert suppressed_stops[0]["reason"] == "superseded_by_client_request", mixed_details
+            assert suppressed_stops[0]["source"] == "_begin_client_request", mixed_details
+            assert suppressed_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+            assert suppressed_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
             assert diagnostics["lastCompletedSearchId"] == mixed_details["studySearchId"], mixed_details
             assert diagnostics["activeSearchId"] == mixed_details["playSearchId"], mixed_details
             assert mixed_details["playSearchId"] != mixed_details["studySearchId"], mixed_details
