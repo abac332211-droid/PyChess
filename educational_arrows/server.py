@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import queue
 import re
 import socket
@@ -355,6 +356,12 @@ class EngineBridge:
         self._cancel_deadlines = {}
         self.request_search_ids = {}
         self.cancelled_request_ids = set()
+        # Narrow test-only telemetry proves which request was stopped and when
+        # its serialized UCI search completed; it is exposed only in test mode.
+        self.stop_command_count = 0
+        self.last_stop_search_id = None
+        self.last_completed_search_id = None
+        self.last_cancel = None
         # Per-request-thread telemetry preserves the legacy best_move_for_level
         # string return type without allowing concurrent HTTP requests to mix metrics.
         self._search_local = threading.local()
@@ -560,6 +567,8 @@ class EngineBridge:
                     return False
                 session["active_search_id"] = search_id
                 self._cancel_deadlines[search_id] = time.monotonic() + self.STOP_TIMEOUT
+                self.stop_command_count += 1
+                self.last_stop_search_id = search_id
                 return True
 
     def invalidate(self, search_id: int | None = None) -> int:
@@ -612,12 +621,32 @@ class EngineBridge:
         with self.state_lock:
             search_id = self.request_search_ids.get(key)
             generation = self.generation
+            stop_count_before = self.stop_command_count
             if search_id is None:
                 self.cancelled_request_ids.add(key)
                 if len(self.cancelled_request_ids) > 4096:
                     self.cancelled_request_ids.pop()
+                self.last_cancel = {
+                    "clientId": client_id,
+                    "requestId": str(request_id),
+                    "searchId": None,
+                    "pending": True,
+                    "stopSent": False,
+                }
                 return {"cancelled": True, "stale": False, "pending": True, "generation": generation}
         token = self.invalidate(search_id)
+        with self.state_lock:
+            stop_sent = (
+                self.stop_command_count > stop_count_before
+                and self.last_stop_search_id == search_id
+            )
+            self.last_cancel = {
+                "clientId": client_id,
+                "requestId": str(request_id),
+                "searchId": search_id,
+                "pending": False,
+                "stopSent": stop_sent,
+            }
         return {"cancelled": token != generation, "stale": token == generation, "generation": token}
 
     def _begin_request(self) -> int:
@@ -814,12 +843,26 @@ class EngineBridge:
             finally:
                 if started:
                     with self.state_lock:
+                        # This marker is committed before search_lock is released,
+                        # so a subsequent go cannot be reported ahead of this end.
+                        self.last_completed_search_id = expected_token
                         if self.active_search_id == expected_token:
                             self.active_search_id = None
                             self.busy = False
                             self.search_phase = "idle"
                         session["active_search_id"] = None
                         self._cancel_deadlines.pop(expected_token, None)
+
+    def test_diagnostics(self):
+        """Return narrowly scoped UCI lifecycle facts for deterministic CI tests."""
+        with self.state_lock:
+            return {
+                "activeSearchId": self.active_search_id,
+                "lastCompletedSearchId": self.last_completed_search_id,
+                "stopCommandCount": self.stop_command_count,
+                "lastStopSearchId": self.last_stop_search_id,
+                "lastCancel": dict(self.last_cancel) if self.last_cancel else None,
+            }
 
     def analyze_moves(
         self, fen: str, moves: list[tuple], depth: int,
@@ -1100,7 +1143,12 @@ class StaleRequestError(Exception):
     pass
 
 
-ENGINE = EngineBridge()
+_test_engine_path = (
+    os.environ.get("PYCHESS_TEST_ENGINE_PATH")
+    if os.environ.get("PYCHESS_TEST_DIAGNOSTICS") == "1"
+    else None
+)
+ENGINE = EngineBridge(Path(_test_engine_path) if _test_engine_path else None)
 
 
 def legal_payload(fen: str, square: str) -> dict:
@@ -2330,13 +2378,16 @@ class Handler(BaseHTTPRequestHandler):
             with ENGINE.state_lock:
                 search_busy = ENGINE.busy
                 search_phase = ENGINE.search_phase
-            self._json(200, {
+            health = {
                 "ok": True,
                 "engine": "PyChess UCI",
                 "source": "repository snapshot v5.4.5",
                 "searchBusy": search_busy,
                 "searchPhase": search_phase,
-            })
+            }
+            if os.environ.get("PYCHESS_TEST_DIAGNOSTICS") == "1":
+                health["testDiagnostics"] = ENGINE.test_diagnostics()
+            self._json(200, health)
             return
         if path not in static:
             self._json(404, {"error": "Not found"})

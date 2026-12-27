@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -17,6 +18,102 @@ ROOT = Path(__file__).resolve().parents[1]
 # The browser test API accepts FEN strings; it does not export JS constants
 # into the Python process.
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+# A controllable UCI process used only by the mixed-mode cancellation regression.
+# It keeps each go active until an explicit UCI stop or a test release-file signal.
+CONTROLLED_UCI_MOCK = r'''#!/usr/bin/env python3
+import os
+import sys
+import threading
+
+log_path = os.environ["PYCHESS_TEST_UCI_LOG"]
+release_path = os.environ["PYCHESS_TEST_UCI_RELEASE"]
+write_lock = threading.Lock()
+state_lock = threading.Lock()
+active_searches = set()
+search_number = 0
+current_event = None
+current_number = None
+multipv = 1
+
+
+def log(message):
+    with open(log_path, "a", encoding="utf-8") as output:
+        output.write(message + "\n")
+        output.flush()
+
+
+def emit(message):
+    with write_lock:
+        print(message, flush=True)
+
+
+def run_search(number, stop_event, root_moves, line_count):
+    with state_lock:
+        if active_searches:
+            log("OVERLAP:" + ",".join(str(item) for item in sorted(active_searches)) + ":" + str(number))
+        active_searches.add(number)
+    for index, move in enumerate(root_moves[:line_count], 1):
+        emit(f"info depth 8 multipv {index} score cp {30 - index} pv {move}")
+    released = False
+    while not stop_event.is_set():
+        if os.path.exists(release_path):
+            released = True
+            break
+        stop_event.wait(0.01)
+    with state_lock:
+        active_searches.discard(number)
+    if released:
+        log("RELEASE:" + str(number))
+    log("END:" + str(number))
+    emit("bestmove " + (root_moves[0] if root_moves else "0000"))
+
+
+for raw in sys.stdin:
+    command = raw.strip()
+    if command == "uci":
+        emit("id name PyChess Controlled UCI")
+        emit("id author deterministic-test")
+        emit("uciok")
+    elif command.startswith("setoption name MultiPV value "):
+        try:
+            multipv = max(1, int(command.rsplit(" ", 1)[1]))
+        except ValueError:
+            multipv = 1
+    elif command == "isready":
+        emit("readyok")
+    elif command.startswith("position "):
+        pass
+    elif command.startswith("go "):
+        search_number += 1
+        tokens = command.split()
+        if "searchmoves" in tokens:
+            root_moves = tokens[tokens.index("searchmoves") + 1:]
+        else:
+            root_moves = ["e2e4"]
+        if not root_moves:
+            root_moves = ["e2e4"]
+        event = threading.Event()
+        current_event = event
+        current_number = search_number
+        with open(log_path, "a", encoding="utf-8") as output:
+            output.write("START:" + str(search_number) + "\n")
+            output.flush()
+        worker = threading.Thread(
+            target=run_search,
+            args=(search_number, event, root_moves, multipv),
+            daemon=True,
+        )
+        worker.start()
+    elif command == "stop":
+        if current_event is not None:
+            log("STOP:" + str(current_number))
+            current_event.set()
+    elif command == "quit":
+        if current_event is not None:
+            current_event.set()
+        break
+'''
 ARTIFACTS = ROOT / "artifacts"
 ARTIFACTS.mkdir(exist_ok=True)
 
@@ -161,6 +258,7 @@ def main():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
     )
+    mock_server = None
     errors = []
     evidence = {
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
@@ -179,6 +277,31 @@ def main():
     }
     try:
         wait_for_server(base_url + "/api/health", server)
+        with socket.socket() as port_probe:
+            port_probe.bind(("127.0.0.1", 0))
+            mock_port = port_probe.getsockname()[1]
+        mock_base_url = f"http://127.0.0.1:{mock_port}"
+        mock_engine_path = ARTIFACTS / "controlled-uci-engine.py"
+        mock_log_path = ARTIFACTS / "controlled-uci-events.log"
+        mock_release_path = ARTIFACTS / "controlled-uci-release"
+        mock_engine_path.write_text(CONTROLLED_UCI_MOCK, encoding="utf-8")
+        mock_log_path.unlink(missing_ok=True)
+        mock_release_path.unlink(missing_ok=True)
+        mock_environment = os.environ.copy()
+        mock_environment.update({
+            "PYCHESS_TEST_ENGINE_PATH": str(mock_engine_path),
+            "PYCHESS_TEST_DIAGNOSTICS": "1",
+            "PYCHESS_TEST_UCI_LOG": str(mock_log_path),
+            "PYCHESS_TEST_UCI_RELEASE": str(mock_release_path),
+        })
+        mock_server = subprocess.Popen(
+            [sys.executable, "-m", "educational_arrows.server", "--port", str(mock_port)],
+            cwd=ROOT,
+            env=mock_environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
+        wait_for_server(mock_base_url + "/api/health", mock_server)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 1050}, device_scale_factor=1)
@@ -1476,9 +1599,11 @@ def main():
             page.evaluate("() => { window.fetch = window.__invalidTap.original; }")
             page.locator("#mode-play").click()
 
-            # Mixed-mode regression: if a bad board tap cancels the active
-            # piece study, the queued whole-position search must still run.
-            page.locator("#reset-board").click()
+            # This regression uses a controllable UCI child process. Its first go
+            # cannot finish naturally: only the matching UCI stop releases it.
+            # This removes the timing race between observing "searching" and the tap.
+            page.goto(mock_base_url + "/?test=1", wait_until="networkidle")
+            install_uci_search_observer(page)
             page.locator("#depth").select_option("8")
             page.locator("#sq-e2").click()
             page.wait_for_function(
@@ -1488,62 +1613,158 @@ def main():
             page.evaluate("""() => {
               const original = window.fetch.bind(window);
               window.__mixedTap = {
-                original, paths: [], engineBusy: false, cancelPosted: false
+                original, paths: [], cancels: [], engineBusy: false,
+                cancelPosted: false, studyRequest: null, studySearchId: null,
+                playRequest: null, playSearchId: null
               };
               window.fetch = async (...args) => {
                 const url = typeof args[0] === 'string' ? args[0] : args[0].url;
                 if (url === '/api/analyze') {
-                  window.__mixedTap.paths.push('study');
                   const pending = original(...args);
-                  await window.__waitForUciSearch(original, window.__mixedTap, "study", args[1]);
+                  window.__mixedTap.paths.push('study');
+                  await window.__waitForUciSearch(original, window.__mixedTap, 'study', args[1]);
+                  window.__mixedTap.studyRequest = JSON.parse(args[1].body);
+                  window.__mixedTap.studySearchId = window.__mixedTap.healthAtCapture.testDiagnostics.activeSearchId;
+                  window.__mixedTap.studyHealthAtCapture = window.__mixedTap.healthAtCapture;
                   return pending;
                 }
                 if (url === '/api/cancel') {
+                  const body = JSON.parse(args[1].body);
+                  const response = await original(...args);
                   window.__mixedTap.cancelPosted = true;
-                  return original(...args);
+                  window.__mixedTap.cancels.push({
+                    body, status: response.status, payload: await response.clone().json()
+                  });
+                  return response;
                 }
-                if (url === '/api/best-move') window.__mixedTap.paths.push('play');
+                if (url === '/api/best-move') {
+                  const pending = original(...args);
+                  window.__mixedTap.paths.push('play');
+                  await window.__waitForUciSearch(original, window.__mixedTap, 'play', args[1]);
+                  window.__mixedTap.playRequest = JSON.parse(args[1].body);
+                  window.__mixedTap.playSearchId = window.__mixedTap.healthAtCapture.testDiagnostics.activeSearchId;
+                  window.__mixedTap.playHealthAtCapture = window.__mixedTap.healthAtCapture;
+                  return pending;
+                }
                 return original(...args);
               };
             }""")
             page.locator("#mode-teach").click()
             page.wait_for_function(
-                "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.engineBusy === true; }", timeout=30000
+                "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.studyRequest !== null && s.studySearchId !== null && s.engineBusy === true; }",
+                timeout=30000,
+            )
+            before_invalid_tap = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot()"
+            )
+            assert before_invalid_tap["activeAnalysisKind"] == "study", before_invalid_tap
+            assert before_invalid_tap["busy"] is True, before_invalid_tap
+            study_request_identity = page.evaluate("() => window.__mixedTap.studyRequest")
+            assert before_invalid_tap["activeRequestId"] == study_request_identity["requestId"], (
+                before_invalid_tap, study_request_identity
             )
             page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return s.studyAnalysisEnabled && s.playAnalysisEnabled && s.activeAnalysisKind === 'study'; }",
+                timeout=15000,
+            )
             page.locator("#sq-d4").click()
             page.wait_for_function(
-                "() => window.__mixedTap.paths.includes('play')", timeout=30000
+                "() => window.__mixedTap.cancelPosted === true && window.__mixedTap.cancels.length === 1",
+                timeout=15000,
             )
             page.wait_for_function(
-                "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
-                "return !s.busy && s.bestMoveResult !== null && " +
-                "s.activeAnalysisKind === null; }",
-                timeout=120000,
+                "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.playSearchId !== null && s.playHealthAtCapture !== undefined && s.playHealthAtCapture.searchBusy === true; }",
+                timeout=30000,
             )
             mixed_snapshot = page.evaluate(
                 "() => window.__PYCHESS_TEST__.snapshot()"
             )
-            mixed_paths = page.evaluate(
-                "() => window.__mixedTap.paths.slice()"
-            )
-            assert mixed_paths == ["study", "play"], mixed_paths
+            mixed_details = page.evaluate("""() => {
+              const s = window.__mixedTap;
+              const h = s.playHealthAtCapture;
+              return {
+                paths: s.paths.slice(),
+                studyRequest: s.studyRequest,
+                studySearchId: s.studySearchId,
+                playRequest: s.playRequest,
+                playSearchId: s.playSearchId,
+                cancel: s.cancels[0],
+                diagnosticsAtNextStart: h.testDiagnostics,
+                phaseAtNextStart: h.searchPhase
+              };
+            }""")
+            assert mixed_details["paths"] == ["study", "play"], mixed_details
+            assert mixed_details["cancel"]["status"] == 200, mixed_details
+            assert mixed_details["cancel"]["body"]["requestId"] == mixed_details["studyRequest"]["requestId"], mixed_details
+            assert mixed_details["cancel"]["body"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
+            assert mixed_details["cancel"]["payload"]["cancelled"] is True, mixed_details
+            assert mixed_details["cancel"]["payload"]["stale"] is False, mixed_details
+            assert mixed_details["cancel"]["payload"].get("pending") is not True, mixed_details
+            diagnostics = mixed_details["diagnosticsAtNextStart"]
+            assert diagnostics["lastCancel"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
+            assert diagnostics["lastCancel"]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+            assert diagnostics["lastCancel"]["pending"] is False, mixed_details
+            assert diagnostics["lastCancel"]["searchId"] == mixed_details["studySearchId"], mixed_details
+            assert diagnostics["lastCancel"]["stopSent"] is True, mixed_details
+            assert diagnostics["lastStopSearchId"] == mixed_details["studySearchId"], mixed_details
+            assert diagnostics["stopCommandCount"] == 1, mixed_details
+            assert diagnostics["lastCompletedSearchId"] == mixed_details["studySearchId"], mixed_details
+            assert diagnostics["activeSearchId"] == mixed_details["playSearchId"], mixed_details
+            assert mixed_details["playSearchId"] != mixed_details["studySearchId"], mixed_details
+            assert mixed_details["phaseAtNextStart"] in ("awaiting_info", "searching"), mixed_details
             assert mixed_snapshot["studyAnalysisEnabled"], mixed_snapshot
             assert mixed_snapshot["playAnalysisEnabled"], mixed_snapshot
+            assert mixed_snapshot["mode"] == "play", mixed_snapshot
             assert mixed_snapshot["fen"] == START_FEN, mixed_snapshot
             assert mixed_snapshot["history"] == [], mixed_snapshot
-            assert mixed_snapshot["bestMoveResult"] is not None, mixed_snapshot
+            assert mixed_snapshot["activeAnalysisKind"] == "play", mixed_snapshot
+            assert mixed_snapshot["busy"] is True, mixed_snapshot
+
+            # Release the second go explicitly so its fresh response is also
+            # applied, then verify the old and new searches never overlapped.
+            mock_release_path.write_text("release\n", encoding="utf-8")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return !s.busy && s.activeAnalysisKind === null && s.bestMoveResult !== null; }",
+                timeout=30000,
+            )
+            mixed_final = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert mixed_final["bestMoveResult"]["uci"] == "e2e4", mixed_final
+            assert mixed_final["fen"] == START_FEN, mixed_final
+            assert mixed_final["history"] == [], mixed_final
+            final_health = page.evaluate("""async () => {
+              const response = await window.__mixedTap.original('/api/health', {cache:'no-store'});
+              return response.json();
+            }""")
+            assert final_health["searchBusy"] is False, final_health
+            assert final_health["searchPhase"] == "idle", final_health
+            assert final_health["testDiagnostics"]["lastCompletedSearchId"] == mixed_details["playSearchId"], final_health
+            uci_events = mock_log_path.read_text(encoding="utf-8").splitlines()
+            required_events = ["START:1", "STOP:1", "END:1", "START:2", "RELEASE:2", "END:2"]
+            event_indexes = [uci_events.index(event) for event in required_events]
+            assert event_indexes == sorted(event_indexes), uci_events
+            assert not any(event.startswith("OVERLAP:") for event in uci_events), uci_events
             assert page.evaluate("() => window.__mixedTap.cancelPosted")
             evidence["invalid_tap_cancels_study_and_resumes_queued_play_analysis"] = {
-                "active_study_cancelled": True,
-                "queued_full_position_search_started": True,
-                "both_switches_remained_enabled": True,
+                "study_request_cancel_posted_and_acknowledged": True,
+                "cancel_request_identity_matched": True,
+                "uci_stop_sent_for_that_search": True,
+                "old_search_completed_before_next_search": True,
+                "next_search_started_with_distinct_identity": True,
+                "next_search_result_applied": mixed_final["bestMoveResult"]["uci"],
+                "uci_searches_did_not_overlap": True,
+                "both_switches_remained_enabled_during_transition": True,
                 "position_and_history_unchanged": True,
             }
-            page.evaluate("() => { window.fetch = window.__mixedTap.original; }")
-            page.locator("#mode-teach").click()
             page.locator("#mode-play").click()
-            page.locator("#depth").select_option("3")
+            page.locator("#mode-teach").click()
+            inactive_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert inactive_snapshot["mode"] == "play", inactive_snapshot
+            assert not inactive_snapshot["studyAnalysisEnabled"], inactive_snapshot
+            assert not inactive_snapshot["playAnalysisEnabled"], inactive_snapshot
+            assert not inactive_snapshot["busy"], inactive_snapshot
+            page.goto(base_url + "/?test=1", wait_until="networkidle")
+            install_uci_search_observer(page)
 
             print("[browser-evidence] mixed-mode invalid-tap recovery", flush=True)
             # A delayed analysis response must not undo a Reset after it was completed.
@@ -2410,12 +2631,15 @@ def main():
         )
         print(json.dumps(evidence, ensure_ascii=False, indent=2))
     finally:
-        server.terminate()
-        try:
-            server.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait(timeout=2)
+        for process in (mock_server, server):
+            if process is None:
+                continue
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
 
 
 if __name__ == "__main__":
