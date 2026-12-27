@@ -2074,7 +2074,15 @@ def main():
             )
             page.locator("#sq-g6").click()
             page.locator("#sq-g7 .legal-dot").wait_for(timeout=15000)
-            page.locator("#sq-g7").click()
+            # Simulate the physical click rather than locator.click(): the SVG
+            # arrow hit path is deliberately above the square and must dispatch
+            # to its handler, which now prioritizes a legal game destination.
+            target_box = page.locator("#sq-g7").bounding_box()
+            assert target_box is not None
+            page.mouse.click(
+                target_box["x"] + target_box["width"] / 2,
+                target_box["y"] + target_box["height"] / 2,
+            )
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('كش مات')", timeout=15000)
             assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
