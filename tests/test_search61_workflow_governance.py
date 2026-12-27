@@ -61,6 +61,22 @@ class Search61WorkflowGovernanceTests(unittest.TestCase):
             text,
         )
 
+    def test_non_search61_performance_workflows_do_not_benchmark_on_push_or_pr(self):
+        educational = (ROOT / ".github/workflows/educational-arrows-mvp.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "if: github.event_name == 'workflow_dispatch' && inputs.authorize_performance_benchmarks == 'I_AUTHORIZE_MVP_PERFORMANCE_BENCHMARKS'",
+            educational,
+        )
+        self.assertIn("        default: DENY", educational)
+        depth = (ROOT / ".github/workflows/search-depth-benchmark.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "if: github.event_name == 'workflow_dispatch' && inputs.authorize_performance_benchmarks == 'I_AUTHORIZE_SEARCH_PERFORMANCE_BENCHMARKS'",
+            depth,
+        )
+        self.assertEqual(depth.count("if: github.event_name == 'workflow_dispatch' && inputs.authorize_performance_benchmarks == 'I_AUTHORIZE_SEARCH_PERFORMANCE_BENCHMARKS'"), 3)
+        self.assertIn("        default: DENY", depth)
+
+
     def test_manual_dispatch_defaults_to_deny(self):
         for relative in EXECUTION_GATES:
             with self.subTest(workflow=relative):
