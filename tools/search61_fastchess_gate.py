@@ -215,6 +215,83 @@ def _claim_once(claim_dir: Path, output_dir: Path, command: Sequence[str], opera
     return claim_path
 
 
+def _freeze_fastchess_config(command: Sequence[str], cwd: Path) -> tuple[list[str], Path | None, str | None]:
+    """Validate and copy a config file into a private immutable snapshot for this child."""
+    try:
+        validate_fastchess_launch(command, cwd=cwd)
+    except ResourcePolicyError as exc:
+        raise FastchessGateError(f"Final Fastchess resource policy rejected launch: {exc}") from exc
+
+    prepared = list(command)
+    positions = [index for index, token in enumerate(prepared) if token == "-config"]
+    if not positions:
+        return prepared, None, None
+    if len(positions) != 1 or positions[0] + 1 >= len(prepared):
+        raise FastchessGateError("Fastchess config-file argument is malformed")
+    config_arg = prepared[positions[0] + 1]
+    if not config_arg.startswith("file=") or not config_arg[5:]:
+        raise FastchessGateError("Fastchess config-file argument must use file=<path>")
+
+    source = Path(config_arg[5:])
+    if not source.is_absolute():
+        source = Path(cwd) / source
+    source_fd = None
+    try:
+        source_fd = os.open(
+            source,
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        )
+        info = os.fstat(source_fd)
+        path_info = source.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_ISLNK(path_info.st_mode)
+            or info.st_nlink != 1
+            or (info.st_dev, info.st_ino) != (path_info.st_dev, path_info.st_ino)
+        ):
+            raise FastchessGateError("Fastchess config source is not a stable regular file")
+        with os.fdopen(source_fd, "rb") as stream:
+            source_fd = None
+            payload = stream.read(4 * 1024 * 1024 + 1)
+        if len(payload) > 4 * 1024 * 1024:
+            raise FastchessGateError("Fastchess config exceeds the 4 MiB safety bound")
+        after_info = source.lstat()
+        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (
+            after_info.st_dev, after_info.st_ino, after_info.st_size, after_info.st_mtime_ns
+        ):
+            raise FastchessGateError("Fastchess config changed while being snapshotted")
+    except FastchessGateError:
+        raise
+    except OSError as exc:
+        raise FastchessGateError(f"Cannot securely read Fastchess config {source}: {exc}") from exc
+    finally:
+        if source_fd is not None:
+            os.close(source_fd)
+
+    snapshot_dir = Path(tempfile.mkdtemp(prefix="pychess-search61-config-"))
+    try:
+        os.chmod(snapshot_dir, 0o700)
+        snapshot = snapshot_dir / "config.json"
+        snapshot_fd = os.open(
+            snapshot,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            0o400,
+        )
+        with os.fdopen(snapshot_fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(snapshot, 0o400)
+        prepared[positions[0] + 1] = f"file={snapshot}"
+        # Re-validate the exact snapshot bytes the child will open.
+        validate_fastchess_launch(prepared, cwd=cwd)
+        return prepared, snapshot_dir, hashlib.sha256(payload).hexdigest()
+    except Exception:
+        import shutil
+        shutil.rmtree(snapshot_dir, ignore_errors=True)
+        raise
+
+
 @contextmanager
 def launch_fastchess(
     command: Sequence[str],
@@ -228,57 +305,71 @@ def launch_fastchess(
     operation_id: str,
     termination_grace_seconds: float = 10.0,
 ) -> Iterator[subprocess.Popen]:
-    """Acquire a repository-wide local lock and one-shot claim before spawning Fastchess.
+    """Validate immutable resources, reserve a durable claim, then spawn the child.
 
-    The lock descriptor is inherited by Fastchess. If the Python orchestrator crashes,
-    the child keeps the lock until it exits; another launcher therefore fails closed.
-    The caller retains responsibility for normal wait/timeout logic within the context.
+    The local flock serializes processes on this Runner only. Real Fastchess is denied
+    unless the shared external atomic claim service is configured and confirms the
+    exact experiment, batch, Runner, command and config identity.
     """
     if not isinstance(command, (list, tuple)) or not command or any(
         not isinstance(item, str) or not item for item in command
     ):
         raise FastchessGateError("Fastchess command must be a non-empty argv sequence")
-    try:
-        validate_fastchess_launch(command, cwd=cwd)
-    except ResourcePolicyError as exc:
-        raise FastchessGateError(f"Final Fastchess resource policy rejected launch: {exc}") from exc
 
-    is_fastchess = Path(command[0]).name.lower() == "fastchess"
-    durable_claim = None
+    executable = Path(command[0])
+    resolved_executable = Path(os.path.realpath(executable))
+    is_fastchess = (
+        executable.name.lower() in {"fastchess", "fastchess.exe"}
+        or resolved_executable.name.lower() in {"fastchess", "fastchess.exe"}
+    )
+    prepared_command = list(command)
+    frozen_config_dir: Path | None = None
+    config_digest: str | None = None
     if is_fastchess:
-        # SEARCH-61 processes may never fall back to a runner-local claim store.
-        parts = operation_id.split(":")
-        if len(parts) >= 3 and parts[0] in ("search61", "search61-fixed-time", "search61-crash-probe"):
-            experiment_id, inferred_batch = parts[1], parts[2]
-        else:
-            experiment_id = hashlib.sha256(operation_id.encode("utf-8")).hexdigest()
-            inferred_batch = Path(output_dir).name
-        batch_id = inferred_batch or Path(output_dir).name
-        run_key, attempt = _run_identity()
+        prepared_command, frozen_config_dir, config_digest = _freeze_fastchess_config(command, cwd)
+    else:
         try:
-            durable_claim = reserve_durable_claim(
-                experiment_id=experiment_id,
-                operation_id=operation_id,
-                batch_id=batch_id,
-                command=command,
-                run_key=run_key,
-                run_attempt=attempt,
-                resume_of_operation_key=os.environ.get("SEARCH61_RESUME_OF_OPERATION_KEY"),
-                checkpoint_sha256=os.environ.get("SEARCH61_RESUME_CHECKPOINT_SHA256"),
-            )
-        except DurableClaimError as exc:
-            raise FastchessGateError(f"Durable SEARCH-61 claim denied: {exc}") from exc
+            validate_fastchess_launch(command, cwd=cwd)
+        except ResourcePolicyError as exc:
+            raise FastchessGateError(f"Final Fastchess resource policy rejected launch: {exc}") from exc
 
-    lock_path, claim_dir = _gate_paths()
-    lock_fd = _open_global_lock(lock_path, command)
+    lock_fd: int | None = None
     claim_path: Path | None = None
     process: subprocess.Popen | None = None
     try:
-        if not is_fastchess:
-            claim_path = _claim_once(claim_dir, Path(output_dir), command, operation_id)
+        lock_path, claim_dir = _gate_paths()
+        lock_fd = _open_global_lock(lock_path, prepared_command)
+        if is_fastchess:
+            parts = operation_id.split(":")
+            if len(parts) >= 3 and parts[0] in (
+                "search61", "search61-fixed-time", "search61-crash-probe",
+            ):
+                experiment_id, inferred_batch = parts[1], parts[2]
+            else:
+                experiment_id = hashlib.sha256(operation_id.encode("utf-8")).hexdigest()
+                inferred_batch = Path(output_dir).name
+            batch_id = inferred_batch or Path(output_dir).name
+            run_key, attempt = _run_identity()
+            try:
+                reserve_durable_claim(
+                    experiment_id=experiment_id,
+                    operation_id=operation_id,
+                    batch_id=batch_id,
+                    command=command,
+                    config_sha256=config_digest,
+                    run_key=run_key,
+                    run_attempt=attempt,
+                    resume_of_operation_key=os.environ.get("SEARCH61_RESUME_OF_OPERATION_KEY"),
+                    checkpoint_sha256=os.environ.get("SEARCH61_RESUME_CHECKPOINT_SHA256"),
+                )
+            except DurableClaimError as exc:
+                raise FastchessGateError(f"Durable SEARCH-61 claim denied: {exc}") from exc
+        else:
+            claim_path = _claim_once(claim_dir, Path(output_dir), prepared_command, operation_id)
+
         try:
             process = subprocess.Popen(
-                list(command),
+                prepared_command,
                 cwd=cwd,
                 stdout=stdout,
                 stderr=stderr,
@@ -288,25 +379,32 @@ def launch_fastchess(
                 pass_fds=(lock_fd,),
             )
         except Exception:
-            try:
-                claim_path.unlink()
-            except OSError:
-                pass
-            claim_path = None
+            if claim_path is not None:
+                try:
+                    claim_path.unlink()
+                except OSError:
+                    pass
+                claim_path = None
+            # A durable Fastchess claim is retained on ambiguous spawn failure.
             raise
         yield process
     finally:
-        if process is not None and process.poll() is None:
-            try:
-                process.send_signal(signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=termination_grace_seconds)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        if process is not None and process.poll() is None:
-            # Do not release the lock while a possibly live child may still be running.
-            raise FastchessGateError("Fastchess child did not terminate; global lock retained")
-        os.close(lock_fd)
+        try:
+            if process is not None and process.poll() is None:
+                try:
+                    process.send_signal(signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=termination_grace_seconds)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            if process is not None and process.poll() is None:
+                raise FastchessGateError("Fastchess child did not terminate; global lock retained")
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            if frozen_config_dir is not None:
+                import shutil
+                shutil.rmtree(frozen_config_dir, ignore_errors=True)

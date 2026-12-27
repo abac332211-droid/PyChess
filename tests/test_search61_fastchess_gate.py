@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tools.search61_fastchess_gate import FastchessGateError, launch_fastchess
+from tools.search61_fastchess_gate import FastchessGateError, _freeze_fastchess_config, launch_fastchess
 
 
 class FastchessGateTests(unittest.TestCase):
@@ -292,6 +292,71 @@ class FastchessGateTests(unittest.TestCase):
                 env=dict(os.environ),
             ):
                 self.fail("mixed final config must be rejected before Popen")
+
+
+
+    def test_real_fastchess_path_fails_closed_before_popen_without_durable_service(self):
+        output = self.root / "real-fastchess-denied"
+        output.mkdir()
+        command = [
+            "fastchess",
+            "-engine", "cmd=python", "args=engine.py", "dir=candidate",
+            "name=PyChess-candidate", "nodes=100000",
+            "-engine", "cmd=python", "args=engine.py", "dir=baseline",
+            "name=PyChess-baseline", "nodes=100000",
+            "-each", "option.Hash=32", "option.OwnBook=false",
+            "option.Threads=1", "-concurrency", "1",
+        ]
+        with patch.dict(os.environ, {
+            "SEARCH61_CLAIM_API_URL": "",
+            "SEARCH61_CLAIM_API_TOKEN": "",
+            "GITHUB_SHA": "a" * 40,
+        }, clear=False):
+            with patch("tools.search61_fastchess_gate.subprocess.Popen") as popen:
+                with self.assertRaisesRegex(FastchessGateError, "Durable SEARCH-61 claim denied"):
+                    with launch_fastchess(
+                        command, cwd=self.root, output_dir=output,
+                        operation_id="search61:" + ("e" * 64) + ":batch-1",
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        env=dict(os.environ),
+                    ):
+                        self.fail("Durable claim service is mandatory")
+                popen.assert_not_called()
+
+    def test_config_snapshot_remains_unchanged_after_source_file_mutation(self):
+        import json
+        from tools.search61_resource_policy import FIXED_NODES_PER_MOVE
+        config = {
+            "engines": [
+                {
+                    "name": name,
+                    "limit": {"nodes": FIXED_NODES_PER_MOVE, "plies": 0},
+                    "options": [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]],
+                }
+                for name in ("PyChess-candidate", "PyChess-baseline")
+            ],
+            "concurrency": 1,
+        }
+        source = self.root / "mutable-config.json"
+        source.write_text(json.dumps(config), encoding="utf-8")
+        command = [
+            "fastchess", "-config", f"file={source}",
+            "-events", "file=events.ndjson", "info=true", "interval=250", "-strict",
+        ]
+        frozen, snapshot_dir, digest = _freeze_fastchess_config(command, self.root)
+        try:
+            snapshot_arg = frozen[frozen.index("-config") + 1]
+            snapshot = Path(snapshot_arg[5:])
+            original = source.read_bytes()
+            self.assertEqual(snapshot.read_bytes(), original)
+            source.write_text("{}", encoding="utf-8")
+            self.assertEqual(snapshot.read_bytes(), original)
+            self.assertEqual(len(digest), 64)
+            self.assertEqual(snapshot.stat().st_mode & 0o777, 0o400)
+        finally:
+            import shutil
+            if snapshot_dir is not None:
+                shutil.rmtree(snapshot_dir, ignore_errors=True)
 
 
     def test_launchers_have_no_direct_popen_calls(self):
