@@ -318,6 +318,280 @@ def _candidate_result(white_result: str, candidate_color: str) -> str:
     return "L" if white_result == "1-0" else "W"
 
 
+def identity_opening_hash(state: dict[str, Any], pair_id: int) -> str:
+    order = state.get("identity", {}).get("opening_order")
+    if not isinstance(order, list) or len(order) < pair_id:
+        raise VerificationError(f"State identity lacks opening hash for pair {pair_id}")
+    return order[pair_id - 1]
+
+
+def _rebuild_committed_pair_ledger(
+    root: Path,
+    state: dict[str, Any],
+    batch_by_id: dict[str, dict[str, Any]],
+    batch_manifest_by_id: dict[str, dict[str, Any]],
+    ordered_opening_lines: list[str] | None,
+) -> dict[str, Any]:
+    """Rebuild pair/game/attempt ledgers from committed raw batch evidence."""
+    if ordered_opening_lines is None or len(ordered_opening_lines) != 640:
+        raise VerificationError("Cannot rebuild pair ledger without the verified 640-opening order")
+
+    entries = _verify_event_chain(root / "events.chain.ndjson", state)
+    commits: list[tuple[str, str, int]] = []
+    committed_ids: set[str] = set()
+    checkpoint_created = False
+    checkpoint_manifested = False
+    artifact_restored = False
+
+    for record in entries:
+        event = record.get("event")
+        if not isinstance(event, dict):
+            raise VerificationError("Event-chain event payload is not an object")
+        kind = event.get("kind")
+        if kind == "checkpoint_created":
+            if checkpoint_created or commits:
+                raise VerificationError("Illegal transition: duplicate/late checkpoint_created")
+            checkpoint_created = True
+        elif kind == "batch_manifested":
+            if not checkpoint_created or artifact_restored or event.get("manifest_complete") is not True:
+                raise VerificationError("Illegal transition: batch_manifested lacks a verified checkpoint/manifest")
+            checkpoint_manifested = True
+        elif kind == "artifact_restored":
+            if not checkpoint_created or not checkpoint_manifested or artifact_restored:
+                raise VerificationError("Illegal transition: artifact_restored without one prepared checkpoint")
+            artifact_restored = True
+        elif kind == "batch_committed":
+            batch_id = event.get("batch_id")
+            digest = event.get("manifest_sha256")
+            completed_pairs = event.get("completed_pairs")
+            if not isinstance(batch_id, str) or batch_id not in batch_by_id:
+                raise VerificationError(f"batch_committed references unknown batch {batch_id!r}")
+            if batch_id in committed_ids:
+                raise VerificationError(f"Duplicate batch_committed event for {batch_id}")
+            if digest != batch_by_id[batch_id].get("manifest_sha256"):
+                raise VerificationError(f"batch_committed Manifest SHA differs for {batch_id}")
+            if isinstance(completed_pairs, bool) or not isinstance(completed_pairs, int):
+                raise VerificationError(f"batch_committed has invalid completed_pairs for {batch_id}")
+            committed_ids.add(batch_id)
+            commits.append((batch_id, digest, completed_pairs))
+        else:
+            raise VerificationError(f"Unknown event-chain transition: {kind!r}")
+
+    if committed_ids != set(batch_by_id):
+        raise VerificationError(
+            "Committed batch set differs from state batch ledger: "
+            f"uncommitted={sorted(set(batch_by_id)-committed_ids)}, "
+            f"unregistered={sorted(committed_ids-set(batch_by_id))}"
+        )
+    state_batch_order = [
+        (item.get("batch_id"), item.get("manifest_sha256")) for item in state.get("batches", [])
+    ]
+    if state_batch_order != [(batch_id, digest) for batch_id, digest, _ in commits]:
+        raise VerificationError("State batch order/Manifest references differ from event-chain commit order")
+
+    batches_root = root / "batches"
+    batch_dirs = {p.name for p in batches_root.iterdir() if p.is_dir()} if batches_root.is_dir() else set()
+    if batch_dirs != set(batch_by_id):
+        raise VerificationError(
+            f"Batch directory inventory mismatch: missing={sorted(set(batch_by_id)-batch_dirs)}, "
+            f"extra={sorted(batch_dirs-set(batch_by_id))}"
+        )
+
+    rebuilt: dict[str, dict[str, Any]] = {}
+    totals = {"started_games": 0, "finished_games": 0, "aborted_games": 0, "attempts": 0}
+
+    for batch_id, manifest_sha, committed_count in commits:
+        batch_dir = batches_root / batch_id
+        manifest = batch_manifest_by_id[batch_id]
+        files = manifest["files"]
+        evidence = {
+            "pgn_sha256": files["games.pgn"]["sha256"],
+            "events_sha256": files["events.ndjson"]["sha256"],
+            "manifest_sha256": manifest_sha,
+        }
+        raw = (batch_dir / "events.ndjson").read_bytes()
+        if raw and not raw.endswith(b"\n"):
+            raise VerificationError(f"{batch_id}: NDJSON final record is truncated")
+        events = []
+        for line_no, line in enumerate(raw.splitlines(), 1):
+            try:
+                item = json.loads(line)
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise VerificationError(f"{batch_id}: malformed NDJSON line {line_no}: {exc}") from exc
+            if not isinstance(item, dict) or not isinstance(item.get("event"), str):
+                raise VerificationError(f"{batch_id}: invalid NDJSON event at line {line_no}")
+            events.append(item)
+
+        starts: dict[int, dict[str, Any]] = {}
+        finishes: dict[int, dict[str, Any]] = {}
+        aborted: dict[int, dict[str, Any]] = {}
+        for item in events:
+            event_name = item["event"]
+            if event_name not in {"game_started", "game_finished", "game_aborted"}:
+                continue
+            gid = item.get("game")
+            target = starts if event_name == "game_started" else finishes if event_name == "game_finished" else aborted
+            if isinstance(gid, bool) or not isinstance(gid, int) or gid <= 0 or gid in target:
+                raise VerificationError(f"{batch_id}: duplicate/invalid {event_name} ID {gid!r}")
+            target[gid] = item
+        if not set(finishes).issubset(starts):
+            raise VerificationError(f"{batch_id}: game_finished without game_started")
+        if not set(aborted).issubset(starts) or set(aborted).intersection(finishes):
+            raise VerificationError(f"{batch_id}: game_aborted is unstarted or also finished")
+        pgn_games = _parse_pgn(batch_dir / "games.pgn", starts)
+        if set(pgn_games) != set(finishes):
+            raise VerificationError(f"{batch_id}: PGN GameId set differs from game_finished set")
+
+        projected_legs: list[dict[str, Any]] = []
+        projected_attempts: list[dict[str, Any]] = []
+        for gid in sorted(finishes):
+            start, finish, pgn = starts[gid], finishes[gid], pgn_games[gid]
+            players = (start.get("white"), start.get("black"))
+            if players == ("PyChess-candidate", "PyChess-baseline"):
+                color = "candidate_white"
+            elif players == ("PyChess-baseline", "PyChess-candidate"):
+                color = "candidate_black"
+            else:
+                raise VerificationError(f"{batch_id}: game {gid} has unexpected engine/color mapping")
+            pair_id = start.get("round")
+            if isinstance(pair_id, bool) or not isinstance(pair_id, int) or not 1 <= pair_id <= PAIR_COUNT:
+                raise VerificationError(f"{batch_id}: game {gid} has invalid State-12 pair ID {pair_id!r}")
+            start_fen = start.get("start_fen")
+            expected_opening = ordered_opening_lines[pair_id - 1]
+            if not isinstance(start_fen, str) or _canonical_epd(start_fen) != _canonical_epd(expected_opening):
+                raise VerificationError(f"{batch_id}: game {gid} opening differs from pinned pair {pair_id}")
+            if (pgn["headers"].get("White"), pgn["headers"].get("Black")) != players:
+                raise VerificationError(f"{batch_id}: PGN colors differ from NDJSON for game {gid}")
+            if pgn["headers"].get("FEN") and _canonical_fen_state(pgn["headers"]["FEN"]) != _canonical_fen_state(start_fen):
+                raise VerificationError(f"{batch_id}: PGN FEN differs from NDJSON for game {gid}")
+            if pgn["headers"].get("GameId") != str(gid) or pgn["headers"].get("Result") != finish.get("result"):
+                raise VerificationError(f"{batch_id}: PGN GameId/result differs for game {gid}")
+            if pgn["result"] != finish.get("result"):
+                raise VerificationError(f"{batch_id}: PGN movetext result differs for game {gid}")
+
+            candidate_result = _candidate_result(finish["result"], color)
+            canonical_id = 2 * pair_id - 1 if color == "candidate_white" else 2 * pair_id
+            pair_key = str(pair_id)
+            pair = rebuilt.setdefault(pair_key, {
+                "pair_id": pair_id, "opening_sha256": identity_opening_hash(state, pair_id),
+                "games": {}, "status": "partial", "attempts": [],
+            })
+            if color in pair["games"]:
+                raise VerificationError(f"Pair {pair_id}/{color} is committed more than once")
+            pair["games"][color] = {
+                "status": "complete", "game_id": canonical_id, "fastchess_game_id": gid,
+                "batch_id": batch_id, "result": candidate_result, "evidence": evidence,
+            }
+            projected_legs.append({
+                "pair_id": pair_id, "candidate_color": color,
+                "candidate_result": candidate_result, "canonical_game_id": canonical_id,
+                "fastchess_game_id": gid, "opening_sha256": pair["opening_sha256"],
+            })
+
+        for gid in sorted(set(starts) - set(finishes)):
+            start = starts[gid]
+            color = (
+                "candidate_white" if start.get("white") == "PyChess-candidate"
+                else "candidate_black" if start.get("black") == "PyChess-candidate"
+                else None
+            )
+            pair_id = start.get("round")
+            start_fen = start.get("start_fen")
+            if color is None or isinstance(pair_id, bool) or not isinstance(pair_id, int) or not 1 <= pair_id <= PAIR_COUNT:
+                raise VerificationError(f"{batch_id}: unfinished game {gid} has invalid pair/color")
+            if not isinstance(start_fen, str) or _canonical_epd(start_fen) != _canonical_epd(ordered_opening_lines[pair_id - 1]):
+                raise VerificationError(f"{batch_id}: unfinished game {gid} opening differs from pinned pair")
+            pair_key = str(pair_id)
+            pair = rebuilt.setdefault(pair_key, {
+                "pair_id": pair_id, "opening_sha256": identity_opening_hash(state, pair_id),
+                "games": {}, "status": "partial", "attempts": [],
+            })
+            attempt = {
+                "batch_id": batch_id, "color": color,
+                "status": "aborted" if gid in aborted else "not_finished",
+                "fastchess_game_id": gid, "reason": aborted.get(gid, {}).get("reason"),
+            }
+            pair["attempts"].append(attempt)
+            projected_attempts.append({
+                "pair_id": pair_id, "candidate_color": color, "status": attempt["status"],
+                "fastchess_game_id": gid, "reason": attempt["reason"],
+                "opening_sha256": pair["opening_sha256"],
+            })
+
+        for pair in rebuilt.values():
+            pair["status"] = "complete" if set(pair["games"]) == {"candidate_white", "candidate_black"} else "partial"
+
+        validation = _load_json(batch_dir / "validation.json", f"{batch_id} validation")
+        if validation.get("legs") != projected_legs:
+            raise VerificationError(f"{batch_id}: validation.json legs differ from PGN/NDJSON replay")
+        if validation.get("attempts", []) != projected_attempts:
+            raise VerificationError(f"{batch_id}: validation.json attempts differ from NDJSON replay")
+        for field, actual in (
+            ("started_games", len(starts)), ("finished_games", len(finishes)),
+            ("aborted_games", len(aborted)),
+        ):
+            if field in validation and validation[field] != actual:
+                raise VerificationError(f"{batch_id}: validation.json {field} differs from raw events")
+
+        totals["started_games"] += len(starts)
+        totals["finished_games"] += len(finishes)
+        totals["aborted_games"] += len(aborted)
+        totals["attempts"] += len(projected_attempts)
+        completed_so_far = sum(pair["status"] == "complete" for pair in rebuilt.values())
+        if completed_so_far != committed_count:
+            raise VerificationError(
+                f"{batch_id}: batch_committed completed_pairs={committed_count}, replayed={completed_so_far}"
+            )
+
+    if set(rebuilt) != {str(i) for i in range(1, PAIR_COUNT + 1)}:
+        raise VerificationError(f"Replayed pair IDs differ from 1..12: observed={sorted(rebuilt, key=int)}")
+    if any(pair["status"] != "complete" for pair in rebuilt.values()):
+        raise VerificationError("Replayed State-12 contains an incomplete pair")
+    if sum(len(pair["games"]) for pair in rebuilt.values()) != GAME_COUNT:
+        raise VerificationError("Replayed State-12 does not contain exactly 24 games")
+
+    stored_pairs = state.get("pairs")
+    stored_keys = set(stored_pairs) if isinstance(stored_pairs, dict) else set()
+    differences = {}
+    for pair_id in sorted(set(rebuilt) | stored_keys):
+        actual = stored_pairs.get(pair_id) if isinstance(stored_pairs, dict) else None
+        if rebuilt.get(pair_id) != actual:
+            differences[pair_id] = {"replayed": rebuilt.get(pair_id), "state": actual}
+    if differences:
+        raise VerificationError(
+            "state.json pair ledger differs from replayed committed evidence: "
+            + json.dumps(differences, ensure_ascii=False, sort_keys=True)
+        )
+
+    mapping = {
+        ("W", "W"): "WW", ("W", "D"): "WD", ("D", "W"): "WD",
+        ("W", "L"): "WL_DD", ("L", "W"): "WL_DD", ("D", "D"): "WL_DD",
+        ("L", "D"): "LD", ("D", "L"): "LD", ("L", "L"): "LL",
+    }
+    penta = {name: 0 for name in ("LL", "LD", "WL_DD", "WD", "WW")}
+    wdl = {"wins": 0, "draws": 0, "losses": 0}
+    color_wdl = {
+        "white": {"wins": 0, "draws": 0, "losses": 0},
+        "black": {"wins": 0, "draws": 0, "losses": 0},
+    }
+    for pair_id in range(1, PAIR_COUNT + 1):
+        pair = rebuilt[str(pair_id)]
+        outcomes = (pair["games"]["candidate_white"]["result"], pair["games"]["candidate_black"]["result"])
+        penta[mapping[outcomes]] += 1
+        for color, outcome in zip(("white", "black"), outcomes):
+            category = {"W": "wins", "D": "draws", "L": "losses"}[outcome]
+            wdl[category] += 1
+            color_wdl[color][category] += 1
+    return {
+        "statistics": {
+            "completed_pairs": PAIR_COUNT, "games": GAME_COUNT,
+            "candidate_game_wdl": wdl, "candidate_color_wdl": color_wdl,
+            "pentanomial_counts": penta,
+        },
+        "evidence_totals": {**totals, "committed_batches": len(commits)},
+    }
+
+
 def _resource_config_check(path: Path, mode: str) -> None:
     config = _load_json(path, path.name)
     try:
@@ -775,6 +1049,17 @@ def verify_state12(
         if entries and entries[-1]["event"].get("completed_pairs") != state.get("completed_pairs"):
             raise VerificationError("Final event-chain completed_pairs differs from state")
     verify("event_chain_integrity_and_replay", check_event_chain)
+    rebuilt = verify(
+        "event_rebuilt_ledger",
+        lambda: _rebuild_committed_pair_ledger(
+            root, state, batch_by_id, batch_manifest_by_id, ordered_opening_lines
+        ),
+    )
+    if rebuilt is not None:
+        checks[-1]["detail"] = json.dumps(
+            {"statistics": rebuilt["statistics"], "evidence_totals": rebuilt["evidence_totals"]},
+            ensure_ascii=False, sort_keys=True,
+        )
 
     return _report(checks, classification, provenance, source_is_original=source_is_original)
 

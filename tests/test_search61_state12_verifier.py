@@ -166,7 +166,10 @@ def _fixture(root: Path, *, mixed_resources: bool = False):
     (batch / "stdout.txt").write_text("", encoding="utf-8")
     (batch / "stderr.txt").write_text("", encoding="utf-8")
     (batch / "command.json").write_text(json.dumps({"argv": ["fastchess"]}), encoding="utf-8")
-    (batch / "validation.json").write_text(json.dumps({"legs": legs}), encoding="utf-8")
+    (batch / "validation.json").write_text(json.dumps({
+        "started_games": 24, "finished_games": 24, "aborted_games": 0,
+        "legs": legs, "attempts": [],
+    }), encoding="utf-8")
     manifest = _manifest(batch, experiment_id, batch_id)
     manifest_sha = sha256_bytes(canonical_json(manifest))
 
@@ -252,6 +255,25 @@ def _fixture(root: Path, *, mixed_resources: bool = False):
     )
 
 
+def _refresh_state_and_root_manifest(root: Path):
+    state_path = root / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state.pop("state_sha256", None)
+    state["state_sha256"] = sha256_bytes(canonical_json(state))
+    state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.name != "artifact-manifest.json":
+            files[path.relative_to(root).as_posix()] = {
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "size": path.stat().st_size,
+            }
+    root_manifest = {"schema_version": 1, "files": files, "file_count": len(files)}
+    (root / "artifact-manifest.json").write_text(
+        json.dumps(root_manifest, sort_keys=True, indent=2) + "\\n", encoding="utf-8"
+    )
+
+
 class State12VerifierTests(unittest.TestCase):
     def test_full_fen_identity_detects_halfmove_and_fullmove_counter_changes(self):
         a = "8/8/8/8/8/8/4k3/6K1 w - - 0 1"
@@ -274,6 +296,45 @@ class State12VerifierTests(unittest.TestCase):
             self.assertEqual(report["source_classification"], "derived")
             self.assertIn("NOT TESTED", statuses)
             self.assertEqual(report["overall"], "BLOCKED")
+
+    def test_event_rebuild_rejects_state_result_tampering_after_valid_rehash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            state_path = root / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["pairs"]["1"]["games"]["candidate_white"]["result"] = "L"
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            _refresh_state_and_root_manifest(root)
+            report = verify_state12(root, classification="derived")
+            rebuilt = [item for item in report["checks"] if item["name"] == "event_rebuilt_ledger"]
+            self.assertEqual(len(rebuilt), 1)
+            self.assertEqual(rebuilt[0]["status"], "FAIL")
+            self.assertIn("state.json pair ledger differs", rebuilt[0]["detail"])
+
+    def test_event_rebuild_rejects_duplicate_batch_commit_even_with_valid_chain(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "artifact"
+            _fixture(root)
+            chain = root / "events.chain.ndjson"
+            first = json.loads(chain.read_text(encoding="utf-8").splitlines()[0])
+            duplicate = _event_record(2, first["sha256"], first["event"])
+            chain.write_text(
+                json.dumps(first, sort_keys=True) + "\\n"
+                + json.dumps(duplicate, sort_keys=True) + "\\n",
+                encoding="utf-8",
+            )
+            state_path = root / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["event_chain_count"] = 2
+            state["event_chain_tip"] = duplicate["sha256"]
+            state_path.write_text(json.dumps(state, sort_keys=True, indent=2) + "\\n", encoding="utf-8")
+            _refresh_state_and_root_manifest(root)
+            report = verify_state12(root, classification="derived")
+            rebuilt = [item for item in report["checks"] if item["name"] == "event_rebuilt_ledger"]
+            self.assertEqual(len(rebuilt), 1)
+            self.assertEqual(rebuilt[0]["status"], "FAIL")
+            self.assertIn("Duplicate batch_committed", rebuilt[0]["detail"])
 
     def test_mixed_nodes_and_time_config_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:

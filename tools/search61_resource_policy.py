@@ -22,7 +22,7 @@ def validate_engine_limit(limit: Any, mode: str, *, label: str = "engine") -> tu
     if mode == "fixed_nodes":
         extra = set(limit) - {"nodes", "plies"}
         if extra:
-            raise ResourcePolicyError(f"{label}: Fixed Nodes has competing/unknown limits: {sorted(extra)}")
+            raise ResourcePolicyError(f"{label}: Fixed Nodes mixed resources or unknown limits: {sorted(extra)}")
         if limit.get("nodes") != FIXED_NODES_PER_MOVE or limit.get("plies", 0) != 0:
             raise ResourcePolicyError(
                 f"{label}: Fixed Nodes requires nodes={FIXED_NODES_PER_MOVE}, plies=0 and no clock"
