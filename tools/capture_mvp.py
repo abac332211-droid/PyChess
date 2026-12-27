@@ -1937,6 +1937,12 @@ def main():
                   };
                 }""")
             def begin_ab():
+                before = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                if not before["studyAnalysisEnabled"]:
+                    page.locator("#mode-teach").click()
+                ready = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+                assert ready["studyAnalysisEnabled"], ready
+                expected_mode = ready["mode"]
                 page.locator("#sq-e2").click()
                 page.wait_for_function("() => window.__pendingAnalyzes.length === 1")
                 a = page.evaluate("() => window.__pendingAnalyzes[0].body.requestId")
@@ -1950,15 +1956,15 @@ def main():
                 cancelled = page.evaluate("() => window.__pendingCancels[0].body.requestId")
                 assert a != b
                 assert cancelled == a, {"requestA": a, "requestB": b, "cancelled": cancelled}
-                return a, b
+                return a, b, expected_mode
             def release_analysis(index):
                 page.evaluate("(i) => window.__pendingAnalyzes[i].resolve()", index)
             def release_cancel():
                 page.evaluate("() => window.__pendingCancels.forEach(item => item.resolve())")
-            def assert_b_still_current():
+            def assert_b_still_current(expected_mode):
                 snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
                 assert snapshot["selected"] == "d2", snapshot
-                assert snapshot["mode"] == "teach", snapshot
+                assert snapshot["mode"] == expected_mode, snapshot
                 assert snapshot["selectedMove"] == "d2d4", snapshot
                 assert page.locator("#move-detail h2").inner_text() == "d2d4"
                 assert page.locator("#move-count").inner_text() == "2"
@@ -1966,7 +1972,7 @@ def main():
                 assert page.locator("#busy").is_hidden()
             page.reload(wait_until="networkidle")
             install_ordered_fetch()
-            a_id, b_id = begin_ab()
+            a_id, b_id, mode_ab = begin_ab()
             assert b_id > a_id
             # B reaches the UI first; A then arrives late; finally cancel(A) arrives.
             release_analysis(1)
@@ -1975,7 +1981,7 @@ def main():
             page.wait_for_timeout(100)
             release_cancel()
             page.wait_for_timeout(100)
-            assert_b_still_current()
+            assert_b_still_current(mode_ab)
             evidence["request_order_B_then_A_then_cancel_A"] = {
                 "request_a": a_id, "request_b": b_id,
                 "rendered_after_all_arrivals": "d2d4",
@@ -1985,14 +1991,14 @@ def main():
             # Repeat with cancel(A) delivered before the delayed A response.
             page.reload(wait_until="networkidle")
             install_ordered_fetch()
-            a_id2, b_id2 = begin_ab()
+            a_id2, b_id2, mode_ab2 = begin_ab()
             assert b_id2 > a_id2
             release_cancel()
             release_analysis(1)
             page.wait_for_function("() => document.querySelector('#move-detail h2').textContent === 'd2d4'")
             release_analysis(0)
             page.wait_for_timeout(150)
-            assert_b_still_current()
+            assert_b_still_current(mode_ab2)
             evidence["request_order_cancel_A_then_B_then_A"] = {
                 "request_a": a_id2, "request_b": b_id2,
                 "rendered_after_all_arrivals": "d2d4",
