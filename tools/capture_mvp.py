@@ -2575,14 +2575,78 @@ def main():
                 "return !s.busy && s.bestMoveResult !== null; }",
                 timeout=120000,
             )
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__playMoveDiagnostics = {
+                originalFetch, requestStarted: false, requestBody: null,
+                response: null, error: null
+              };
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/play') {
+                  window.__playMoveDiagnostics.requestStarted = true;
+                  try {
+                    const body = typeof args[1]?.body === 'string' ? JSON.parse(args[1].body) : null;
+                    window.__playMoveDiagnostics.requestBody = body;
+                    const response = await originalFetch(...args);
+                    window.__playMoveDiagnostics.response = {
+                      status: response.status,
+                      body: await response.clone().json()
+                    };
+                    return response;
+                  } catch (error) {
+                    window.__playMoveDiagnostics.error = String(error);
+                    throw error;
+                  }
+                }
+                return originalFetch(...args);
+              };
+            }""")
             page.locator("#sq-e2").click()
             page.locator("#sq-e4 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-e4").click()
             page.wait_for_function(
-                "() => document.querySelector('#status').textContent.includes('رد المحرك')",
-                timeout=120000,
+                "() => window.__playMoveDiagnostics.requestStarted === true",
+                timeout=15000,
             )
+            try:
+                page.wait_for_function(
+                    "() => window.__playMoveDiagnostics.response !== null || " +
+                    "window.__playMoveDiagnostics.error !== null",
+                    timeout=45000,
+                )
+            except Exception as exc:
+                diagnostics = page.evaluate("""async () => {
+                  const d = window.__playMoveDiagnostics;
+                  let health = null;
+                  try {
+                    const response = await d.originalFetch('/api/health', {cache:'no-store'});
+                    health = {status:response.status, body:await response.json()};
+                  } catch (error) { health = {error:String(error)}; }
+                  return {
+                    fetch: {requestStarted:d.requestStarted, requestBody:d.requestBody,
+                            response:d.response, error:d.error},
+                    health,
+                    snapshot:window.__PYCHESS_TEST__.snapshot(),
+                    status:document.querySelector('#status').textContent,
+                    busy:document.querySelector('#busy').textContent
+                  };
+                }""")
+                raise AssertionError(
+                    f"/api/play did not complete after legal e2e4; "
+                    f"wait={exc}; diagnostics={diagnostics}"
+                ) from exc
+            play_diagnostics = page.evaluate("""() => ({
+              response: window.__playMoveDiagnostics.response,
+              requestBody: window.__playMoveDiagnostics.requestBody,
+              status: document.querySelector('#status').textContent,
+              snapshot: window.__PYCHESS_TEST__.snapshot()
+            })""")
+            assert play_diagnostics["response"]["status"] == 200, play_diagnostics
+            assert play_diagnostics["response"]["body"].get("engineMove"), play_diagnostics
+            assert "رد المحرك" in play_diagnostics["status"], play_diagnostics
             level_snapshot = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            page.evaluate("() => { window.fetch = window.__playMoveDiagnostics.originalFetch; }")
             assert level_snapshot["opponentLevel"] == 1, level_snapshot
             assert len(level_snapshot["history"]) == 2, level_snapshot
             page.wait_for_function(
