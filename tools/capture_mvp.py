@@ -1829,6 +1829,18 @@ def main():
             assert event_indexes == sorted(event_indexes), uci_events
             assert uci_events.count("STOP:1") == 1, uci_events
             assert not any(event.startswith("OVERLAP:") for event in uci_events), uci_events
+            (ARTIFACTS / "uci-stop-trace.json").write_text(
+                json.dumps({
+                    "studyRequest": mixed_details["studyRequest"],
+                    "studySearchId": mixed_details["studySearchId"],
+                    "playRequest": mixed_details["playRequest"],
+                    "playSearchId": mixed_details["playSearchId"],
+                    "cancelResponse": mixed_details["cancel"],
+                    "attempts": mixed_details["stopTrace"],
+                    "mockUciEvents": uci_events,
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
             assert page.evaluate("() => window.__mixedTap.cancelPosted")
             evidence["invalid_tap_cancels_study_and_resumes_queued_play_analysis"] = {
                 "study_request_cancel_posted_and_acknowledged": True,

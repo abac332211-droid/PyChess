@@ -364,6 +364,9 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             self.assertEqual(sent_events[0]["reason"], "explicit_cancel")
             self.assertEqual(sent_events[0]["source"], "cancel_request")
             self.assertEqual(sent_events[0]["requestId"], "100")
+            self.assertFalse(sent_events[0]["alreadyStopSentForSearch"])
+            self.assertFalse(sent_events[0]["searchCompletedBeforeAttempt"])
+            self.assertEqual(sent_events[0]["lastCompletedSearchId"], None)
 
         # B may start only after A returned bestmove and post-search readyok.
         # The mock process snapshots its mode at process start, so explicitly
@@ -462,6 +465,9 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         self.assertEqual(suppressed[0]["reason"], "superseded_by_client_request", trace)
         self.assertEqual(suppressed[0]["source"], "_begin_client_request", trace)
         self.assertEqual(suppressed[0]["triggerRequestId"], "201", trace)
+        self.assertTrue(suppressed[0]["alreadyStopSentForSearch"], trace)
+        self.assertFalse(suppressed[0]["searchCompletedBeforeAttempt"], trace)
+        self.assertEqual(suppressed[0]["lastCompletedSearchId"], None, trace)
 
         # Release A explicitly; B must wait until bestmove and readyok.
         Path(os.environ["PCHESS_MOCK_STOP_RELEASE"]).write_text("release", encoding="utf-8")
@@ -507,6 +513,37 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
         with self.bridge.state_lock:
             self.bridge.request_search_ids.pop(key_a, None)
             self.bridge.request_search_ids.pop(key_b, None)
+
+    def test_cancel_after_completed_client_search_does_not_send_stop(self):
+        result = self.bridge.best_move(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            depth=1,
+            client_id="browser",
+            request_id=300,
+        )
+        self.assertEqual(result, "e2e4")
+        with self.bridge.state_lock:
+            completed_search_id = self.bridge.last_completed_search_id
+            stop_count_before = self.bridge.stop_command_count
+            self.assertFalse(self.bridge.busy)
+            self.assertIsNone(self.bridge.active_search_id)
+            self.assertNotIn(("browser", "300"), self.bridge.request_search_ids)
+        self.assertIn("OUT:bestmove e2e4", self.lines())
+        self.assertIn("CMD:isready", self.lines())
+        self.assertIn("OUT:readyok", self.lines())
+
+        cancellation = self.bridge.cancel_request("browser", 300)
+        self.assertEqual(cancellation["generation"], self.bridge.generation)
+        with self.bridge.state_lock:
+            self.assertEqual(self.bridge.last_completed_search_id, completed_search_id)
+            self.assertEqual(self.bridge.stop_command_count, stop_count_before)
+            self.assertFalse(self.bridge.last_cancel["stopSent"])
+            self.assertIsNone(self.bridge.active_search_id)
+        self.assertNotIn("CMD:stop", self.lines())
+        with self.bridge.state_lock:
+            # The cancel-before-start tombstone is not needed once this test's
+            # completed request identity has been checked.
+            self.bridge.cancelled_request_ids.discard(("browser", "300"))
 
     def test_cancel_arriving_before_request_is_tombstoned_not_applied_to_new_search(self):
         before = self.bridge.generation

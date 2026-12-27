@@ -557,6 +557,8 @@ class EngineBridge:
         source: str,
         trigger_request_id=None,
         session=None,
+        stop_sent_before_attempt: bool,
+        session_ready_before_attempt: bool | None,
         sent: bool,
         outcome: str,
     ) -> None:
@@ -571,7 +573,14 @@ class EngineBridge:
                 break
         self.stop_attempt_trace.append({
             "sequence": self.stop_attempt_sequence,
+            "attemptedAtMonotonicNs": time.monotonic_ns(),
             "searchId": search_id,
+            "lastCompletedSearchId": self.last_completed_search_id,
+            "searchCompletedBeforeAttempt": self.last_completed_search_id == search_id,
+            "alreadyStopSentForSearch": stop_sent_before_attempt,
+            "sessionActiveSearchId": session.get("active_search_id") if session is not None else None,
+            "sessionStopSentSearchId": session.get("stop_sent_search_id") if session is not None else None,
+            "sessionReady": session_ready_before_attempt,
             "clientId": request_client_id,
             "requestId": request_id,
             "triggerRequestId": (
@@ -606,6 +615,10 @@ class EngineBridge:
         with self.write_lock:
             with self.state_lock:
                 session = self.session
+                stop_sent_before = bool(
+                    session is not None and session.get("stop_sent_search_id") == search_id
+                )
+                session_ready_before = session.get("ready") if session is not None else None
                 if (
                     session is None
                     or not self.busy
@@ -615,6 +628,8 @@ class EngineBridge:
                     self._record_stop_attempt_locked(
                         search_id, reason=reason, source=source,
                         trigger_request_id=trigger_request_id, session=session,
+                        stop_sent_before_attempt=stop_sent_before,
+                        session_ready_before_attempt=session_ready_before,
                         sent=False, outcome="not_active_or_session_unavailable",
                     )
                     return False
@@ -622,6 +637,8 @@ class EngineBridge:
                     self._record_stop_attempt_locked(
                         search_id, reason=reason, source=source,
                         trigger_request_id=trigger_request_id, session=session,
+                        stop_sent_before_attempt=True,
+                        session_ready_before_attempt=session_ready_before,
                         sent=False, outcome="suppressed_already_sent_for_search",
                     )
                     return False
@@ -633,6 +650,8 @@ class EngineBridge:
                     self._record_stop_attempt_locked(
                         search_id, reason=reason, source=source,
                         trigger_request_id=trigger_request_id, session=session,
+                        stop_sent_before_attempt=stop_sent_before,
+                        session_ready_before_attempt=session_ready_before,
                         sent=False, outcome="write_failed",
                     )
                     return False
@@ -644,6 +663,8 @@ class EngineBridge:
                 self._record_stop_attempt_locked(
                     search_id, reason=reason, source=source,
                     trigger_request_id=trigger_request_id, session=session,
+                    stop_sent_before_attempt=stop_sent_before,
+                    session_ready_before_attempt=session_ready_before,
                     sent=True, outcome="sent_to_uci_stdin",
                 )
                 return True
@@ -713,7 +734,7 @@ class EngineBridge:
         with self.state_lock:
             search_id = self.request_search_ids.get(key)
             generation = self.generation
-            stop_count_before = self.stop_command_count
+            stop_attempt_sequence_before = self.stop_attempt_sequence
             if search_id is None:
                 self.cancelled_request_ids.add(key)
                 if len(self.cancelled_request_ids) > 4096:
@@ -732,9 +753,12 @@ class EngineBridge:
             source="cancel_request",
         )
         with self.state_lock:
-            stop_sent = (
-                self.stop_command_count > stop_count_before
-                and self.last_stop_search_id == search_id
+            stop_sent = any(
+                event["sequence"] > stop_attempt_sequence_before
+                and event["searchId"] == search_id
+                and event["source"] == "cancel_request"
+                and event["sent"] is True
+                for event in self.stop_attempt_trace
             )
             self.last_cancel = {
                 "clientId": client_id,
