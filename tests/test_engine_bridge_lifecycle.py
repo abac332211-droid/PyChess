@@ -465,7 +465,7 @@ class TestEngineBridgeProcessLifecycle(unittest.TestCase):
             self.assertEqual(self.bridge.stop_command_count, 1)
             self.assertEqual(self.bridge.last_cancel["searchId"], token_a)
             self.assertTrue(self.bridge.last_cancel["stopSent"])
-            self.assertEqual(self.bridge.session["stop_sent_search_id"], token_a)
+            self.assertIsNone(self.bridge.session["stop_sent_search_id"])
 
         # B starts only after A's bestmove/isready/readyok cycle completed.
         key_b = ("browser", "802")
