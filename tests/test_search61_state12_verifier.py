@@ -577,8 +577,8 @@ class State12VerifierTests(unittest.TestCase):
             path = Path(temporary) / "events.chain.ndjson"
             record = _test_chain_records([{"kind": "batch_committed"}])[0]
             path.write_text(
-                json.dumps(record, sort_keys=True) + "\\n"
-                + json.dumps(record, sort_keys=True) + "\\n",
+                json.dumps(record, sort_keys=True) + "\n"
+                + json.dumps(record, sort_keys=True) + "\n",
                 encoding="utf-8",
             )
             state = {"event_chain_count": 2, "event_chain_tip": record["sha256"]}
