@@ -15,7 +15,10 @@ from tools.verify_search61_state12 import (
     _canonical_fen_state,
     _fastchess_opening_order,
     canonical_json,
+    git_blob_sha1_bytes,
     sha256_bytes,
+    verify_remote_provenance,
+    _verify_inventory,
     verify_state12,
 )
 
@@ -275,6 +278,105 @@ def _refresh_state_and_root_manifest(root: Path):
 
 
 class State12VerifierTests(unittest.TestCase):
+    def test_git_blob_sha1_matches_git_object_header_formula(self):
+        payload = b"hello\n"
+        expected = hashlib.sha1(b"blob 6\0" + payload).hexdigest()
+        self.assertEqual(git_blob_sha1_bytes(payload), expected)
+
+    def test_manifest_recomputes_optional_git_blob_sha1_from_actual_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = b"\x00binary evidence\n"
+            (root / "evidence.bin").write_bytes(payload)
+            manifest = {
+                "schema_version": 1,
+                "files": {
+                    "evidence.bin": {
+                        "size": len(payload),
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                        "git_blob_sha1": git_blob_sha1_bytes(payload),
+                    }
+                },
+                "file_count": 1,
+            }
+            (root / "artifact-manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            _verify_inventory(root, "artifact-manifest.json")
+            manifest["files"]["evidence.bin"]["git_blob_sha1"] = "0" * 40
+            (root / "artifact-manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "Git blob SHA-1 mismatch"):
+                _verify_inventory(root, "artifact-manifest.json")
+
+    def _remote_provenance_fixture(self):
+        return {
+            "repository": "owner/PyChess",
+            "artifact_ids": ["700"],
+            "run_ids": ["600"],
+            "artifact_run_map": {"700": "600"},
+            "artifact_digests": {"700": "a" * 64},
+            "run_metadata": {"600": {
+                "head_sha": "b" * 40,
+                "head_branch": "review",
+                "event": "workflow_dispatch",
+                "created_at": "2026-12-27T00:00:00Z",
+            }},
+        }
+
+    def test_remote_provenance_passes_only_when_repository_run_artifact_and_digest_match(self):
+        provenance = self._remote_provenance_fixture()
+        def fake_get(url):
+            if url.endswith("/actions/runs/600"):
+                return {
+                    "id": 600,
+                    "repository": {"full_name": "owner/PyChess"},
+                    "head_sha": "b" * 40, "head_branch": "review",
+                    "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
+                }
+            return {"artifacts": [{
+                "id": 700, "expired": False, "digest": "sha256:" + "a" * 64,
+            }]}
+        self.assertEqual(verify_remote_provenance(provenance, get_json=fake_get)["status"], "PASS")
+
+    def test_remote_provenance_rejects_wrong_repository_artifact_and_commit(self):
+        provenance = self._remote_provenance_fixture()
+        def wrong_repo(url):
+            return {
+                "id": 600, "repository": {"full_name": "other/PyChess"},
+                "head_sha": "b" * 40, "head_branch": "review",
+                "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
+            }
+        self.assertEqual(verify_remote_provenance(provenance, get_json=wrong_repo)["status"], "FAIL")
+
+        def wrong_artifact(url):
+            if url.endswith("/actions/runs/600"):
+                return {
+                    "id": 600, "repository": {"full_name": "owner/PyChess"},
+                    "head_sha": "b" * 40, "head_branch": "review",
+                    "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
+                }
+            return {"artifacts": [{"id": 701, "expired": False, "digest": "sha256:" + "a" * 64}]}
+        self.assertEqual(verify_remote_provenance(provenance, get_json=wrong_artifact)["status"], "FAIL")
+
+        def wrong_commit(url):
+            if url.endswith("/actions/runs/600"):
+                return {
+                    "id": 600, "repository": {"full_name": "owner/PyChess"},
+                    "head_sha": "c" * 40, "head_branch": "review",
+                    "event": "workflow_dispatch", "created_at": "2026-12-27T00:00:00Z",
+                }
+            return {"artifacts": [{"id": 700, "expired": False, "digest": "sha256:" + "a" * 64}]}
+        self.assertEqual(verify_remote_provenance(provenance, get_json=wrong_commit)["status"], "FAIL")
+
+    def test_remote_provenance_is_not_tested_without_explicit_mapping(self):
+        result = verify_remote_provenance(
+            {"artifact_ids": ["700"], "run_ids": ["600"]},
+            get_json=lambda _url: self.fail("remote API should not be called"),
+        )
+        self.assertEqual(result["status"], "NOT TESTED")
+
     def test_full_fen_identity_detects_halfmove_and_fullmove_counter_changes(self):
         a = "8/8/8/8/8/8/4k3/6K1 w - - 0 1"
         b = "8/8/8/8/8/8/4k3/6K1 w - - 99 74"

@@ -13,6 +13,8 @@ import hashlib
 import json
 import re
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +54,31 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def git_blob_sha1_bytes(value: bytes) -> str:
+    """Return Git's object SHA-1 for a blob, including its canonical header."""
+    if not isinstance(value, bytes):
+        raise TypeError("Git blob input must be bytes")
+    header = f"blob {len(value)}".encode("ascii") + b"\0"
+    return hashlib.sha1(header + value).hexdigest()
+
+
+def _verify_file_record(path: Path, record: Any, label: str) -> None:
+    if not isinstance(record, dict):
+        raise VerificationError(f"{label}: malformed Manifest file record")
+    payload = path.read_bytes()
+    if len(payload) != record.get("size"):
+        raise VerificationError(f"{label}: file size mismatch")
+    if sha256_bytes(payload) != record.get("sha256"):
+        raise VerificationError(f"{label}: SHA256 mismatch")
+    if "git_blob_sha1" in record:
+        _hex(record["git_blob_sha1"], 40, f"{label}.git_blob_sha1")
+        actual = git_blob_sha1_bytes(payload)
+        if actual != record["git_blob_sha1"]:
+            raise VerificationError(
+                f"{label}: Git blob SHA-1 mismatch: {actual} != {record['git_blob_sha1']}"
+            )
 
 
 def _hex(value: Any, length: int, label: str) -> None:
@@ -164,8 +191,7 @@ def _verify_inventory(root: Path, manifest_name: str) -> dict[str, Any]:
         if not isinstance(record, dict):
             raise VerificationError(f"Invalid root manifest record for {name}")
         path = actual[name]
-        if path.stat().st_size != record.get("size") or sha256_file(path) != record.get("sha256"):
-            raise VerificationError(f"Root artifact SHA256/size mismatch: {name}")
+        _verify_file_record(path, record, f"Root artifact {name}")
     if manifest.get("file_count") != len(files):
         raise VerificationError("Root manifest file_count differs from its file table")
     return manifest
@@ -186,10 +212,7 @@ def _verify_batch_directory(path: Path, experiment_id: str, expected_batch_id: s
         file_path = path / name
         if file_path.is_symlink() or not file_path.is_file():
             raise VerificationError(f"{expected_batch_id}: missing or unsafe evidence file {name}")
-        if not isinstance(record, dict):
-            raise VerificationError(f"{expected_batch_id}: malformed record for {name}")
-        if file_path.stat().st_size != record.get("size") or sha256_file(file_path) != record.get("sha256"):
-            raise VerificationError(f"{expected_batch_id}: SHA256/size mismatch for {name}")
+        _verify_file_record(file_path, record, f"{expected_batch_id}/{name}")
     actual = {item.name for item in path.iterdir() if item.name != "manifest.json"}
     if actual != set(REQUIRED_FILES):
         raise VerificationError(
@@ -631,12 +654,141 @@ def _resource_config_check(path: Path, mode: str) -> None:
             raise VerificationError(f"Unknown SEARCH-61 mode: {mode}")
 
 
+def verify_remote_provenance(
+    provenance: dict[str, Any],
+    *,
+    get_json=None,
+) -> dict[str, str]:
+    """Verify GitHub Run/Artifact ownership against remote API data.
+
+    Optional provenance schema:
+      repository: "owner/repository"
+      artifact_run_map: {artifact_id: run_id}
+      artifact_digests: {artifact_id: sha256_hex}
+      run_metadata: {run_id: {head_sha, head_branch, event, created_at}}
+
+    Missing mappings or unavailable credentials are NOT TESTED, never PASS.
+    """
+    repository = provenance.get("repository")
+    artifact_run_map = provenance.get("artifact_run_map")
+    artifact_digests = provenance.get("artifact_digests")
+    run_metadata = provenance.get("run_metadata")
+    if (
+        not isinstance(repository, str)
+        or re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) is None
+        or not isinstance(artifact_run_map, dict)
+        or not artifact_run_map
+        or not isinstance(artifact_digests, dict)
+        or not isinstance(run_metadata, dict)
+    ):
+        return {
+            "status": "NOT TESTED",
+            "detail": "Provenance lacks repository, artifact_run_map, artifact_digests, or run_metadata.",
+        }
+
+    artifact_ids = provenance.get("artifact_ids")
+    run_ids = provenance.get("run_ids")
+    if (
+        not isinstance(artifact_ids, list)
+        or not artifact_ids
+        or any(not isinstance(item, str) or not item.isdecimal() for item in artifact_ids)
+        or not isinstance(run_ids, list)
+        or not run_ids
+        or any(not isinstance(item, str) or not item.isdecimal() for item in run_ids)
+    ):
+        return {"status": "FAIL", "detail": "Remote provenance IDs must be numeric strings."}
+    if set(artifact_run_map) != set(artifact_ids):
+        return {"status": "FAIL", "detail": "artifact_run_map does not cover exactly artifact_ids."}
+    if set(artifact_run_map.values()) != set(run_ids):
+        return {"status": "FAIL", "detail": "artifact_run_map Run IDs differ from provenance.run_ids."}
+    if set(run_metadata) != set(run_ids):
+        return {"status": "NOT TESTED", "detail": "run_metadata does not specify every referenced Run ID."}
+    if set(artifact_digests) != set(artifact_ids):
+        return {"status": "NOT TESTED", "detail": "artifact_digests does not specify every referenced Artifact ID."}
+
+    if get_json is None:
+        import os
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        if not token:
+            return {"status": "NOT TESTED", "detail": "No GITHUB_TOKEN/GH_TOKEN is available for remote verification."}
+
+        def get_json(url: str):
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {token}",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "User-Agent": "PyChess-SEARCH61-evidence-verifier",
+                },
+            )
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+    try:
+        run_cache: dict[str, dict[str, Any]] = {}
+        for artifact_id, run_id in artifact_run_map.items():
+            expected = run_metadata[run_id]
+            if not isinstance(expected, dict) or not all(
+                isinstance(expected.get(field), str) and expected[field]
+                for field in ("head_sha", "head_branch", "event", "created_at")
+            ):
+                return {
+                    "status": "NOT TESTED",
+                    "detail": f"run_metadata[{run_id}] lacks head_sha/head_branch/event/created_at.",
+                }
+            run = run_cache.get(run_id)
+            if run is None:
+                run_url = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
+                run = get_json(run_url)
+                run_cache[run_id] = run
+            actual_repo = (run.get("repository") or {}).get("full_name")
+            if not isinstance(actual_repo, str) or actual_repo.casefold() != repository.casefold():
+                raise VerificationError(f"Run {run_id} belongs to repository {actual_repo!r}, not {repository}")
+            if str(run.get("id")) != run_id:
+                raise VerificationError(f"Run {run_id} API response returned a different Run ID")
+            for field in ("head_sha", "head_branch", "event", "created_at"):
+                if run.get(field) != expected[field]:
+                    raise VerificationError(
+                        f"Run {run_id} {field} mismatch: {run.get(field)!r} != {expected[field]!r}"
+                    )
+            artifact_url = (
+                f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
+            )
+            listing = get_json(artifact_url)
+            artifacts = listing.get("artifacts")
+            if not isinstance(artifacts, list):
+                raise VerificationError(f"Run {run_id} artifact response has no artifact list")
+            matches = [item for item in artifacts if str(item.get("id")) == artifact_id]
+            if len(matches) != 1:
+                raise VerificationError(f"Artifact {artifact_id} does not belong uniquely to Run {run_id}")
+            artifact = matches[0]
+            if artifact.get("expired") is not False:
+                raise VerificationError(f"Artifact {artifact_id} is expired or expiry is unknown")
+            digest = artifact.get("digest")
+            expected_digest = str(artifact_digests[artifact_id])
+            if expected_digest.startswith("sha256:"):
+                expected_digest = expected_digest[len("sha256:"):]
+            _hex(expected_digest, 64, f"artifact_digests[{artifact_id}]")
+            if digest not in (f"sha256:{expected_digest}", expected_digest):
+                raise VerificationError(f"Artifact {artifact_id} digest mismatch")
+        return {
+            "status": "PASS",
+            "detail": "Every Run belongs to the declared repository; Run metadata and Artifact membership/digests match.",
+        }
+    except VerificationError as exc:
+        return {"status": "FAIL", "detail": str(exc)}
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        return {"status": "NOT TESTED", "detail": f"GitHub API could not complete provenance verification: {exc}"}
+
+
 def verify_state12(
     root: Path,
     *,
     classification: str,
     state_name: str = "state.json",
     provenance_name: str = "provenance.json",
+    verify_remote: bool = False,
 ) -> dict[str, Any]:
     root = Path(root)
     checks: list[dict[str, str]] = []
@@ -839,9 +991,15 @@ def verify_state12(
         if commit_shas != expected:
             raise VerificationError("Provenance commit SHAs differ from immutable experiment identity")
     verify("run_artifact_and_commit_provenance", check_provenance_ids)
+    remote = verify_remote_provenance(provenance) if verify_remote else {
+        "status": "NOT TESTED",
+        "detail": "Remote verification was not requested; local IDs do not prove GitHub ownership or Artifact membership.",
+    }
+    add("remote_artifact_id_resolution", remote["status"], remote["detail"])
     add(
-        "remote_artifact_id_resolution", "NOT TESTED",
-        "Numeric Artifact IDs and internal references were checked; GitHub Actions API existence was not queried offline",
+        "engine_source_git_blob_sha1",
+        "NOT TESTED",
+        "Baseline/candidate source blobs are not included as byte-identical files in this evidence package; recorded 40-hex values are format-checked only.",
     )
 
     def check_pair_ledger():
@@ -1092,12 +1250,14 @@ def main() -> int:
     parser.add_argument("--classification", choices=("original", "derived", "recovered"), required=True)
     parser.add_argument("--state-file", default="state.json")
     parser.add_argument("--provenance-file", default="provenance.json")
+    parser.add_argument("--verify-remote", action="store_true", help="Resolve GitHub Run/Artifact provenance using read-only API requests.")
     args = parser.parse_args()
     report = verify_state12(
         args.root,
         classification=args.classification,
         state_name=args.state_file,
         provenance_name=args.provenance_file,
+        verify_remote=args.verify_remote,
     )
     print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
     return 0 if report["overall"] == "PASS" else (1 if report["overall"] == "FAIL" else 2)
