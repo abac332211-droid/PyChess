@@ -8,9 +8,11 @@ on:
       - "tools/benchmark_engine_ab.py"
       - "tools/benchmark_engine_ab_resume.py"
       - "tools/search61_resume_runner.py"
+      - "tools/search61_resource_policy.py"
       - "tests/test_engine_ab_benchmark.py"
       - "tests/test_engine_ab_resume.py"
       - "tests/test_search61_resume_runner.py"
+      - "tests/test_search61_resource_policy.py"
       - "pychess_engine/uci.py"
       - "tools/search61_fastchess_gate.py"
       - "tools/search61_position_identity.py"
@@ -30,6 +32,7 @@ on:
       - "tools/benchmark_engine_ab.py"
       - "tools/benchmark_engine_ab_resume.py"
       - "tools/search61_resume_runner.py"
+      - "tools/search61_resource_policy.py"
       - "tools/search61_fastchess_gate.py"
       - "tools/search61_position_identity.py"
       - "tools/search61_crash_window_probe.py"
@@ -40,6 +43,7 @@ on:
       - "tests/test_engine_ab_benchmark.py"
       - "tests/test_engine_ab_resume.py"
       - "tests/test_search61_resume_runner.py"
+      - "tests/test_search61_resource_policy.py"
       - "tests/test_search61_fastchess_gate.py"
       - "tests/test_search61_position_identity.py"
       - "tests/test_search61_state12_verifier.py"
@@ -84,6 +88,7 @@ jobs:
         run: |
           python -m unittest tests.test_engine_ab_resume -v
           python -m unittest tests.test_search61_resume_runner -v
+          python -m unittest tests.test_search61_resource_policy -v
           python -m unittest tests.test_search61_fastchess_gate -v
           python -m unittest tests.test_search61_position_identity -v
           python -m unittest tests.test_search61_state12_verifier -v

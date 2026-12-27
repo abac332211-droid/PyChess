@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 from tools import benchmark_engine_ab as bench
 from tools import search61_multibatch_orchestrator as orches
 from tools import search61_resume_runner as resume
+from tools.search61_resource_policy import ResourcePolicyError, validate_fastchess_config
 
 BATCH_ID = "batch-0003-0012"
 EXPECTED_PAIRS = list(range(3, 13))
@@ -42,6 +43,10 @@ def _same_file(path: Path, digest: str, size: int, label: str) -> None:
 
 
 def _assert_fastchess_config(config: dict[str, Any], identity: dict[str, Any], rounds: int) -> None:
+    try:
+        validate_fastchess_config(config, "fixed_nodes")
+    except ResourcePolicyError as exc:
+        raise resume.ResumeError(str(exc)) from exc
     if config.get("rounds") != rounds or config.get("games") != 2:
         raise resume.ResumeError("Recovered Fastchess batch has changed round/game counts")
     if config.get("seed") != identity["opening_seed"]:

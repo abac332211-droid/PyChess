@@ -18,6 +18,8 @@ from typing import Any
 
 import chess
 
+from tools.search61_resource_policy import ResourcePolicyError, validate_fastchess_config
+
 SCHEMA_VERSION = 1
 PAIR_COUNT = 12
 GAME_COUNT = 24
@@ -318,6 +320,10 @@ def _candidate_result(white_result: str, candidate_color: str) -> str:
 
 def _resource_config_check(path: Path, mode: str) -> None:
     config = _load_json(path, path.name)
+    try:
+        validate_fastchess_config(config, mode)
+    except ResourcePolicyError as exc:
+        raise VerificationError(f"{path.name}: {exc}") from exc
     engines = config.get("engines") if isinstance(config, dict) else None
     if not isinstance(engines, list) or len(engines) != 2:
         raise VerificationError(f"{path.name}: expected two engine configurations")

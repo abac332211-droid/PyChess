@@ -86,6 +86,17 @@ class NextBatchPlanningTests(unittest.TestCase):
         self.assertEqual(plan_next_batch(state, batch_pairs=10), None)
 
 
+class OperationalIdentitySourceTests(unittest.TestCase):
+    def test_batch_parser_requires_a_trusted_source_epd_suite(self):
+        import inspect
+        from tools.search61_resume_runner import parse_fastchess_batch
+        parameter = inspect.signature(parse_fastchess_batch).parameters["opening_epd_lines"]
+        self.assertIs(parameter.default, inspect.Parameter.empty)
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaises(TypeError):
+                parse_fastchess_batch(Path(temporary), {})
+
+
 class Search61ResourceModeTests(unittest.TestCase):
     def test_fixed_nodes_omits_time_control(self):
         config = _engine_config("candidate", Path("/tmp/candidate"), "fixed_nodes")

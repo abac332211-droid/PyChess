@@ -29,7 +29,8 @@ if str(ROOT) not in sys.path:
 
 from tools import benchmark_engine_ab as bench
 from tools.search61_fastchess_gate import launch_fastchess
-from tools.search61_position_identity import canonical_epd_identity, source_epd_identity
+from tools.search61_position_identity import canonical_epd_identity
+from tools.search61_resource_policy import ResourcePolicyError, validate_engine_limit
 from tools.benchmark_engine_ab_resume import (
     BASELINE_SHA,
     CANDIDATE_SHA,
@@ -98,6 +99,10 @@ def _engine_config(name: str, directory: Path, mode: str) -> dict[str, Any]:
             "timemargin": 0,
         }
 
+    try:
+        validate_engine_limit(limit, mode, label=name)
+    except ResourcePolicyError as exc:
+        raise ResumeError(str(exc)) from exc
     return {
         "name": name,
         "dir": str(directory.resolve()),
@@ -337,10 +342,12 @@ def parse_fastchess_batch(
     *,
     pair_override: int | None = None,
     expected_candidate_color: str | None = None,
-    opening_epd_lines: list[str] | None = None,
+    opening_epd_lines: list[str],
 ) -> dict[str, Any]:
     """Parse Fastchess evidence against pinned source EPD and canonical legal positions."""
     batch_dir = Path(batch_dir)
+    if opening_epd_lines is None:
+        raise ResumeError('Trusted source EPD suite is required for SEARCH-61 batch parsing')
     expected_openings: dict[int, str] = {}
     if opening_epd_lines is not None:
         if len(opening_epd_lines) == 640:
@@ -458,25 +465,18 @@ def parse_fastchess_batch(
         if pair_override is None and start.get("round") != pair_id:
             raise ResumeError(f"Game {gid} pair round changed unexpectedly")
         expected_opening_sha = identity["opening_order"][pair_id - 1]
-        if opening_epd_lines is None:
-            # Legacy parser use without a source suite: retain the exact four-field source comparison.
-            epd = source_epd_identity(start_fen)
-            opening_sha = sha256_bytes(epd.encode("utf-8"))
-            if opening_sha != expected_opening_sha:
-                raise ResumeError(f"Game {gid} did not use pinned opening at pair {pair_id}")
-        else:
-            expected_epd = expected_openings.get(pair_id)
-            if expected_epd is None:
-                raise ResumeError(f"Pair {pair_id} has no supplied source EPD")
-            observed_position = canonical_epd_identity(start_fen)
-            expected_position = canonical_epd_identity(expected_epd)
-            if observed_position != expected_position:
-                raise ResumeError(
-                    f"Game {gid} position differs from the pinned EPD after legal-EP normalization: "
-                    f"observed={observed_position!r} expected={expected_position!r}"
-                )
-            # State retains the immutable source EPD hash, not Fastchess's normalized FEN hash.
-            opening_sha = expected_opening_sha
+        expected_epd = expected_openings.get(pair_id)
+        if expected_epd is None:
+            raise ResumeError(f"Pair {pair_id} has no supplied source EPD")
+        observed_position = canonical_epd_identity(start_fen)
+        expected_position = canonical_epd_identity(expected_epd)
+        if observed_position != expected_position:
+            raise ResumeError(
+                f"Game {gid} position differs from the pinned EPD after legal-EP normalization: "
+                f"observed={observed_position!r} expected={expected_position!r}"
+            )
+        # State retains the immutable source EPD hash, not Fastchess's normalized FEN hash.
+        opening_sha = expected_opening_sha
         canonical_game_id = 2 * pair_id - 1 if color == "candidate_white" else 2 * pair_id
         legs.append({
             "pair_id": pair_id,
@@ -505,17 +505,10 @@ def parse_fastchess_batch(
         reason = aborted.get(gid, {}).get("reason")
         observed_fen = str(start.get("start_fen", ""))
         expected_opening_sha = identity["opening_order"][pair_id - 1]
-        if opening_epd_lines is None:
-            attempt_opening_sha = sha256_bytes(
-                source_epd_identity(observed_fen).encode("utf-8")
-            )
-            if attempt_opening_sha != expected_opening_sha:
-                raise ResumeError(f"Incomplete game {gid} did not use the pinned opening at pair {pair_id}")
-        else:
-            expected_epd = expected_openings.get(pair_id)
-            if expected_epd is None or canonical_epd_identity(observed_fen) != canonical_epd_identity(expected_epd):
-                raise ResumeError(f"Incomplete game {gid} position differs from its pinned source EPD")
-            attempt_opening_sha = expected_opening_sha
+        expected_epd = expected_openings.get(pair_id)
+        if expected_epd is None or canonical_epd_identity(observed_fen) != canonical_epd_identity(expected_epd):
+            raise ResumeError(f"Incomplete game {gid} position differs from its pinned source EPD")
+        attempt_opening_sha = expected_opening_sha
         attempts.append({
             "pair_id": pair_id, "candidate_color": color,
             "status": "aborted" if gid in aborted else "not_finished",
