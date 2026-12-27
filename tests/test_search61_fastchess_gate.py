@@ -250,6 +250,17 @@ class FastchessGateTests(unittest.TestCase):
                 self.assertTrue(calls)
                 self.assertTrue(all(any(k.arg == "operation_id" for k in call.keywords) for call in calls))
 
+    def test_fixed_time_runner_uses_stable_operation_identity(self):
+        tree = ast.parse(Path("tools/search61_fixed_time_runner.py").read_text(encoding="utf-8"))
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run_fastchess"
+        ]
+        self.assertTrue(calls)
+        self.assertTrue(all(any(k.arg == "operation_id" for k in call.keywords) for call in calls))
+
     def test_launchers_have_no_direct_popen_calls(self):
         paths = (
             Path("tools/benchmark_engine_ab.py"),

@@ -124,8 +124,10 @@ def _make_fixed_time_batch(
             or engine["options"] != [["Hash", "32"], ["OwnBook", "false"], ["Threads", "1"]]
         ):
             raise ResumeError("Fixed Time engine resources or UCI options changed")
+    operation_id = f"search61-fixed-time:{state['experiment_id']}:{batch_dir.name}"
     process = resume.run_fastchess(
-        binary, config, batch_dir, stop_after_finished=stop_after_finished,
+        binary, config, batch_dir, operation_id=operation_id,
+        stop_after_finished=stop_after_finished,
         timeout_seconds=1800,
     )
     parsed = resume.parse_fastchess_batch(
