@@ -598,6 +598,21 @@ function drawArrows() {
     } else {
       const selectMove = event => {
         event.stopPropagation();
+        // In play mode, a selectable study arrow must not steal a click on a
+        // legal destination square. Give the board move priority only when the
+        // pointer is actually inside that destination and the UCI is legal for
+        // the currently selected piece; clicks elsewhere on the arrow still
+        // open the study detail as before.
+        if (state.mode === "play" && state.selected &&
+            state.legalMoves.some(candidate => candidate.uci === move.uci)) {
+          const destination = $("sq-" + move.to);
+          const rect = destination && destination.getBoundingClientRect();
+          if (rect && event.clientX >= rect.left && event.clientX <= rect.right &&
+              event.clientY >= rect.top && event.clientY <= rect.bottom) {
+            void playMove(move.uci);
+            return;
+          }
+        }
         showMove(move.uci);
       };
       const hitPath = document.createElementNS(ns, "path");
