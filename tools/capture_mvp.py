@@ -3214,14 +3214,18 @@ def main():
                 const square=target&&target.closest?target.closest('[data-square]'):null;
                 const arrow=target&&target.closest?target.closest('[data-uci]'):null;
                 const snap=window.__PYCHESS_TEST__.snapshot();
-                const destination=snap.selected ? null : null;
+                const uci=arrow&&arrow.dataset.uci;
+                const destination=uci?document.getElementById('sq-'+uci.slice(2,4)):null;
+                const rect=destination&&destination.getBoundingClientRect();
+                const insideDestination=!!(rect&&event.clientX>=rect.left&&event.clientX<=rect.right&&
+                  event.clientY>=rect.top&&event.clientY<=rect.bottom);
                 return {
                   type:event.type, pointerType:event.pointerType||null,
                   targetTag:target&&target.tagName, targetId:target&&target.id,
                   targetClass:target&&target.getAttribute('class'),
                   square:square&&square.dataset.square,
-                  uci:arrow&&arrow.dataset.uci,
-                  clientX:event.clientX, clientY:event.clientY,
+                  uci, clientX:event.clientX, clientY:event.clientY,
+                  insideDestination,
                   selected:snap.selected, mode:snap.mode,
                   studyAnalysisEnabled:snap.studyAnalysisEnabled,
                   legalMoves:snap.legalMoves
