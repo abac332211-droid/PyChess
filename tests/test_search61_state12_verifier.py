@@ -269,7 +269,7 @@ class State12VerifierTests(unittest.TestCase):
             _fixture(root)
             report = verify_state12(root, classification="derived")
             statuses = {item["status"] for item in report["checks"]}
-            self.assertNotIn("FAIL", statuses)
+            self.assertNotIn("FAIL", statuses, json.dumps(report, ensure_ascii=False, indent=2))
             self.assertFalse(report["source_is_original"])
             self.assertEqual(report["source_classification"], "derived")
             self.assertIn("NOT TESTED", statuses)

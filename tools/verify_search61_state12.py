@@ -433,10 +433,12 @@ def verify_state12(
         identity = {}
     else:
         def check_identity():
-            for key in ("baseline_sha", "candidate_sha", "harness_sha"):
+            for key in (
+                "baseline_sha", "candidate_sha", "harness_sha",
+                "baseline_uci_blob_sha", "candidate_uci_blob_sha",
+            ):
                 _hex(identity.get(key), 40, key)
             for key in (
-                "baseline_uci_blob_sha", "candidate_uci_blob_sha",
                 "shared_uci_sha256", "fastchess_binary_sha256",
                 "opening_sha256", "opening_order_sha256",
             ):
