@@ -3043,6 +3043,17 @@ def main():
             mobile_page.evaluate("""uci => {
               const target = document.querySelector('#arrows .arrow-hit-path[data-uci="' + uci + '"]');
               const recorder = {pointerDown: [], pointerUp: [], click: []};
+              const originalFetch = window.fetch.bind(window);
+              window.__studyArrowProbe = {originalFetch, playRequests: []};
+              window.fetch = async (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                if (url === '/api/play') {
+                  window.__studyArrowProbe.playRequests.push({
+                    url, method: args[1]?.method || 'GET', body: args[1]?.body || null
+                  });
+                }
+                return originalFetch(...args);
+              };
               window.__arrowTouchTrace = recorder;
               window.__touchUci = uci;
               const describe = event => {
@@ -3078,6 +3089,7 @@ def main():
               mode:window.__PYCHESS_TEST__.snapshot().mode,
               studyAnalysisEnabled:window.__PYCHESS_TEST__.snapshot().studyAnalysisEnabled,
               history:window.__PYCHESS_TEST__.snapshot().history,
+              playRequests:window.__studyArrowProbe.playRequests.slice(),
               moveDetail:document.querySelector('#move-detail').innerText,
               moveDetailHeading:document.querySelector('#move-detail h2')?.innerText||null,
               hitPathCount:document.querySelectorAll('#arrows .arrow-hit-path').length,
@@ -3092,64 +3104,140 @@ def main():
             assert touch_diagnostics["mode"] == "play", touch_diagnostics
             assert touch_diagnostics["studyAnalysisEnabled"] is True, touch_diagnostics
             assert touch_diagnostics["history"] == [], touch_diagnostics
+            assert touch_diagnostics["playRequests"] == [], touch_diagnostics
             assert touch_diagnostics["trace"]["click"][-1]["uci"] == touch_uci, touch_diagnostics
             assert touch_diagnostics["trace"]["click"][-1]["targetClass"] == "arrow-hit-path", touch_diagnostics
             assert touch_diagnostics["pointerType"] == "touch", touch_diagnostics
+            mobile_page.evaluate("() => { window.fetch = window.__studyArrowProbe.originalFetch; }")
 
-            # Separate acceptance path: use a real legal destination that
-            # intersects its own hit stroke. The click must prioritize gameplay,
-            # send /api/play, and commit the returned human/engine move sequence.
-            mobile_page.evaluate(
-                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'play')",
-                START_FEN,
-            )
-            mobile_page.wait_for_function("""() => {
-              const s=window.__PYCHESS_TEST__.snapshot();
-              return s.fen==="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" &&
-                s.mode==='play' && s.studyAnalysisEnabled===true && s.selected===null;
-            }""", timeout=15000)
-            mobile_page.locator("#sq-e2").tap()
-            mobile_page.wait_for_function(
-                "() => document.querySelectorAll('#move-list .move-option').length >= 1",
-                timeout=120000,
-            )
-            wait_analysis(mobile_page)
+            # Reuse the exact same legal move whose study arrow was just opened.
+            # The arrow-path handler intentionally routes a click inside its legal
+            # destination to playMove, but opens details when tapped outside it.
+            # Scroll the destination into view before recomputing screen-space SVG
+            # geometry. The previous artifact contained a negative client-Y point
+            # (-4.79px), so Playwright's touch was outside the mobile viewport.
+            play_uci = touch_uci
+            play_destination = play_uci[2:4]
+            destination_locator = mobile_page.locator("#sq-" + play_destination)
+            destination_locator.scroll_into_view_if_needed()
+            play_destination_bounds = mobile_page.evaluate("""square => {
+              const element=document.getElementById('sq-' + square);
+              const rect=element.getBoundingClientRect();
+              return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,
+                width:rect.width,height:rect.height,
+                viewportWidth:window.innerWidth,viewportHeight:window.innerHeight,
+                scrollX:window.scrollX,scrollY:window.scrollY};
+            }""", play_destination)
             play_touch_diagnostics = mobile_page.evaluate(
                 "() => window.__buildTouchPlan('play-destination')"
             )
-            play_touch_plans = play_touch_diagnostics["plans"]
-            assert play_touch_plans, play_touch_diagnostics
-            play_touch_plan = play_touch_plans[0]
-            play_uci = play_touch_plan["uci"]
-            play_point = play_touch_plan["point"]
+            play_touch_plans = [
+                candidate for candidate in play_touch_diagnostics["plans"]
+                if candidate["uci"] == play_uci
+            ]
+            play_touch_plan = play_touch_plans[0] if play_touch_plans else None
+            play_point = play_touch_plan["point"] if play_touch_plan else None
+            play_touch_diagnostics["requiredMove"] = play_uci
+            play_touch_diagnostics["destinationBoundsAfterScroll"] = play_destination_bounds
+            play_touch_diagnostics["selectedPlan"] = play_touch_plan
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps({
+                    "phase":"geometry", "studyMove":touch_uci,
+                    "destination":play_destination, "diagnostics":play_touch_diagnostics
+                }, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            assert play_touch_plan is not None, play_touch_diagnostics
             assert play_touch_plan["legal"] is True, play_touch_plan
             assert play_touch_plan["hitPath"] is True, play_touch_plan
             assert play_touch_plan["visibleArrow"] is True, play_touch_plan
             assert play_point["ownDestinationMarginCssPx"] < -2, play_touch_plan
-
-            mobile_page.evaluate("""() => {
-              const originalFetch = window.fetch.bind(window);
-              window.__playTouchProbe = {
-                originalFetch, requestBody:null, response:null, error:null
+            assert 0 <= play_point["x"] < play_destination_bounds["viewportWidth"], {
+                "playPoint":play_point, "destinationBounds":play_destination_bounds
+            }
+            assert 0 <= play_point["y"] < play_destination_bounds["viewportHeight"], {
+                "playPoint":play_point, "destinationBounds":play_destination_bounds
+            }
+            before_play_tap = mobile_page.evaluate("""data => {
+              const s=window.__PYCHESS_TEST__.snapshot();
+              const destination=document.getElementById('sq-' + data.destination);
+              const rect=destination.getBoundingClientRect();
+              const x=data.point.x, y=data.point.y;
+              return {
+                snapshot:s,
+                destination:{id:destination.id,rect:{left:rect.left,top:rect.top,
+                  right:rect.right,bottom:rect.bottom}},
+                playPoint:{x,y,insideDestination:x>=rect.left&&x<=rect.right&&
+                  y>=rect.top&&y<=rect.bottom},
+                viewport:{width:window.innerWidth,height:window.innerHeight,
+                  scrollX:window.scrollX,scrollY:window.scrollY},
+                elementsAtPoint:document.elementsFromPoint(x,y).slice(0,6).map(el=>({
+                  tag:el.tagName,id:el.id,className:el.getAttribute('class'),
+                  uci:el.dataset.uci||null,square:el.dataset.square||null
+                }))
               };
-              window.__playTouchTrace = [];
-              const arrows = document.querySelector('#arrows');
-              for (const type of ['pointerdown','pointerup','click']) {
-                arrows.addEventListener(type, event => {
-                  const element=event.target&&event.target.closest
-                    ? event.target.closest('[data-uci]') : null;
-                  window.__playTouchTrace.push({
-                    type, pointerType:event.pointerType||null,
-                    uci:element&&element.dataset.uci,
-                    targetClass:element&&element.getAttribute('class'),
-                    clientX:event.clientX, clientY:event.clientY
-                  });
-                }, true);
+            }""", {"destination":play_destination,"point":play_point})
+            assert before_play_tap["snapshot"]["selected"] == play_uci[:2], before_play_tap
+            assert play_uci in before_play_tap["snapshot"]["legalMoves"], before_play_tap
+            assert before_play_tap["snapshot"]["mode"] == "play", before_play_tap
+            assert before_play_tap["snapshot"]["studyAnalysisEnabled"] is True, before_play_tap
+            assert before_play_tap["playPoint"]["insideDestination"] is True, before_play_tap
+
+            playwright_http_events = []
+            def record_play_request(request):
+                if request.url.split("?", 1)[0].endswith("/api/play"):
+                    playwright_http_events.append({
+                        "event":"request", "url":request.url, "method":request.method,
+                        "postData":request.post_data
+                    })
+            def record_play_response(response):
+                if response.url.split("?", 1)[0].endswith("/api/play"):
+                    playwright_http_events.append({
+                        "event":"response", "url":response.url, "status":response.status
+                    })
+            def record_play_request_failed(request):
+                if request.url.split("?", 1)[0].endswith("/api/play"):
+                    playwright_http_events.append({
+                        "event":"requestfailed", "url":request.url,
+                        "failure":request.failure
+                    })
+            mobile_page.on("request", record_play_request)
+            mobile_page.on("response", record_play_response)
+            mobile_page.on("requestfailed", record_play_request_failed)
+            mobile_page.evaluate("""() => {
+              const originalFetch=window.fetch.bind(window);
+              window.__playTouchProbe={
+                originalFetch, calls:[], requestBody:null, response:null, error:null
+              };
+              window.__playTouchTrace=[];
+              const describe=event=>{
+                const target=event.target;
+                const square=target&&target.closest?target.closest('[data-square]'):null;
+                const arrow=target&&target.closest?target.closest('[data-uci]'):null;
+                const snap=window.__PYCHESS_TEST__.snapshot();
+                const destination=snap.selected ? null : null;
+                return {
+                  type:event.type, pointerType:event.pointerType||null,
+                  targetTag:target&&target.tagName, targetId:target&&target.id,
+                  targetClass:target&&target.getAttribute('class'),
+                  square:square&&square.dataset.square,
+                  uci:arrow&&arrow.dataset.uci,
+                  clientX:event.clientX, clientY:event.clientY,
+                  selected:snap.selected, mode:snap.mode,
+                  studyAnalysisEnabled:snap.studyAnalysisEnabled,
+                  legalMoves:snap.legalMoves
+                };
+              };
+              for(const type of ['pointerdown','pointerup','click']) {
+                document.addEventListener(type,event=>{
+                  window.__playTouchTrace.push(describe(event));
+                },true);
               }
-              window.fetch = async (...args) => {
+              window.fetch=async (...args)=>{
                 const url=typeof args[0]==='string'?args[0]:args[0].url;
-                if (url==='/api/play') {
-                  window.__playTouchProbe.requestBody =
+                const method=args[1]?.method||'GET';
+                window.__playTouchProbe.calls.push({url,method});
+                if(url==='/api/play') {
+                  window.__playTouchProbe.requestBody=
                     typeof args[1]?.body==='string'?JSON.parse(args[1].body):null;
                   try {
                     const response=await originalFetch(...args);
@@ -3166,31 +3254,101 @@ def main():
               };
             }""")
             mobile_page.touchscreen.tap(play_point["x"], play_point["y"])
-            mobile_page.wait_for_function("""() => {
-              const p=window.__playTouchProbe;
-              return p.response!==null || p.error!==null;
-            }""", timeout=60000)
-            play_touch_result = mobile_page.evaluate("""() => ({
-              probe: {
+            after_play_tap = mobile_page.evaluate("""() => ({
+              probe:{calls:window.__playTouchProbe.calls.slice(),
                 requestBody:window.__playTouchProbe.requestBody,
                 response:window.__playTouchProbe.response,
-                error:window.__playTouchProbe.error
-              },
-              trace:window.__playTouchTrace,
+                error:window.__playTouchProbe.error},
+              trace:window.__playTouchTrace.slice(),
+              snapshot:window.__PYCHESS_TEST__.snapshot(),
+              viewport:{width:window.innerWidth,height:window.innerHeight,
+                scrollX:window.scrollX,scrollY:window.scrollY}
+            })""")
+            play_touch_artifact = {
+                "phase":"after_touch_before_wait", "uci":play_uci,
+                "destination":play_destination, "touchPoint":play_point,
+                "destinationBounds":play_destination_bounds,
+                "before":before_play_tap, "afterTap":after_play_tap,
+                "playwrightHttpEvents":list(playwright_http_events)
+            }
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps(play_touch_artifact, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            mobile_page.screenshot(path=str(ARTIFACTS / "mobile-touch-play-after-tap.png"))
+            try:
+                mobile_page.wait_for_function("""() => {
+                  const p=window.__playTouchProbe;
+                  return p.response!==null || p.error!==null;
+                }""", timeout=60000)
+            except Exception as exc:
+                failed_diagnostics = mobile_page.evaluate("""() => ({
+                  probe:{calls:window.__playTouchProbe.calls.slice(),
+                    requestBody:window.__playTouchProbe.requestBody,
+                    response:window.__playTouchProbe.response,
+                    error:window.__playTouchProbe.error},
+                  trace:window.__playTouchTrace.slice(),
+                  snapshot:window.__PYCHESS_TEST__.snapshot(),
+                  status:document.querySelector('#status')?.textContent||null,
+                  busy:document.querySelector('#busy')?.textContent||null
+                })""")
+                play_touch_artifact.update({
+                    "phase":"response_wait_failed", "waitError":repr(exc),
+                    "afterFailure":failed_diagnostics,
+                    "playwrightHttpEvents":list(playwright_http_events)
+                })
+                (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                    json.dumps(play_touch_artifact, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                mobile_page.screenshot(path=str(ARTIFACTS / "mobile-touch-play-timeout.png"))
+                raise AssertionError(
+                    "Touch on the legal destination did not produce an /api/play "
+                    "response/error; diagnostics=" + json.dumps(play_touch_artifact, ensure_ascii=False)
+                ) from exc
+            mobile_page.wait_for_function("""() => {
+              const p=window.__playTouchProbe, s=window.__PYCHESS_TEST__.snapshot();
+              return p.response && p.response.body &&
+                s.history.length===p.response.body.history.length &&
+                JSON.stringify(s.history)===JSON.stringify(p.response.body.history) &&
+                s.fen===p.response.body.fen;
+            }""", timeout=15000)
+            play_touch_result = mobile_page.evaluate("""() => ({
+              probe:{calls:window.__playTouchProbe.calls.slice(),
+                requestBody:window.__playTouchProbe.requestBody,
+                response:window.__playTouchProbe.response,
+                error:window.__playTouchProbe.error},
+              trace:window.__playTouchTrace.slice(),
               snapshot:window.__PYCHESS_TEST__.snapshot()
             })""")
             play_body = play_touch_result["probe"]["response"]["body"]
-            assert play_touch_result["probe"]["response"]["status"] == 200, play_touch_result
-            assert play_body["humanMove"] == play_uci, play_touch_result
-            assert play_body.get("engineMove"), play_touch_result
-            assert play_body["history"] == [play_uci, play_body["engineMove"]], play_touch_result
-            assert play_touch_result["snapshot"]["history"] == play_body["history"], play_touch_result
-            assert play_touch_result["snapshot"]["fen"] == play_body["fen"], play_touch_result
-            assert play_touch_result["snapshot"]["mode"] == "play", play_touch_result
-            assert play_touch_result["snapshot"]["studyAnalysisEnabled"] is True, play_touch_result
-            assert play_touch_result["trace"][-1]["type"] == "click", play_touch_result
-            assert play_touch_result["trace"][-1]["uci"] == play_uci, play_touch_result
-            assert play_touch_result["trace"][-1]["targetClass"] == "arrow-hit-path", play_touch_result
+            click_events = [event for event in play_touch_result["trace"] if event["type"] == "click"]
+            touch_pointer_events = [event for event in play_touch_result["trace"]
+                                    if event["type"] == "pointerdown" and event["pointerType"] == "touch"]
+            play_click = click_events[-1] if click_events else None
+            play_touch_artifact.update({
+                "phase":"completed", "result":play_touch_result,
+                "playwrightHttpEvents":list(playwright_http_events)
+            })
+            (ARTIFACTS / "mobile-touch-play-diagnostics.json").write_text(
+                json.dumps(play_touch_artifact, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            assert play_touch_result["probe"]["response"]["status"] == 200, play_touch_artifact
+            assert play_body["humanMove"] == play_uci, play_touch_artifact
+            assert play_body.get("engineMove"), play_touch_artifact
+            assert play_body["history"] == [play_uci, play_body["engineMove"]], play_touch_artifact
+            assert play_touch_result["snapshot"]["history"] == play_body["history"], play_touch_artifact
+            assert play_touch_result["snapshot"]["fen"] == play_body["fen"], play_touch_artifact
+            assert play_touch_result["snapshot"]["mode"] == "play", play_touch_artifact
+            assert play_touch_result["snapshot"]["studyAnalysisEnabled"] is True, play_touch_artifact
+            assert play_click is not None and play_click["uci"] == play_uci, play_touch_artifact
+            assert play_click["insideDestination"] is True, play_touch_artifact
+            assert play_click["targetClass"] == "arrow-hit-path", play_touch_artifact
+            assert touch_pointer_events, play_touch_artifact
+            assert any(event["event"] == "request" for event in playwright_http_events), play_touch_artifact
+            assert any(event["event"] == "response" and event["status"] == 200
+                       for event in playwright_http_events), play_touch_artifact
             mobile_page.evaluate("() => { window.fetch = window.__playTouchProbe.originalFetch; }")
 
             evidence["mobile_touch_tap_study_detail"] = {
