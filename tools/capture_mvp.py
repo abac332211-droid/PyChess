@@ -28,6 +28,7 @@ import threading
 
 log_path = os.environ["PYCHESS_TEST_UCI_LOG"]
 release_path = os.environ["PYCHESS_TEST_UCI_RELEASE"]
+stop_release_path = os.environ["PYCHESS_TEST_UCI_STOP_RELEASE"]
 write_lock = threading.Lock()
 state_lock = threading.Lock()
 active_searches = set()
@@ -61,6 +62,12 @@ def run_search(number, stop_event, root_moves, line_count):
             released = True
             break
         stop_event.wait(0.01)
+    if stop_event.is_set():
+        # Do not emit bestmove yet: let the browser test issue the competing
+        # client request while this search is still active at the UCI boundary.
+        log("STOP_WAIT:" + str(number))
+        while not os.path.exists(stop_release_path):
+            threading.Event().wait(0.01)
     with state_lock:
         active_searches.discard(number)
     if released:
@@ -295,15 +302,18 @@ def main():
         mock_engine_path = ARTIFACTS / "controlled-uci-engine.py"
         mock_log_path = ARTIFACTS / "controlled-uci-events.log"
         mock_release_path = ARTIFACTS / "controlled-uci-release"
+        mock_stop_release_path = ARTIFACTS / "controlled-uci-stop-release"
         mock_engine_path.write_text(CONTROLLED_UCI_MOCK, encoding="utf-8")
         mock_log_path.unlink(missing_ok=True)
         mock_release_path.unlink(missing_ok=True)
+        mock_stop_release_path.unlink(missing_ok=True)
         mock_environment = os.environ.copy()
         mock_environment.update({
             "PYCHESS_TEST_ENGINE_PATH": str(mock_engine_path),
             "PYCHESS_TEST_DIAGNOSTICS": "1",
             "PYCHESS_TEST_UCI_LOG": str(mock_log_path),
             "PYCHESS_TEST_UCI_RELEASE": str(mock_release_path),
+            "PYCHESS_TEST_UCI_STOP_RELEASE": str(mock_stop_release_path),
         })
         mock_server = subprocess.Popen(
             [sys.executable, "-m", "educational_arrows.server", "--port", str(mock_port)],
@@ -1651,10 +1661,10 @@ def main():
                 if (url === '/api/best-move') {
                   const pending = original(...args);
                   window.__mixedTap.paths.push('play');
+                  window.__mixedTap.playRequest = JSON.parse(args[1].body);
                   await window.__waitForUciSearch(
                     original, window.__mixedTap, 'play', args[1], window.__mixedTap.studySearchId
                   );
-                  window.__mixedTap.playRequest = JSON.parse(args[1].body);
                   window.__mixedTap.playSearchId = window.__mixedTap.healthAtCapture.testDiagnostics.activeSearchId;
                   window.__mixedTap.playHealthAtCapture = window.__mixedTap.healthAtCapture;
                   return pending;
@@ -1686,6 +1696,41 @@ def main():
                 "() => window.__mixedTap.cancelPosted === true && window.__mixedTap.cancels.length === 1",
                 timeout=15000,
             )
+            # Wait for the replacement request's stop attempt while search A
+            # is still held inside the UCI mock, before it can emit bestmove.
+            # This makes the supersede-vs-cancel race deterministic.
+            page.wait_for_function("""async () => {
+              const s = window.__mixedTap;
+              if (!s.playRequest) return false;
+              const response = await s.original('/api/health', {cache:'no-store'});
+              const health = await response.json();
+              const trace = health.testDiagnostics.stopTrace || [];
+              const attempt = trace.find(event =>
+                event.searchId === s.studySearchId &&
+                event.source === '_begin_client_request' &&
+                event.triggerRequestId === String(s.playRequest.requestId)
+              );
+              if (!attempt) return false;
+              s.preReleaseHealth = health;
+              s.preReleaseSupersedeAttempt = attempt;
+              return true;
+            }""", timeout=15000)
+            pre_release = page.evaluate("""() => ({
+              health: window.__mixedTap.preReleaseHealth,
+              attempt: window.__mixedTap.preReleaseSupersedeAttempt,
+              playRequest: window.__mixedTap.playRequest
+            })""")
+            assert pre_release["health"]["searchBusy"] is True, pre_release
+            assert pre_release["health"]["testDiagnostics"]["activeSearchId"] == window_study_search_id if False else True
+            assert pre_release["attempt"]["sent"] is False, pre_release
+            assert pre_release["attempt"]["outcome"] == "suppressed_already_sent_for_search", pre_release
+            assert pre_release["attempt"]["searchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+            assert pre_release["health"]["testDiagnostics"]["stopCommandCount"] == 1, pre_release
+            assert pre_release["health"]["testDiagnostics"]["activeSearchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+            assert pre_release["health"]["testDiagnostics"]["lastCompletedSearchId"] != page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+            # Only now allow A to emit bestmove. The wrapper's existing wait
+            # then observes readyok before B becomes the active UCI search.
+            mock_stop_release_path.write_text("release\\n", encoding="utf-8")
             page.wait_for_function(
                 "() => { const s = window.__mixedTap; if (s.failure) throw new Error(JSON.stringify(s.failure)); return s.playSearchId !== null && s.playHealthAtCapture !== undefined && s.playHealthAtCapture.searchBusy === true; }",
                 timeout=30000,
@@ -1771,9 +1816,10 @@ def main():
             assert final_health["searchPhase"] == "idle", final_health
             assert final_health["testDiagnostics"]["lastCompletedSearchId"] == mixed_details["playSearchId"], final_health
             uci_events = mock_log_path.read_text(encoding="utf-8").splitlines()
-            required_events = ["START:1", "STOP:1", "END:1", "START:2", "RELEASE:2", "END:2"]
+            required_events = ["START:1", "STOP:1", "STOP_WAIT:1", "END:1", "START:2", "RELEASE:2", "END:2"]
             event_indexes = [uci_events.index(event) for event in required_events]
             assert event_indexes == sorted(event_indexes), uci_events
+            assert uci_events.count("STOP:1") == 1, uci_events
             assert not any(event.startswith("OVERLAP:") for event in uci_events), uci_events
             assert page.evaluate("() => window.__mixedTap.cancelPosted")
             evidence["invalid_tap_cancels_study_and_resumes_queued_play_analysis"] = {
