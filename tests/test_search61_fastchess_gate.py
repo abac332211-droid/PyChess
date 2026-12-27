@@ -36,7 +36,7 @@ class FastchessGateTests(unittest.TestCase):
             [sys.executable, "-c", f"import time; time.sleep({seconds})"],
             cwd=self.root,
             output_dir=output_dir,
-            operation_id=operation_id or f'gate-test:{output_dir.name}',
+            operation_id=operation_id or f'gate-test:{Path(output_dir).resolve()}',
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -74,7 +74,7 @@ class FastchessGateTests(unittest.TestCase):
                 [str(self.root / "missing-fastchess-binary")],
                 cwd=self.root,
                 output_dir=output,
-                operation_id="gate-test:spawn-failure",
+                operation_id=f"gate-test:spawn-failure:{self.root.resolve()}",
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -99,25 +99,24 @@ class FastchessGateTests(unittest.TestCase):
         second = self.root / "second-operation-dir"
         first.mkdir()
         second.mkdir()
-        with self._launch(first, operation_id="search61:exp-1:batch-0001") as process:
+        stable_id = f"search61:{self.root.resolve()}:exp-1:batch-0001"
+        with self._launch(first, operation_id=stable_id) as process:
             self.assertEqual(process.wait(timeout=5), 0)
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "991101"}):
             with self.assertRaises(FastchessGateError):
-                with self._launch(
-                    second, operation_id="search61:exp-1:batch-0001"
-                ):
+                with self._launch(second, operation_id=stable_id):
                     self.fail("same stable operation must be rejected even with a new Run ID/output path")
-
     def test_new_stable_operation_id_allows_an_authorized_next_batch(self):
         first = self.root / "batch-one"
         second = self.root / "batch-two"
         first.mkdir()
         second.mkdir()
-        with self._launch(first, operation_id="search61:exp-1:batch-0001") as process:
+        first_id = f"search61:{self.root.resolve()}:exp-1:batch-0001"
+        second_id = f"search61:{self.root.resolve()}:exp-1:batch-0002"
+        with self._launch(first, operation_id=first_id) as process:
             self.assertEqual(process.wait(timeout=5), 0)
-        with self._launch(second, operation_id="search61:exp-1:batch-0002") as process:
+        with self._launch(second, operation_id=second_id) as process:
             self.assertEqual(process.wait(timeout=5), 0)
-
     def test_symlink_in_parent_path_is_rejected(self):
         real_parent = self.root / "real-parent"
         real_parent.mkdir()
@@ -129,7 +128,7 @@ class FastchessGateTests(unittest.TestCase):
             output = self.root / "symlink-parent-output"
             output.mkdir()
             with self.assertRaises(FastchessGateError):
-                with self._launch(output, operation_id="symlink-parent"):
+                with self._launch(output, operation_id=f"symlink-parent:{self.root.resolve()}"):
                     self.fail("symlink in parent component must be rejected")
 
     def test_github_rerun_attempt_is_rejected_before_spawn(self):
@@ -156,6 +155,7 @@ class FastchessGateTests(unittest.TestCase):
         output.mkdir()
         child_pid_file = self.root / "child.pid"
         root = str(Path.cwd())
+        operation_id = f"gate-test:orphan-child:{self.root.resolve()}"
         script = (
             "import os,sys,subprocess\n"
             "from pathlib import Path\n"
@@ -164,7 +164,7 @@ class FastchessGateTests(unittest.TestCase):
             f"out=Path({str(output)!r})\n"
             f"pidfile=Path({str(child_pid_file)!r})\n"
             "with launch_fastchess([sys.executable,'-c','import time; time.sleep(1.5)'], "
-            "cwd=root, output_dir=out, operation_id='gate-test:orphan-child', stdout=subprocess.DEVNULL, "
+            f"cwd=root, output_dir=out, operation_id={operation_id!r}, stdout=subprocess.DEVNULL, "
             "stderr=subprocess.DEVNULL, text=True, env=dict(os.environ)) as child:\n"
             "    pidfile.write_text(str(child.pid))\n"
             "    os._exit(0)\n"
