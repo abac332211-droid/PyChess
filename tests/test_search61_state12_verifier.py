@@ -562,13 +562,27 @@ class State12VerifierTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "events.chain.ndjson"
             records = _test_chain_records([{"kind": "first"}, {"kind": "second"}])
-            records[1]["previous_sha256"] = "f" * 64
+            records[1] = _event_record(2, "f" * 64, records[1]["event"])
             path.write_text(
                 "\n".join(json.dumps(item, sort_keys=True) for item in records) + "\n",
                 encoding="utf-8",
             )
             state = {"event_chain_count": 2, "event_chain_tip": records[-1]["sha256"]}
             with self.assertRaisesRegex(ValueError, "hash/link mismatch"):
+                _verify_event_chain(path, state)
+
+
+    def test_event_chain_rejects_exact_duplicate_record(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.chain.ndjson"
+            record = _test_chain_records([{"kind": "batch_committed"}])[0]
+            path.write_text(
+                json.dumps(record, sort_keys=True) + "\\n"
+                + json.dumps(record, sort_keys=True) + "\\n",
+                encoding="utf-8",
+            )
+            state = {"event_chain_count": 2, "event_chain_tip": record["sha256"]}
+            with self.assertRaisesRegex(ValueError, "sequence"):
                 _verify_event_chain(path, state)
 
     def test_state_ledger_rejects_pair_not_present_in_committed_events(self):

@@ -167,7 +167,7 @@ class Searcher:
         with self.stop_reason_lock:
             if self.stop_reason is None and not self.search_returned:
                 self.stop_reason = reason
-            if superseded:
+            if superseded and not self.search_returned:
                 self.superseded = True
             if not self.search_returned:
                 self._abort = True

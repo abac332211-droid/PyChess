@@ -49,6 +49,18 @@ from tools.search61_resume_runner import (
 )
 from tools import benchmark_engine_ab as bench
 from tools.search61_fastchess_gate import launch_fastchess
+from tools.search61_position_identity import canonical_epd_identity
+
+
+def _validate_crash_probe_opening(start_fen: str, source_epd: str) -> None:
+    """Reject a crash-probe game that does not replay the exact legal source position."""
+    try:
+        observed = canonical_epd_identity(start_fen)
+        expected = canonical_epd_identity(source_epd)
+    except ValueError as exc:
+        raise ResumeError(f"Crash-probe opening contains an invalid FEN/EPD: {exc}") from exc
+    if observed != expected:
+        raise ResumeError("Crash-probe game start FEN differs from its pinned source EPD")
 
 
 def _expect_reject(label: str, operation) -> dict[str, Any]:
@@ -171,6 +183,10 @@ def _real_interrupt_during_second_leg(
         raise ResumeError("Fastchess did not report interrupted tournament termination")
     if started[0].get("white") != "PyChess-baseline" or started[0].get("black") != "PyChess-candidate":
         raise ResumeError("Interrupted game was not the missing Candidate-Black leg")
+    source_lines = [line.strip() for line in opening_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(source_lines) != 1:
+        raise ResumeError("Crash-probe must use exactly one pinned source opening")
+    _validate_crash_probe_opening(started[0].get("start_fen", ""), source_lines[0])
     return {
         "run_id": str(run_id),
         "returncode": returncode,

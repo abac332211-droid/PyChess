@@ -478,7 +478,7 @@ class TestUCIConcurrency(unittest.TestCase):
             stopper = threading.Thread(
                 target=stop_active_search,
                 args=(engine,),
-                kwargs={"superseded": False, "reason": "external_stop"},
+                kwargs={"superseded": True, "reason": "external_stop"},
                 daemon=True,
             )
             stopper.start()
@@ -490,6 +490,7 @@ class TestUCIConcurrency(unittest.TestCase):
 
         self.assertEqual(searcher.stop_reason, "natural_completion")
         self.assertFalse(searcher._abort)
+        self.assertFalse(searcher.superseded)
         self.assertTrue(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
 
     def test_node_limit_wins_when_node_and_time_limits_become_due_together(self):

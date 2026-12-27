@@ -16,6 +16,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools import benchmark_engine_ab as bench
+
+
+def _recovery_opening_matches(start_fen: str, source_epd: str) -> bool:
+    """Compare recovery positions under the same legal en-passant identity policy."""
+    return orches._canonical_opening_fen(start_fen) == orches._canonical_opening_fen(source_epd)
 from tools import search61_multibatch_orchestrator as orches
 from tools import search61_resume_runner as resume
 from tools.search61_resource_policy import ResourcePolicyError, validate_fastchess_config
@@ -210,7 +215,7 @@ def recover(
         pair_id = item["pair_id"]
         observed = orches._canonical_opening_fen(item["start_fen"])
         expected = orches._canonical_opening_fen(original_order[pair_id - 1])
-        if observed != expected:
+        if not _recovery_opening_matches(item["start_fen"], original_order[pair_id - 1]):
             raise resume.ResumeError(f"Opening mismatch after strict EP normalization at pair {pair_id}")
         if pair_id in normalized_by_pair and normalized_by_pair[pair_id] != observed:
             raise resume.ResumeError(f"Candidate color games used different openings at pair {pair_id}")

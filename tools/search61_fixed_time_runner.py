@@ -130,13 +130,29 @@ def _make_fixed_time_batch(
         stop_after_finished=stop_after_finished,
         timeout_seconds=1800,
     )
-    parsed = resume.parse_fastchess_batch(
+    parsed = _parse_fixed_time_batch(
+        batch_dir, state, opening_file,
+        pair_override=pair_override,
+        expected_candidate_color=expected_candidate_color,
+    )
+    return process, parsed
+
+
+def _parse_fixed_time_batch(
+    batch_dir: Path,
+    state: dict[str, Any],
+    opening_file: Path,
+    *,
+    pair_override: int | None = None,
+    expected_candidate_color: str | None = None,
+) -> dict[str, Any]:
+    """Run the shared canonical FEN/EPD parser on a Fixed-Time batch."""
+    return resume.parse_fastchess_batch(
         batch_dir, state["identity"],
         pair_override=pair_override,
         expected_candidate_color=expected_candidate_color,
-        opening_epd_lines=opening_file.read_text(encoding="utf-8").splitlines(),
+        opening_epd_lines=Path(opening_file).read_text(encoding="utf-8").splitlines(),
     )
-    return process, parsed
 
 
 def _open_worktrees(identity: dict[str, Any], worktree_root: Path) -> tuple[Path, Path, dict[str, Any], list[Path]]:
