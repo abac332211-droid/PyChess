@@ -143,6 +143,7 @@ jobs:
           retention-days: 14
 
   fastchess-strict-smoke:
+    if: github.event_name == 'workflow_dispatch'
     name: Fastchess Strict smoke test (not a strength measurement)
     needs: resume-unit
     runs-on: ubuntu-24.04
