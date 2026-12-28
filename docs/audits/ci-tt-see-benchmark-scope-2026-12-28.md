@@ -175,3 +175,23 @@ The targeted unit tests exercise only the pure authorization decision and do not
 This change modifies the authorization gate for performance measurements. It must not be merged using the exceptional no-independent-review path in Issue #80, which explicitly excludes changes to authorization sources and governance controls. Independent review and normal applicable governance approval remain required.
 
 The earlier run on head `c5630367d19afa205135fd9591304312871d61ee` proves only the documentation-PR skip behavior of that earlier implementation. It is not CI evidence for this amended implementation.
+
+
+## Addendum 2 — Guard against unauthorized workflow re-runs
+
+GitHub documents that `github.actor` identifies the original workflow actor and that reruns continue to use that actor's privileges even if `github.triggering_actor` differs. The authorization helper now requires **both** identities to equal `github.repository_owner`.
+
+The workflow exports both values:
+- `INITIAL_ACTOR: ${{ github.actor }}`
+- `TRIGGERING_ACTOR: ${{ github.triggering_actor }}`
+
+The helper rejects:
+- a non-owner initial actor;
+- a non-owner re-run initiator, even when the initial actor was the owner;
+- an owner re-running a workflow whose original actor was not the owner.
+
+The committed unit-test module now contains 15 test cases, including both re-run identity directions. These tests validate only the pure authorization decision and do not call any benchmark.
+
+**Source basis:** GitHub Actions contexts reference, `github.actor` / `github.triggering_actor` properties: https://docs.github.com/en/actions/reference/workflows-and-actions/contexts
+
+**Verification state:** the code and unit tests are committed on the isolated PR branch; GitHub Actions validation on the amended HEAD is pending. The earlier successful CI run belongs to the earlier HEAD and must not be reused as proof for this amendment.
