@@ -1,0 +1,124 @@
+name: authorized-performance-benchmarks
+
+# Sole manual entry point for TT/SEE and Search-depth measurements.
+# The job is main-only, defaults to DENY, and pins execution to the selected main SHA.
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Explicitly authorize one performance-measurement family.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_PERFORMANCE_BENCHMARKS
+        default: DENY
+      scope:
+        description: Select exactly one measurement family.
+        required: true
+        type: choice
+        options:
+          - NONE
+          - TT_SEE
+          - SEARCH_DEPTH
+        default: NONE
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pychess-authorized-performance-benchmarks
+  cancel-in-progress: false
+
+jobs:
+  authorized-performance:
+    if: ${{ github.ref == 'refs/heads/main' && inputs.authorization == 'I_AUTHORIZE_PERFORMANCE_BENCHMARKS' && inputs.scope != 'NONE' }}
+    name: Explicitly authorized performance measurements
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out the exact authorized main commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Install pinned test dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+
+      - name: Verify exact main commit identity
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
+      - name: TT-history measurement
+        if: inputs.scope == 'TT_SEE'
+        env:
+          PYCHESS_EVENT_SHA: ${{ github.sha }}
+          PYCHESS_CHECKED_OUT_SHA: ${{ github.sha }}
+          PYCHESS_TESTED_REF_KIND: main-workflow-dispatch
+          PYCHESS_PR_METADATA_SOURCE: none
+        run: python tools/benchmark_tt_history.py
+
+      - name: SEE ordering measurement
+        if: inputs.scope == 'TT_SEE'
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: python tools/benchmark_see_ordering.py
+
+      - name: Prepare Search-depth artifacts
+        if: inputs.scope == 'SEARCH_DEPTH'
+        run: mkdir -p artifacts
+
+      - name: Quiescence microbenchmark
+        if: inputs.scope == 'SEARCH_DEPTH'
+        run: |
+          python tools/benchmark_quiescence_ab.py --repetitions 7 --output artifacts/quiescence-ab-benchmark.json
+
+      - name: Quiescence generation A/B
+        if: inputs.scope == 'SEARCH_DEPTH'
+        run: |
+          python tools/benchmark_quiescence_generation_ab.py \
+            --depth 5 \
+            --repetitions 3 \
+            --timeout-seconds 90 \
+            --hash-mb 32 \
+            --output artifacts/quiescence-generation-ab.json
+
+      - name: Full-search A/B, sequential depth runs
+        if: inputs.scope == 'SEARCH_DEPTH'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for specification in "5 120" "6 120" "7 600" "8 1200"; do
+            read -r depth timeout_seconds <<< "$specification"
+            python tools/benchmark_quiescence_full_search_ab.py \
+              --depths "$depth" \
+              --repetitions 3 \
+              --timeout-seconds "$timeout_seconds" \
+              --hash-mb 32 \
+              --warmup-depth 2 \
+              --fail-on-incomplete \
+              --output "artifacts/full-search-depth-$depth.json"
+          done
+
+      - name: Upload Search-depth reports
+        if: always() && inputs.scope == 'SEARCH_DEPTH'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pychess-authorized-search-depth-${{ github.sha }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
