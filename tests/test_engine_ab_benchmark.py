@@ -473,6 +473,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertTrue(any("aborted game" in error for error in result["validation_errors"]))
             self.assertTrue(any("missing or empty" in error for error in result["validation_errors"]))
             self.assertEqual(result["games_cancelled"], 1)
+            self.assertEqual(result["cancelled_event_count"], 1)
             self.assertEqual(result["cancelled_game_ids"], [99])
             self.assertEqual(result["games_incomplete"], 0)
             self.assertEqual(result["games_not_started"], 0)
