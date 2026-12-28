@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.os.Build;
+import android.os.SystemClock;
 import android.security.NetworkSecurityPolicy;
 import android.webkit.WebView;
 import android.webkit.WebViewRenderProcess;
@@ -395,10 +396,21 @@ public final class MainActivitySmokeTest {
             WebView firstWebView = retainedWebView.get();
             assertNotNull("Initial WebView reference was lost", firstWebView);
 
+            long rendererTerminationRequestedAt = SystemClock.elapsedRealtime();
             assertTrue("Could not terminate the first WebView renderer",
                 terminateActiveRenderer(scenario));
-            assertTrue("Replacement WebView did not load after renderer termination",
-                awaitRendererRecovery(scenario, firstWebView, 60, TimeUnit.SECONDS));
+            long rendererTerminateCallReturnedAt = SystemClock.elapsedRealtime();
+            System.out.println("ANDROID_RENDERER_TEST first-terminate-requested="
+                    + rendererTerminationRequestedAt
+                    + " first-terminate-call-returned=" + rendererTerminateCallReturnedAt
+                    + " callDurationMs=" + (rendererTerminateCallReturnedAt - rendererTerminationRequestedAt));
+            AtomicReference<String> recoveryDiagnostics = new AtomicReference<>("no recovery snapshot");
+            boolean recovered = awaitRendererRecovery(scenario, firstWebView, recoveryDiagnostics);
+            assertTrue("Replacement WebView did not load within the Activity recovery deadline; "
+                    + "terminateRequestedAt=" + rendererTerminationRequestedAt
+                    + " terminateCallReturnedAt=" + rendererTerminateCallReturnedAt
+                    + " diagnostics=(" + recoveryDiagnostics.get() + ")",
+                recovered);
 
             WebView replacementWebView = getActiveWebView(scenario);
             assertNotNull("Renderer recovery did not install a replacement WebView",
@@ -407,10 +419,27 @@ public final class MainActivitySmokeTest {
                 firstWebView, replacementWebView);
             assertNull("Failed WebView remained attached after renderer death",
                 firstWebView.getParent());
+            scenario.onActivity(recoveredActivity -> {
+                assertEquals("The replacement must finish the local application URL",
+                    "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/",
+                    recoveredActivity.getCurrentPageUrl());
+                assertTrue("Replacement WebView did not report a completed local page load: "
+                        + describeActivity(recoveredActivity),
+                    recoveredActivity.isPageLoaded());
+                assertTrue("Replacement WebView is not attached to the Activity root: "
+                        + describeActivity(recoveredActivity),
+                    replacementWebView.getParent() != null);
+                assertTrue("Recovery completion occurred after its production deadline: "
+                        + describeActivity(recoveredActivity),
+                    recoveredActivity.getRendererRecoveryCompletedAtElapsedRealtime() > 0L
+                    && recoveredActivity.getRendererRecoveryCompletedAtElapsedRealtime()
+                        <= recoveredActivity.getRendererRecoveryDeadlineElapsedRealtime());
+            });
 
             assertTrue("Could not terminate the replacement WebView renderer",
                 terminateActiveRenderer(scenario));
-            assertTrue("Second renderer death did not reach the bounded failure state",
+            assertTrue("Second renderer death did not reach the bounded failure state ("
+                    + describeScenario(scenario) + ")",
                 awaitRendererFailure(scenario, 30, TimeUnit.SECONDS));
             assertEquals("The app must not retry beyond its single recovery attempt",
                 1, getRendererRestartCount(scenario));
@@ -479,26 +508,62 @@ public final class MainActivitySmokeTest {
     private static boolean awaitRendererRecovery(
             ActivityScenario<MainActivity> scenario,
             WebView previousView,
-            long timeout,
-            TimeUnit unit
+            AtomicReference<String> diagnostics
     ) throws InterruptedException {
-        long deadline = System.nanoTime() + unit.toNanos(timeout);
-        while (System.nanoTime() < deadline) {
+        // Follow the app-owned timer, which starts when the replacement is attached.
+        // A test-only setup watchdog covers delay before the callback creates the view.
+        long testWaitStartedAt = SystemClock.elapsedRealtime();
+        long setupWatchdogMs = MainActivity.RENDERER_RECOVERY_TIMEOUT_MS;
+        long schedulerGraceMs = 5_000L;
+        while (true) {
             AtomicReference<Boolean> recovered = new AtomicReference<>(false);
+            AtomicReference<Boolean> failed = new AtomicReference<>(false);
+            AtomicReference<Long> rendererGoneAt = new AtomicReference<>(0L);
+            AtomicReference<Long> recoveryDeadline = new AtomicReference<>(0L);
+            AtomicReference<Long> now = new AtomicReference<>(0L);
             scenario.onActivity(activity -> {
                 WebView current = activity.getGameWebView();
+                long completedAt = activity.getRendererRecoveryCompletedAtElapsedRealtime();
+                long deadlineAt = activity.getRendererRecoveryDeadlineElapsedRealtime();
+                now.set(SystemClock.elapsedRealtime());
+                rendererGoneAt.set(activity.getRendererGoneAtElapsedRealtime());
+                recoveryDeadline.set(deadlineAt);
                 recovered.set(
                     activity.getRendererRestartCount() == 1
-                    && current != null
-                    && current != previousView
+                    && current != null && current != previousView
+                    && current.getParent() != null
                     && activity.isPageLoaded()
                     && activity.getPageLoadError() == null
+                    && ("http://127.0.0.1:" + MainActivity.SERVER_PORT + "/")
+                        .equals(activity.getCurrentPageUrl())
+                    && completedAt > 0L && deadlineAt > 0L && completedAt <= deadlineAt
                 );
+                failed.set(activity.isRendererRecoveryFailed()
+                    || (activity.getRendererRestartCount() == 1
+                        && activity.getPageLoadError() != null));
+                diagnostics.set(describeActivity(activity));
             });
             if (Boolean.TRUE.equals(recovered.get())) return true;
+            if (Boolean.TRUE.equals(failed.get())) return false;
+
+            long currentTime = now.get();
+            long deadlineAt = recoveryDeadline.get();
+            long goneAt = rendererGoneAt.get();
+            if (deadlineAt > 0L && currentTime > deadlineAt + schedulerGraceMs) {
+                diagnostics.set(diagnostics.get() + " recoveryObservationExpired=true");
+                return false;
+            }
+            if (deadlineAt == 0L && goneAt > 0L
+                    && currentTime > goneAt + setupWatchdogMs) {
+                diagnostics.set(diagnostics.get() + " replacementSetupWatchdogExpired=true");
+                return false;
+            }
+            if (goneAt == 0L && currentTime > testWaitStartedAt + setupWatchdogMs) {
+                diagnostics.set(diagnostics.get() + " rendererCallbackWatchdogExpired=true");
+                return false;
+            }
             Thread.sleep(250);
         }
-        return false;
     }
 
     private static boolean awaitRendererFailure(
@@ -521,14 +586,23 @@ public final class MainActivitySmokeTest {
     }
 
     private static String describeActivity(MainActivity activity) {
+        WebView view = activity.getGameWebView();
         return "hostStarted=" + activity.isHostStarted()
             + ", startupError=" + activity.getStartupError()
             + ", pageLoaded=" + activity.isPageLoaded()
             + ", pageLoadError=" + activity.getPageLoadError()
             + ", consoleError=" + activity.getPageConsoleError()
             + ", currentPageUrl=" + activity.getCurrentPageUrl()
-            + ", rendererRestarts=" + activity.getRendererRestartCount()
-            + ", webViewAttached=" + (activity.getGameWebView() != null)
-            + ", pageProgress=" + activity.getPageProgress();
+            + ", rendererRestartCount=" + activity.getRendererRestartCount()
+            + ", replacementExists=" + (view != null)
+            + ", replacementAttachedToParent=" + (view != null && view.getParent() != null)
+            + ", pageProgress=" + activity.getPageProgress()
+            + ", rendererRecovery=" + activity.getRendererRecoveryDiagnostics();
+    }
+
+    private static String describeScenario(ActivityScenario<MainActivity> scenario) {
+        AtomicReference<String> description = new AtomicReference<>("Activity unavailable");
+        scenario.onActivity(activity -> description.set(describeActivity(activity)));
+        return description.get();
     }
 }

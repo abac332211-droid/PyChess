@@ -1,11 +1,16 @@
 name: engine-ab-benchmark
 
 on:
-  push:
-    branches:
-      - research/engine-ab-baseline-2026-12-14
   workflow_dispatch:
     inputs:
+      authorize_execution:
+        description: Explicitly authorize this paired engine A/B match run.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_ENGINE_AB_MATCHES
+        default: DENY
       baseline_sha:
         description: Full baseline SHA (defaults to PR #23 head)
         required: true
@@ -16,10 +21,10 @@ on:
         required: false
         type: string
       rounds:
-        description: Maximum paired opening rounds (2-320)
+        description: Maximum paired opening rounds (2-640)
         required: true
         type: number
-        default: 100
+        default: 640
       nodes_per_move:
         description: Equal node budget per move
         required: true
@@ -42,14 +47,13 @@ on:
         default: 2
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
+  group: pychess-search61-fastchess-global
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   benchmark:
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_execution == 'I_AUTHORIZE_ENGINE_AB_MATCHES' }}
     name: Paired PyChess A/B matches
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -78,7 +82,7 @@ jobs:
           set -euo pipefail
           [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 320 ))
+          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 640 ))
           [[ "$NODES_PER_MOVE" =~ ^[0-9]+$ ]] && (( NODES_PER_MOVE >= 1000 ))
           [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
           [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( 10#$OPENING_SEED <= 9223372036854775807 ))

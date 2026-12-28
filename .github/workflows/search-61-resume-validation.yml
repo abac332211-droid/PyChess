@@ -1,0 +1,330 @@
+name: SEARCH-61 resumability and UCI Strict validation
+
+on:
+  push:
+    branches:
+      - benchmark/search-61-equal-resource-strength-2026-12-25
+    paths:
+      - "tools/benchmark_engine_ab.py"
+      - "tools/benchmark_engine_ab_resume.py"
+      - "tools/search61_resume_runner.py"
+      - "tools/search61_resource_policy.py"
+      - "tools/search61_durable_claims.py"
+      - "tests/test_engine_ab_benchmark.py"
+      - "tests/test_engine_ab_resume.py"
+      - "tests/test_search61_resume_runner.py"
+      - "tests/test_search61_resource_policy.py"
+      - "tests/test_search61_durable_claims.py"
+      - "pychess_engine/uci.py"
+      - "pychess_engine/search.py"
+      - "tests/test_uci_concurrency.py"
+      - "tools/search61_fastchess_gate.py"
+      - "tools/search61_position_identity.py"
+      - "tools/search61_crash_window_probe.py"
+      - "tools/search61_fixed_time_runner.py"
+      - "tools/search61_multibatch_orchestrator.py"
+      - "tools/search61_multibatch_recovery.py"
+      - "tools/verify_search61_state12.py"
+      - "tests/test_search61_fastchess_gate.py"
+      - "tests/test_search61_position_identity.py"
+      - "tests/test_search61_state12_verifier.py"
+      - "tests/test_search61_live_provenance.py"
+      - "tests/test_search61_workflow_governance.py"
+      - ".github/workflows/search-61-resume-validation.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/benchmark_engine_ab.py"
+      - "tools/benchmark_engine_ab_resume.py"
+      - "tools/search61_resume_runner.py"
+      - "tools/search61_resource_policy.py"
+      - "tools/search61_durable_claims.py"
+      - "tools/search61_fastchess_gate.py"
+      - "tools/search61_position_identity.py"
+      - "tools/search61_crash_window_probe.py"
+      - "tools/search61_fixed_time_runner.py"
+      - "tools/search61_multibatch_orchestrator.py"
+      - "tools/search61_multibatch_recovery.py"
+      - "tools/verify_search61_state12.py"
+      - "tests/test_engine_ab_benchmark.py"
+      - "tests/test_engine_ab_resume.py"
+      - "tests/test_search61_resume_runner.py"
+      - "tests/test_search61_resource_policy.py"
+      - "tests/test_search61_durable_claims.py"
+      - "tests/test_search61_fastchess_gate.py"
+      - "tests/test_search61_position_identity.py"
+      - "tests/test_search61_state12_verifier.py"
+      - "tests/test_search61_live_provenance.py"
+      - "tests/test_search61_workflow_governance.py"
+      - "pychess_engine/uci.py"
+      - "pychess_engine/search.py"
+      - "tests/test_uci_concurrency.py"
+      - ".github/workflows/search-61-resume-validation.yml"
+  workflow_dispatch:
+    inputs:
+      authorize_strict_smoke:
+        description: Explicitly authorize the isolated Fastchess Strict smoke; default keeps it disabled.
+        required: true
+        type: choice
+        options:
+          - DENY
+          - I_AUTHORIZE_STRICT_SMOKE
+        default: DENY
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pychess-search61-fastchess-global
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  resume-unit:
+    name: Resume state, ledger, manifest and statistics tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned Python reference dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Run resume and evidence-preservation tests
+        run: |
+          python -m unittest tests.test_engine_ab_resume -v
+          python -m unittest tests.test_search61_resume_runner -v
+          python -m unittest tests.test_search61_resource_policy -v
+          python -m unittest tests.test_search61_durable_claims -v
+          python -m unittest tests.test_search61_fastchess_gate -v
+          python -m unittest tests.test_search61_position_identity -v
+          python -m unittest tests.test_search61_state12_verifier -v
+          python -m unittest tests.test_search61_workflow_governance -v
+          python -m unittest tests.test_uci_concurrency -v
+          python -m unittest tests.test_engine_ab_benchmark.TestEngineABBenchmark.test_fastchess_command_enables_engine_and_search_telemetry -v
+          python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
+
+  artifact-checkpoint:
+    name: Create immutable checkpoint Artifact
+    needs: resume-unit
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.checkpoint_upload.outputs['artifact-id'] }}
+      artifact_digest: ${{ steps.checkpoint_upload.outputs['artifact-digest'] }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Create checkpoint with a hash-chained event journal and batch Manifest
+        shell: bash
+        env:
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from tests.test_engine_ab_resume import identity
+          from tools.benchmark_engine_ab_resume import (
+              REQUIRED_FILES, append_event, atomic_write_json, create_batch_manifest,
+              new_state, register_batch,
+          )
+          root = Path("resume-checkpoint")
+          batch = root / "batches" / "batch-0001"
+          batch.mkdir(parents=True)
+          pinned_identity = identity()
+          pinned_identity["harness_sha"] = os.environ["HARNESS_SHA"]
+          state = new_state(pinned_identity)
+          chain = root / "events.chain.ndjson"
+          append_event(chain, state, {
+              "kind": "checkpoint_created",
+              "batch_id": "batch-0001",
+              "source_classification": "synthetic",
+              "completed_pairs": 0,
+              "target_pairs": 640,
+          })
+          for name in REQUIRED_FILES:
+              (batch / name).write_text("synthetic recovery fixture: " + name + "\n", encoding="utf-8")
+          manifest = create_batch_manifest(batch, state["experiment_id"], "batch-0001")
+          if not manifest["complete"]:
+              raise SystemExit("synthetic checkpoint did not contain all required evidence")
+          register_batch(state, "batch-0001", manifest, "checkpoint-job")
+          append_event(chain, state, {"kind": "batch_manifested", "manifest_complete": True})
+          atomic_write_json(root / "state.json", state)
+          PY
+      - uses: actions/upload-artifact@v4
+        id: checkpoint_upload
+        with:
+          name: search61-resume-checkpoint-${{ github.run_id }}
+          path: resume-checkpoint/
+          if-no-files-found: error
+          retention-days: 14
+
+  artifact-restore:
+    name: Restore checkpoint on a separate GitHub Actions runner
+    needs: artifact-checkpoint
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.restored_upload.outputs['artifact-id'] }}
+      artifact_digest: ${{ steps.restored_upload.outputs['artifact-digest'] }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: search61-resume-checkpoint-${{ github.run_id }}
+          path: resume-restored/
+      - name: Verify restored identity, journal and evidence; replay batch idempotently
+        shell: bash
+        env:
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from tests.test_engine_ab_resume import identity
+          from tools.benchmark_engine_ab_resume import (
+              aggregate_pairs, append_event, atomic_write_json, hash_manifest,
+              load_state, register_batch, verify_batch_manifest, verify_event_chain,
+          )
+          root = Path("resume-restored")
+          pinned_identity = identity()
+          pinned_identity["harness_sha"] = os.environ["HARNESS_SHA"]
+          state = load_state(root / "state.json", pinned_identity)
+          verify_event_chain(root / "events.chain.ndjson", state)
+          batch = root / "batches" / "batch-0001"
+          manifest = verify_batch_manifest(batch, state["experiment_id"])
+          if state["batches"][0]["manifest_sha256"] != hash_manifest(manifest):
+              raise SystemExit("restored Manifest SHA does not match state checkpoint")
+          if register_batch(state, "batch-0001", manifest, "restore-job"):
+              raise SystemExit("duplicate Artifact batch was not idempotent")
+          summary = aggregate_pairs(state)
+          if summary["completed_pairs"] != 0 or summary["games"] != 0:
+              raise SystemExit("synthetic evidence was incorrectly treated as strength results")
+          append_event(root / "events.chain.ndjson", state, {"kind": "artifact_restored"})
+          atomic_write_json(root / "state.json", state)
+          PY
+      - uses: actions/upload-artifact@v4
+        id: restored_upload
+        with:
+          name: search61-resume-restored-${{ github.run_id }}
+          path: resume-restored/
+          if-no-files-found: error
+          retention-days: 14
+
+  provenance-live:
+    name: Verify current Run and synthetic checkpoint Artifacts through live GitHub API
+    needs: [artifact-checkpoint, artifact-restore]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned verification dependencies
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: search61-resume-checkpoint-${{ github.run_id }}
+          path: provenance-checkpoint/
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: search61-resume-restored-${{ github.run_id }}
+          path: provenance-restored/
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+      - name: Verify current-run Artifact ownership and content identity (read-only)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROVENANCE_LIVE_REQUIRED: "true"
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHECKPOINT_ARTIFACT_ID: ${{ needs.artifact-checkpoint.outputs.artifact_id }}
+          CHECKPOINT_ARTIFACT_DIGEST: ${{ needs.artifact-checkpoint.outputs.artifact_digest }}
+          RESTORED_ARTIFACT_ID: ${{ needs.artifact-restore.outputs.artifact_id }}
+          RESTORED_ARTIFACT_DIGEST: ${{ needs.artifact-restore.outputs.artifact_digest }}
+          CHECKPOINT_DIRECTORY: provenance-checkpoint
+          RESTORED_DIRECTORY: provenance-restored
+        run: python -m unittest tests.test_search61_live_provenance -v
+
+  fastchess-strict-smoke:
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_strict_smoke == 'I_AUTHORIZE_STRICT_SMOKE' }}
+    name: Fastchess Strict smoke test (not a strength measurement)
+    needs: resume-unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Download and verify Fastchess v1.8.3-alpha
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/Disservin/fastchess/releases/download/v1.8.3-alpha/fastchess-linux-x86-64.tar"
+          curl --fail --location --retry 3 "$url" -o fastchess.tar
+          echo "7ab4879eda78de88f210d87c04c65f9ea274d20e18d4f1745c6a3ddd8ef35d7e  fastchess.tar" | sha256sum --check
+          mkdir -p .tools/fastchess
+          tar -xf fastchess.tar -C .tools/fastchess
+          binary="$(find .tools/fastchess -type f -name fastchess -print -quit)"
+          test -n "$binary"
+          chmod +x "$binary"
+          echo "FASTCHESS=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/$binary" -version
+          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-strict'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned Python reference dependency
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Run short two-mode Fastchess Strict UCI smoke
+        env:
+          BASELINE_SHA: 4d6c19a78d00b71edcbed1f3898df10c04a67631
+          CANDIDATE_SHA: 95bb9f9b410936c8c9e6b946f543bb3a00e92faf
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
+          python tools/benchmark_engine_ab.py \
+            --baseline-sha "$BASELINE_SHA" \
+            --candidate-sha "$CANDIDATE_SHA" \
+            --harness-sha "$HARNESS_SHA" \
+            --fastchess "$FASTCHESS" \
+            --rounds 2 \
+            --nodes-per-move 1000 \
+            --time-control 1+0.1 \
+            --opening-seed 20261225 \
+            --elo0 0 --elo1 2 --alpha 0.05 --beta 0.05 \
+            --timeout-minutes 8 \
+            --smoke-test \
+            --output-dir artifacts/search-61-uci-strict-smoke
+      - name: Upload smoke protocol evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: search61-uci-strict-smoke-${{ github.run_id }}
+          path: artifacts/search-61-uci-strict-smoke/
+          if-no-files-found: warn
+          retention-days: 30

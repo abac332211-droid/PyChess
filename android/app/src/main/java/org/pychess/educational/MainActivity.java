@@ -38,7 +38,7 @@ public final class MainActivity extends Activity {
     private static final String TAG = "PyChessStartup";
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
-    private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
+    public static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
     private static final Object WEB_ASSET_COPY_LOCK = new Object();
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -59,6 +59,11 @@ public final class MainActivity extends Activity {
     private volatile String pageConsoleError = null;
     private volatile String currentPageUrl = "";
     private volatile int pageProgress = 0;
+    private volatile long rendererGoneAtElapsedRealtime = 0L;
+    private volatile long rendererRecoveryStartedAtElapsedRealtime = 0L;
+    private volatile long rendererRecoveryDeadlineElapsedRealtime = 0L;
+    private volatile long rendererRecoveryCompletedAtElapsedRealtime = 0L;
+    private volatile boolean rendererRecoveryFailed = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -180,11 +185,20 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 currentPageUrl = url == null ? "" : url;
+                if (rendererRecoveryFailed && rendererRestartCount > 0) {
+                    pageLoaded = false;
+                    Log.e(TAG, "webview:onPageFinished ignored-after-recovery-failure "
+                            + rendererRecoveryDiagnostics(currentView));
+                    return;
+                }
                 pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
                 Log.i(TAG, "webview:onPageFinished url=" + currentPageUrl
                         + " pageLoaded=" + pageLoaded + " progress=" + pageProgress);
                 if (pageLoaded && currentView == webView) {
                     pageLoadError = null;
+                    if (rendererRestartCount > 0) {
+                        rendererRecoveryCompletedAtElapsedRealtime = SystemClock.elapsedRealtime();
+                    }
                     cancelRendererRecoveryTimeout();
                     if (progressBar != null) progressBar.setVisibility(View.GONE);
                     if (statusText != null) statusText.setVisibility(View.GONE);
@@ -198,10 +212,12 @@ public final class MainActivity extends Activity {
                     WebResourceError error
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
+                    if (rendererRestartCount > 0) rendererRecoveryFailed = true;
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
                     cancelRendererRecoveryTimeout();
+                    Log.e(TAG, "webview:main-frame-error " + rendererRecoveryDiagnostics(currentView));
                     showWebViewFailure(pageLoadError);
                 }
             }
@@ -213,10 +229,13 @@ public final class MainActivity extends Activity {
                     android.webkit.WebResourceResponse response
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
+                    if (rendererRestartCount > 0) rendererRecoveryFailed = true;
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
                     cancelRendererRecoveryTimeout();
+                    Log.e(TAG, "webview:main-frame-http-error "
+                            + rendererRecoveryDiagnostics(currentView));
                     showWebViewFailure(pageLoadError);
                 }
             }
@@ -257,6 +276,11 @@ public final class MainActivity extends Activity {
             return true;
         }
 
+        rendererGoneAtElapsedRealtime = SystemClock.elapsedRealtime();
+        rendererRecoveryStartedAtElapsedRealtime = 0L;
+        rendererRecoveryDeadlineElapsedRealtime = 0L;
+        rendererRecoveryCompletedAtElapsedRealtime = 0L;
+        rendererRecoveryFailed = false;
         pageLoaded = false;
         cancelRendererRecoveryTimeout();
         webView = null;
@@ -287,11 +311,19 @@ public final class MainActivity extends Activity {
                             FrameLayout.LayoutParams.MATCH_PARENT
                     ));
                     replacement.setVisibility(View.VISIBLE);
+                    rendererRecoveryStartedAtElapsedRealtime = SystemClock.elapsedRealtime();
+                    rendererRecoveryDeadlineElapsedRealtime =
+                            rendererRecoveryStartedAtElapsedRealtime + RENDERER_RECOVERY_TIMEOUT_MS;
+                    Log.i(TAG, "webview:renderer-replacement-attached "
+                            + rendererRecoveryDiagnostics(replacement));
 
                     Runnable timeout = () -> {
                         if (!activityDestroyed && webView == replacement && !pageLoaded) {
+                            rendererRecoveryFailed = true;
                             pageLoadError = "WebView renderer recovery timed out after "
                                     + (RENDERER_RECOVERY_TIMEOUT_MS / 1000) + "s";
+                            Log.e(TAG, "webview:renderer-recovery-timeout "
+                                    + rendererRecoveryDiagnostics(replacement));
                             showWebViewFailure(pageLoadError);
                         }
                     };
@@ -304,31 +336,65 @@ public final class MainActivity extends Activity {
                             try {
                                 replacement.loadUrl(APP_URL);
                             } catch (Throwable error) {
+                                rendererRecoveryFailed = true;
                                 pageLoadError = failure + "; renderer reload failed: "
                                         + error.getClass().getSimpleName() + ": "
                                         + String.valueOf(error.getMessage());
+                                Log.e(TAG, "webview:renderer-reload-failed "
+                                        + rendererRecoveryDiagnostics(replacement), error);
                                 cancelRendererRecoveryTimeout();
                                 showWebViewFailure(pageLoadError);
                             }
                         }
                     });
                 } catch (Throwable error) {
+                    rendererRecoveryFailed = true;
                     pageLoadError = failure + "; renderer restart failed: "
                             + error.getClass().getSimpleName() + ": "
                             + String.valueOf(error.getMessage());
+                    Log.e(TAG, "webview:renderer-restart-failed "
+                            + rendererRecoveryDiagnostics(webView), error);
                     showWebViewFailure(pageLoadError);
                 }
             });
             if (!posted) {
+                rendererRecoveryFailed = true;
                 pageLoadError = failure + "; renderer restart could not be scheduled";
+                Log.e(TAG, "webview:renderer-restart-not-scheduled "
+                        + rendererRecoveryDiagnostics(webView));
                 showWebViewFailure(pageLoadError);
             }
             return true;
         }
 
+        rendererRecoveryFailed = true;
         pageLoadError = failure + " after renderer restart";
+        Log.e(TAG, "webview:renderer-second-failure "
+                + rendererRecoveryDiagnostics(null));
         showWebViewFailure(pageLoadError);
         return true;
+    }
+
+    private String rendererRecoveryDiagnostics(WebView target) {
+        long now = SystemClock.elapsedRealtime();
+        long elapsedSinceRendererGone = rendererGoneAtElapsedRealtime > 0L
+                ? Math.max(0L, now - rendererGoneAtElapsedRealtime) : -1L;
+        boolean attachedToRoot = target != null && target.getParent() == rootView;
+        boolean hasParent = target != null && target.getParent() != null;
+        return "rendererRestartCount=" + rendererRestartCount
+                + " replacementExists=" + (target != null)
+                + " replacementAttachedToRoot=" + attachedToRoot
+                + " replacementHasParent=" + hasParent
+                + " pageLoaded=" + pageLoaded
+                + " pageLoadError=" + pageLoadError
+                + " pageProgress=" + pageProgress
+                + " currentPageUrl=" + currentPageUrl
+                + " hostStarted=" + hostStarted
+                + " elapsedSinceRendererGoneMs=" + elapsedSinceRendererGone
+                + " recoveryStartedAtElapsedRealtime=" + rendererRecoveryStartedAtElapsedRealtime
+                + " recoveryDeadlineElapsedRealtime=" + rendererRecoveryDeadlineElapsedRealtime
+                + " recoveryCompletedAtElapsedRealtime=" + rendererRecoveryCompletedAtElapsedRealtime
+                + " recoveryFailed=" + rendererRecoveryFailed;
     }
 
     private void detachAndDestroyWebView(WebView view) {
@@ -543,6 +609,26 @@ public final class MainActivity extends Activity {
 
     public int getRendererRestartCount() {
         return rendererRestartCount;
+    }
+
+    public long getRendererGoneAtElapsedRealtime() {
+        return rendererGoneAtElapsedRealtime;
+    }
+
+    public long getRendererRecoveryDeadlineElapsedRealtime() {
+        return rendererRecoveryDeadlineElapsedRealtime;
+    }
+
+    public long getRendererRecoveryCompletedAtElapsedRealtime() {
+        return rendererRecoveryCompletedAtElapsedRealtime;
+    }
+
+    public boolean isRendererRecoveryFailed() {
+        return rendererRecoveryFailed;
+    }
+
+    public String getRendererRecoveryDiagnostics() {
+        return rendererRecoveryDiagnostics(webView);
     }
 
     @Override

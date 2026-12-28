@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from pychess_engine.position import Position
 from pychess_engine.position import move_to_uci
-from pychess_engine.tt import TT_EXACT
+from pychess_engine.search import Searcher
+from pychess_engine.tt import TT_EXACT, TranspositionTable
 from pychess_engine.uci import (
     EngineState, SearchStopTimeout, handle_go, handle_setoption, parse_go,
     parse_position_command, stop_active_search, uci_loop,
@@ -387,6 +388,279 @@ class TestUCIConcurrency(unittest.TestCase):
                 self.assertFalse(s_syz.thread.is_alive())
         finally:
             os.remove(eval_path)
+
+    def test_node_limit_before_first_depth_emits_fresh_static_score_and_legal_bestmove(self):
+        engine = EngineState()
+        engine.own_book = False
+        position = Position()
+        output, errors = io.StringIO(), io.StringIO()
+
+        searcher = handle_go(
+            engine,
+            position,
+            parse_go(position, "go nodes 1".split()),
+            output_stream=output,
+            error_stream=errors,
+        )
+        self.assertTrue(searcher.done_event.wait(timeout=5.0))
+
+        lines = output.getvalue().splitlines()
+        score_lines = [
+            (index, line) for index, line in enumerate(lines)
+            if line.startswith("info ") and " score " in line
+            and not line.startswith("info string ")
+        ]
+        bestmoves = [
+            (index, line) for index, line in enumerate(lines)
+            if line.startswith("bestmove ")
+        ]
+        self.assertEqual(len(score_lines), 1)
+        self.assertTrue(score_lines[0][1].startswith("info depth 0 score cp "))
+        self.assertEqual(int(score_lines[0][1].split()[5]), position.evaluate())
+        self.assertEqual(len(bestmoves), 1)
+        self.assertLess(score_lines[0][0], bestmoves[0][0])
+        bestmove = bestmoves[0][1].split()[1]
+        self.assertIn(bestmove, [move_to_uci(move) for move in position.legal_moves()])
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(searcher.stop_reason, "node_limit")
+        self.assertIn("info string pychess_search_stop_reason=node_limit", lines)
+
+    def test_search_stop_reasons_are_first_writer_wins(self):
+        searcher = Searcher(Position(), TranspositionTable(1))
+        self.assertEqual(searcher.set_stop_reason("node_limit"), "node_limit")
+        self.assertEqual(searcher.set_stop_reason("external_stop"), "node_limit")
+        searcher.request_stop(reason="process_shutdown")
+        self.assertEqual(searcher.finalize_stop_reason("unknown"), "node_limit")
+        self.assertEqual(searcher.stop_reason, "node_limit")
+
+    def test_time_limit_and_node_limit_are_attributed_inside_tick(self):
+        node_searcher = Searcher(Position(), TranspositionTable(1), node_limit=1)
+        node_searcher._tick()
+        self.assertEqual(node_searcher.stop_reason, "node_limit")
+        self.assertTrue(node_searcher.stop)
+
+        time_searcher = Searcher(Position(), TranspositionTable(1), movetime=-1.0)
+        for _ in range(1024):
+            time_searcher._tick()
+        self.assertEqual(time_searcher.stop_reason, "time_limit")
+        self.assertTrue(time_searcher.stop)
+
+
+    def test_stop_after_search_return_commit_cannot_overwrite_natural_completion(self):
+        engine = EngineState()
+        engine.own_book = False
+        output = io.StringIO()
+        committed = threading.Event()
+        release = threading.Event()
+        stop_requested = threading.Event()
+        original_mark = Searcher.mark_search_returned
+        original_request = Searcher.request_stop
+
+        def gated_mark(searcher):
+            result = original_mark(searcher)
+            committed.set()
+            self.assertTrue(release.wait(timeout=2.0))
+            return result
+
+        def observed_stop(searcher, *args, **kwargs):
+            result = original_request(searcher, *args, **kwargs)
+            stop_requested.set()
+            return result
+
+        with patch.object(Searcher, "mark_search_returned", gated_mark), patch.object(
+            Searcher, "request_stop", observed_stop
+        ):
+            searcher = handle_go(
+                engine, Position(), parse_go(Position(), "go depth 1".split()),
+                output_stream=output,
+            )
+            self.assertTrue(committed.wait(timeout=2.0))
+            stopper = threading.Thread(
+                target=stop_active_search,
+                args=(engine,),
+                kwargs={"superseded": True, "reason": "external_stop"},
+                daemon=True,
+            )
+            stopper.start()
+            self.assertTrue(stop_requested.wait(timeout=2.0))
+            release.set()
+            stopper.join(timeout=3.0)
+            self.assertFalse(stopper.is_alive())
+            self.assertTrue(searcher.done_event.wait(timeout=2.0))
+
+        self.assertEqual(searcher.stop_reason, "natural_completion")
+        self.assertFalse(searcher._abort)
+        self.assertFalse(searcher.superseded)
+        self.assertTrue(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
+
+    def test_node_limit_wins_when_node_and_time_limits_become_due_together(self):
+        searcher = Searcher(
+            Position(), TranspositionTable(1), node_limit=1024, movetime=-1.0
+        )
+        for _ in range(1024):
+            searcher._tick()
+        self.assertEqual(searcher.stop_reason, "node_limit")
+        self.assertTrue(searcher.stop)
+
+    def test_search_completion_reason_does_not_leak_between_searchers(self):
+        first = Searcher(Position(), TranspositionTable(1))
+        first.mark_search_returned()
+        second = Searcher(Position(), TranspositionTable(1))
+        second.request_stop(reason="external_stop")
+        second.mark_search_returned()
+        self.assertEqual(first.stop_reason, "natural_completion")
+        self.assertEqual(second.stop_reason, "external_stop")
+
+
+    def test_unknown_reason_is_explicit_when_no_cause_can_be_attributed(self):
+        searcher = Searcher(Position(), TranspositionTable(1))
+        self.assertEqual(searcher.finalize_stop_reason("unknown"), "unknown")
+        self.assertEqual(searcher.finalize_stop_reason("natural_completion"), "unknown")
+
+    def test_quit_and_eof_are_recorded_as_process_shutdown(self):
+        for command in ("quit\n", ""):
+            with self.subTest(command=command):
+                engine = EngineState()
+                engine.own_book = False
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    searcher = handle_go(
+                        engine, Position(), parse_go(Position(), "go ponder depth 1".split()),
+                        output_stream=output,
+                    )
+                    self.assertTrue(searcher.search_completed_event.wait(timeout=2.0))
+                    uci_loop(engine, input_stream=io.StringIO(command), output_stream=output)
+                self.assertTrue(searcher.done_event.wait(timeout=2.0))
+                self.assertEqual(searcher.stop_reason, "process_shutdown")
+                self.assertIn("info string pychess_search_stop_reason=process_shutdown", output.getvalue())
+                self.assertFalse(any(line.startswith("bestmove ") for line in output.getvalue().splitlines()))
+
+    def test_normal_search_keeps_completed_depth_info_and_emits_one_bestmove(self):
+        engine = EngineState()
+        engine.own_book = False
+        position = Position()
+        output = io.StringIO()
+
+        searcher = handle_go(
+            engine,
+            position,
+            parse_go(position, "go depth 1".split()),
+            output_stream=output,
+        )
+        self.assertTrue(searcher.done_event.wait(timeout=5.0))
+
+        lines = output.getvalue().splitlines()
+        score_lines = [
+            line for line in lines
+            if line.startswith("info ") and " score " in line
+            and not line.startswith("info string ")
+        ]
+        bestmoves = [line for line in lines if line.startswith("bestmove ")]
+        self.assertTrue(any(line.startswith("info depth 1 score ") for line in score_lines))
+        self.assertEqual(len(bestmoves), 1)
+        self.assertFalse(any(line.startswith("info depth 0 score ") for line in score_lines))
+        self.assertEqual(searcher.stop_reason, "natural_completion")
+        self.assertIn("info string pychess_search_stop_reason=natural_completion", output.getvalue())
+
+    def test_existing_completed_depth_score_is_not_replaced_by_fallback(self):
+        engine = EngineState()
+        engine.own_book = False
+        position = Position()
+        output = io.StringIO()
+
+        def completed_depth_without_new_iteration(searcher, max_depth=128, silent=False):
+            move = searcher.pos.legal_moves()[0]
+            print(
+                f"info depth 1 score cp 37 nodes 1 nps 1 time 1 pv {move_to_uci(move)}",
+                file=searcher.output_stream,
+            )
+            return move, [move]
+
+        with patch(
+            "pychess_engine.uci.Searcher.search_with_pv",
+            new=completed_depth_without_new_iteration,
+        ):
+            searcher = handle_go(
+                engine,
+                position,
+                parse_go(position, "go depth 4".split()),
+                output_stream=output,
+            )
+            self.assertTrue(searcher.done_event.wait(timeout=3.0))
+
+        lines = output.getvalue().splitlines()
+        score_lines = [
+            line for line in lines
+            if line.startswith("info ") and " score " in line
+            and not line.startswith("info string ")
+        ]
+        self.assertEqual(len(score_lines), 1)
+        self.assertIn("info depth 1 score cp 37", score_lines[0])
+        self.assertFalse(any(line.startswith("info depth 0 score ") for line in score_lines))
+        self.assertEqual(len([line for line in lines if line.startswith("bestmove ")]), 1)
+
+    def test_stop_during_unscored_search_emits_one_static_score_and_bestmove(self):
+        engine = EngineState()
+        engine.own_book = False
+        position = Position()
+        output = io.StringIO()
+        search_entered = threading.Event()
+
+        def wait_until_stopped(searcher, max_depth=128, silent=False):
+            search_entered.set()
+            while not searcher._abort:
+                time.sleep(0.001)
+            move = searcher.pos.legal_moves()[0]
+            return move, [move]
+
+        with patch(
+            "pychess_engine.uci.Searcher.search_with_pv",
+            new=wait_until_stopped,
+        ):
+            searcher = handle_go(
+                engine,
+                position,
+                parse_go(position, "go infinite".split()),
+                output_stream=output,
+            )
+            self.assertTrue(search_entered.wait(timeout=2.0))
+            stop_active_search(engine, superseded=False)
+
+        self.assertTrue(searcher.done_event.is_set())
+        self.assertFalse(searcher.thread.is_alive())
+        lines = output.getvalue().splitlines()
+        self.assertEqual(
+            len([
+                line for line in lines
+                if line.startswith("info depth 0 score cp ")
+            ]),
+            1,
+        )
+        bestmoves = [line for line in lines if line.startswith("bestmove ")]
+        self.assertEqual(len(bestmoves), 1)
+        self.assertIn(bestmoves[0].split()[1], [move_to_uci(move) for move in position.legal_moves()])
+
+    def test_terminal_position_without_legal_bestmove_does_not_get_a_fabricated_score(self):
+        engine = EngineState()
+        engine.own_book = False
+        position = Position("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1")
+        output = io.StringIO()
+
+        searcher = handle_go(
+            engine,
+            position,
+            parse_go(position, "go depth 1".split()),
+            output_stream=output,
+        )
+        self.assertTrue(searcher.done_event.wait(timeout=3.0))
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len([line for line in lines if line.startswith("bestmove ")]), 1)
+        self.assertIn("bestmove 0000", lines)
+        self.assertFalse(any(
+            line.startswith("info ") and " score " in line
+            and not line.startswith("info string ")
+            for line in lines
+        ))
 
     def test_failed_search_worker_returns_safe_bestmove_and_no_fake_score(self):
         engine = EngineState()
