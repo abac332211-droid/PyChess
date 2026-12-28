@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pychess_engine import eval as eval_mod
 from pychess_engine.constants import PIECE_VALUES_MG, PIECE_VALUES_EG, PST_MG, PST_EG
 from pychess_engine.uci import EngineState, handle_setoption
@@ -64,6 +65,94 @@ class TestEval(unittest.TestCase):
                 board[3 * 8 + 3] = "p"
                 board[4 * 8 + enemy_file] = "P"
                 self.assertEqual(eval_mod._passed_pawn_bonus(board), (0, 0))
+
+    def test_unblocked_edge_file_passers_receive_bonus_for_both_colours(self):
+        cases = (
+            ("white a-file", 32, "P", (8, 16)),
+            ("white h-file", 39, "P", (8, 16)),
+            ("black a-file", 24, "p", (-8, -16)),
+            ("black h-file", 31, "p", (-8, -16)),
+        )
+        for label, square, pawn, expected in cases:
+            with self.subTest(case=label):
+                board = ["."] * 64
+                board[4] = "k"
+                board[60] = "K"
+                board[square] = pawn
+                self.assertEqual(eval_mod._passed_pawn_bonus(board), expected)
+
+    def test_passed_pawn_mg_and_eg_tables_are_independent(self):
+        board = ["."] * 64
+        board[4] = "k"
+        board[60] = "K"
+        board[32] = "P"  # a4: advancement band 2
+        original_mg = eval_mod.PASSED_PAWN_BONUS_MG_CP
+        original_eg = eval_mod.PASSED_PAWN_BONUS_EG_CP
+        try:
+            changed_mg = list(original_mg)
+            changed_mg[2] = 901
+            eval_mod.PASSED_PAWN_BONUS_MG_CP = tuple(changed_mg)
+            self.assertEqual(eval_mod._passed_pawn_bonus(board), (901, 16))
+
+            eval_mod.PASSED_PAWN_BONUS_MG_CP = original_mg
+            changed_eg = list(original_eg)
+            changed_eg[2] = 902
+            eval_mod.PASSED_PAWN_BONUS_EG_CP = tuple(changed_eg)
+            self.assertEqual(eval_mod._passed_pawn_bonus(board), (8, 902))
+        finally:
+            eval_mod.PASSED_PAWN_BONUS_MG_CP = original_mg
+            eval_mod.PASSED_PAWN_BONUS_EG_CP = original_eg
+
+    def test_tapered_eval_applies_mg_and_eg_passed_terms_only_in_their_phase(self):
+        mg_position = Position()
+        mg_position.board = ["Q"] * 62 + ["K", "k"]  # phase clamps to full MG
+        eg_position = Position()
+        eg_position.board = ["."] * 64
+        eg_position.board[4] = "k"
+        eg_position.board[60] = "K"
+        eg_position.board[32] = "P"  # phase zero: full EG
+
+        with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(0, 0)):
+            mg_baseline = mg_position.evaluate()
+            eg_baseline = eg_position.evaluate()
+        with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(17, 31)):
+            self.assertEqual(mg_position.evaluate() - mg_baseline, 17)
+            self.assertEqual(eg_position.evaluate() - eg_baseline, 31)
+
+    def test_static_eval_guard_accepts_exact_positive_and_negative_limit_and_rejects_overflow(self):
+        original = (
+            eval_mod.CURRENT_VALUES_MG,
+            eval_mod.CURRENT_VALUES_EG,
+            eval_mod.CURRENT_PST_MG,
+            eval_mod.CURRENT_PST_EG,
+        )
+        try:
+            eval_mod.CURRENT_VALUES_MG = {piece: 1200 for piece in "PNBRQK"}
+            eval_mod.CURRENT_VALUES_EG = {piece: 1200 for piece in "PNBRQK"}
+            eval_mod.CURRENT_PST_MG = {piece: [200] * 64 for piece in "PNBRQK"}
+            eval_mod.CURRENT_PST_EG = {piece: [200] * 64 for piece in "PNBRQK"}
+
+            positive = Position()
+            positive.board = ["Q"] * 62 + ["K", "k"]
+            negative = Position()
+            negative.board = ["q"] * 62 + ["K", "k"]
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(10800, 10800)):
+                self.assertEqual(positive.evaluate(), 98000)
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(-10800, -10800)):
+                self.assertEqual(negative.evaluate(), -98000)
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(10801, 10801)):
+                with self.assertRaisesRegex(ValueError, "outside safe bounds"):
+                    positive.evaluate()
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(-10801, -10801)):
+                with self.assertRaisesRegex(ValueError, "outside safe bounds"):
+                    negative.evaluate()
+        finally:
+            (
+                eval_mod.CURRENT_VALUES_MG,
+                eval_mod.CURRENT_VALUES_EG,
+                eval_mod.CURRENT_PST_MG,
+                eval_mod.CURRENT_PST_EG,
+            ) = original
 
     def test_enemy_pawns_behind_do_not_block_and_edge_files_are_bounded(self):
         white_behind = ["."] * 64
