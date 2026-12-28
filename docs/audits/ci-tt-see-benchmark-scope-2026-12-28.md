@@ -142,3 +142,36 @@ The current branch is not merged. The policy branch `docs/engineering-documentat
 **PR #74:** unchanged and remains under its existing HOLD decision.
 
 The workflow change is intentionally narrow: it gates only TT/SEE performance measurements while preserving the required validation jobs and their status-check identities.
+
+
+## Addendum — Explicit per-run benchmark authorization
+
+**Addendum date:** 2026-12-28  
+**Related implementation branch:** `ci/tt-see-benchmark-scope-2026-12-28`  
+**Earlier tested PR head:** `c5630367d19afa205135fd9591304312871d61ee`
+
+### Why the design changed
+
+The first implementation gated TT/SEE based on changed paths but still permitted automatic measurements for relevant `pull_request` or `push` events. It also allowed `workflow_dispatch` and first-push events without an explicit owner-bound authorization. This was not sufficient to satisfy Issue #80's explicit authorization requirement for performance measurements.
+
+### Updated authorization model
+
+The updated workflow is intended to:
+- Deny TT/SEE measurements on every automatic `pull_request` and `push` event.
+- Allow them only for `workflow_dispatch` when the triggering actor equals the current repository owner.
+- Require the exact phrase `I_AUTHORIZE_TT_SEE_MEASUREMENTS_FOR_THIS_SHA`.
+- Require a valid 40-character expected commit SHA equal to the workflow checkout SHA.
+- Default the manual authorization input to `DENY`.
+- Keep the Python, browser, and Android validation jobs available under their existing triggers and names.
+
+The implementation uses `tools/benchmark_execution_authorization.py`; regression coverage is in `tests/test_benchmark_execution_authorization.py`.
+
+### Verification boundary
+
+The targeted unit tests exercise only the pure authorization decision and do not invoke benchmark code. GitHub Actions results for the amended PR head are required to validate integration. No workflow_dispatch, Fastchess, match, SPRT, Elo, TT measurement, or SEE measurement is authorized or launched by this amendment.
+
+### Governance boundary
+
+This change modifies the authorization gate for performance measurements. It must not be merged using the exceptional no-independent-review path in Issue #80, which explicitly excludes changes to authorization sources and governance controls. Independent review and normal applicable governance approval remain required.
+
+The earlier run on head `c5630367d19afa205135fd9591304312871d61ee` proves only the documentation-PR skip behavior of that earlier implementation. It is not CI evidence for this amended implementation.
