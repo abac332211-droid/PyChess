@@ -774,6 +774,23 @@ def verify_remote_provenance(
                     raise VerificationError(
                         f"Run {run_id} {field} mismatch: {run.get(field)!r} != {expected[field]!r}"
                     )
+            if "run_attempt" in expected and run.get("run_attempt") != int(expected["run_attempt"]):
+                raise VerificationError(
+                    f"Run {run_id} run_attempt mismatch: {run.get('run_attempt')!r} != {expected['run_attempt']!r}"
+                )
+            if "workflow_id" in expected:
+                if str(run.get("workflow_id")) != str(expected["workflow_id"]):
+                    raise VerificationError(
+                        f"Run {run_id} workflow_id mismatch: {run.get('workflow_id')!r} != {expected['workflow_id']!r}"
+                    )
+                if "workflow_path" in expected:
+                    workflow = get_json(
+                        f"https://api.github.com/repos/{repository}/actions/workflows/{expected['workflow_id']}"
+                    )
+                    if workflow.get("path") != expected["workflow_path"]:
+                        raise VerificationError(
+                            f"Run {run_id} workflow path mismatch: {workflow.get('path')!r} != {expected['workflow_path']!r}"
+                        )
             artifact_url = (
                 f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
             )
@@ -787,6 +804,20 @@ def verify_remote_provenance(
             artifact = matches[0]
             if artifact.get("expired") is not False:
                 raise VerificationError(f"Artifact {artifact_id} is expired or expiry is unknown")
+            artifact_workflow_run = artifact.get("workflow_run")
+            if isinstance(artifact_workflow_run, dict):
+                if str(artifact_workflow_run.get("id")) != run_id:
+                    raise VerificationError(f"Artifact {artifact_id} workflow_run ID differs from Run {run_id}")
+                if artifact_workflow_run.get("head_sha") != expected_harness_sha:
+                    raise VerificationError(
+                        f"Artifact {artifact_id} workflow_run head SHA differs from immutable Harness SHA"
+                    )
+            expected_names = provenance.get("artifact_names", {})
+            if artifact_id in expected_names and artifact.get("name") != expected_names[artifact_id]:
+                raise VerificationError(f"Artifact {artifact_id} name mismatch")
+            expected_sizes = provenance.get("artifact_sizes", {})
+            if artifact_id in expected_sizes and artifact.get("size_in_bytes") != expected_sizes[artifact_id]:
+                raise VerificationError(f"Artifact {artifact_id} size mismatch")
             digest = artifact.get("digest")
             expected_digest = str(artifact_digests[artifact_id])
             if expected_digest.startswith("sha256:"):

@@ -170,3 +170,51 @@ Without that authorization, do not edit the matched source paths, commit, or pus
 | Safe CI on candidate tip | `NOT TESTED` |
 
 **Decision:** `HOLD — BLOCKERS REMAIN`. Do not merge and do not authorize strength measurement. First complete the full diff/workflow audit, fast-forward the reviewed patch chain to PR #74, and inspect safe CI on the resulting HEAD. Independent Environment approval and the external durable Claim backend remain separate blockers.
+
+## 2026-12-28 execution handoff — live provenance, Claims design, and merge rehearsal
+
+### Durable Claims decision
+
+**BLOCKED — no production backend exists.** The existing Python module is an HTTPS client only; its atomic-store tests use an in-memory fake. It has no endpoint/token configured. A design comparison and implementation-ready PostgreSQL/OIDC/API contract is recorded in `docs/reviews/SEARCH_61_DURABLE_CLAIMS_BACKEND_DESIGN.md`. GitHub Git refs are retained only as a possible append-only audit mirror or create-once reservation primitive; branch protection and ref creation do not provide the complete lease/fencing lifecycle. The client does not fall back to local storage.
+
+### Live GitHub Run/Artifact provenance
+
+- Run `52155510532`: repository `abac332211-droid/PyChess`, event `pull_request`, Run attempt 1, branch `benchmark/search-61-equal-resource-strength-2026-12-25`, `head_sha=223955aca1c56b49c4889f5be19476fd2a12f7bb`, workflow ID `468838041`.
+- Artifact `17994846022`: checkpoint, 27,614 bytes, SHA-256 `f7fc935843bcd16d15f72c15d05c2538e07646a8e079beb67efe5392a0ac22d5`.
+- Artifact `17993089867`: restored checkpoint, 27,673 bytes, SHA-256 `65eec318d60e14cd3b789152687c94ee0ec48a897a25b8601793f861b55ee3fa`.
+- GitHub API reports both Artifacts on the exact Run and same repository/head SHA. The binary archives were downloaded read-only; sizes, SHA-256 and ZIP integrity matched the API.
+- Both archives are synthetic checkpoint/restore outputs: their `state.json` records 0 completed pairs, target 640, and uses the sentinel `identity.harness_sha=1111111111111111111111111111111111111111`, not the Run's Harness SHA. Therefore live API ownership/digest validation is distinct from content-to-experiment identity; do not use these artifacts as State-12 or strength evidence.
+- `verify_remote_provenance()` has been extended to check optional Run attempt, Workflow ID/path, Artifact name/size and Artifact-associated Run/head SHA. A new read-only CI test calls the actual function against the live GitHub API for the pinned Run and both Artifacts. Its result is pending CI on the new PR head; no local live call is claimed because the executor cannot resolve `api.github.com` from its network.
+
+### State-12
+
+The historical verdict remains **NOT TESTED**. The three original Action Artifact ZIPs inspected previously contain 2, 22 and 32 completed pairs; Artifact 2 includes a Recovery report describing an intermediate 12-pair reconstruction, not an independent original `state.json` at 12. No historical evidence has been relabelled, reconstructed or modified. Adversarial unit fixtures remain synthetic tests only.
+
+### Three-way merge rehearsal
+
+- Base: `93b708047d84b58118b005876bbdef5f407c919a`.
+- Main's governance-only commit before the #72 merge: `c9174588d193cd98e10ea580bfe3c9e194f521b9`.
+- #72 merge commit/current main: `46fb08640ad8aeb71535875b72ebea3f18b9b24b`.
+- Main is two commits ahead of the old #74 base; it changes `.github/workflows/educational-arrows-mvp.yml` plus merged application/browser files and governance documentation.
+- A line-based three-way rehearsal for `.github/workflows/educational-arrows-mvp.yml` produced zero overlapping edit ranges. It preserved #72's 50-minute job timeout, single bounded Browser integration attempt and 45-minute process timeout, while retaining #74's manual-only TT/SEE authorization gates (default DENY). This is a static merge rehearsal, not a Git commit or GitHub mergeability result. No refs were moved.
+- Recommendation: resolve the two-commit base lag through a reviewed merge/rebase only after independent review; apply the rehearsed workflow combination and rerun the safe YAML/governance/unit checks. Do not update #74's base or head as part of this handoff.
+
+### Current CI at reviewed #74 HEAD `223955a`
+
+All five GitHub Actions runs associated with the exact HEAD completed successfully:
+- Push SEARCH-61 `52155506305`: resume tests, checkpoint artifact and separate-runner restore succeeded; Strict smoke skipped.
+- PR SEARCH-61 `52155510532`: same three jobs succeeded; Strict smoke skipped.
+- Search-depth PR `52155510544`: Python 3.11 and 3.12 functional suites succeeded; all Quiescence/full-search measurement jobs skipped.
+- Educational-arrows PR `52155510535`: Python 3.11/3.12 and Browser integration/evidence succeeded; TT-history and SEE benchmarks skipped. Android release gate was also skipped in Python 3.11 as configured.
+- Android PR `52155510548`: APK/emulator job succeeded.
+
+No Fastchess smoke, real match, A/B, benchmark, SPRT/Elo, or 640-pair run completed. The newly added live-provenance CI test will be evaluated on the next safe CI head.
+
+### PR and repository isolation
+
+- #72 is merged at `46fb08640ad8aeb71535875b72ebea3f18b9b24b`.
+- #73 is open/Draft/unmerged; its live head is to be recorded in the current PR metadata snapshot. It was not modified by this work.
+- #78 is open/Draft/unmerged at `583ab9540b7d0716234cd09be160bf511cb99bfa`; it was not modified by this work.
+- `main` remains at `46fb08640ad8aeb71535875b72ebea3f18b9b24b`.
+
+**Decision remains HOLD.** This addendum does not claim backend readiness, live content identity, historical State-12 proof, or strength measurement completion.
