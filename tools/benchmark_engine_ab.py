@@ -314,6 +314,30 @@ def build_evidence_manifest(root: Path) -> dict[str, dict[str, object]]:
             }
     return manifest
 
+def write_final_evidence_manifest(root: Path, report_path: Path) -> Path:
+    """Write a detached manifest that includes the final report's SHA-256.
+
+    The report cannot contain its own digest without a self-referential hash.
+    Keep raw-file hashes in the report and publish this detached final manifest.
+    """
+    if report_path.parent.resolve() != root.resolve() or report_path.name != "engine-ab-report.json":
+        raise ValueError("Report must be engine-ab-report.json inside the evidence directory")
+    manifest = build_evidence_manifest(root)
+    if not report_path.is_file():
+        raise FileNotFoundError(report_path)
+    report_bytes = report_path.read_bytes()
+    manifest[report_path.name] = {
+        "present": True,
+        "size_bytes": len(report_bytes),
+        "sha256": hashlib.sha256(report_bytes).hexdigest(),
+    }
+    manifest_path = root / "evidence-manifest.json"
+    manifest_path.write_text(
+        json.dumps({"schema": 1, "files": manifest}, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest_path
+
 
 def _changed_files(baseline_sha: str, candidate_sha: str) -> list[str]:
     output = _run_git("diff", "--name-only", baseline_sha, candidate_sha)
@@ -697,8 +721,17 @@ def validate_fastchess_result(
     starts = [event for event in events if event["event"] == "game_started"]
     finishes = [event for event in events if event["event"] == "game_finished"]
     aborted = [event for event in events if event["event"] == "game_aborted"]
+    aborted_ids = [
+        event.get("game") for event in aborted
+        if isinstance(event.get("game"), int) and not isinstance(event.get("game"), bool)
+    ]
+    aborted_game_ids = sorted(set(aborted_ids))
+    if len(aborted_ids) != len(aborted):
+        errors.append("Fastchess reported game_aborted event(s) with invalid game IDs")
+    if len(aborted_ids) != len(aborted_game_ids):
+        errors.append("Fastchess reported duplicate game_aborted IDs")
     if aborted:
-        errors.append(f"Fastchess reported {len(aborted)} aborted game(s)")
+        errors.append(f"Fastchess reported {len(aborted_game_ids)} aborted game(s) across {len(aborted)} abort event(s)")
 
     starts_by_id: dict[int, dict[str, object]] = {}
     for event in starts:
@@ -890,11 +923,6 @@ def validate_fastchess_result(
         )
     started_game_ids = set(starts_by_id)
     finished_game_ids = set(finishes_by_id)
-    aborted_game_ids = sorted({
-        event.get("game")
-        for event in aborted
-        if isinstance(event.get("game"), int) and not isinstance(event.get("game"), bool)
-    })
     games_not_started = (
         max(0, total_games - len(started_game_ids))
         if isinstance(total_games, int) and not isinstance(total_games, bool) and total_games >= 0
@@ -909,7 +937,8 @@ def validate_fastchess_result(
         "games_started": len(started_game_ids),
         "games_finished": len(finished_game_ids),
         "games_incomplete": len(started_game_ids - finished_game_ids),
-        "games_cancelled": len(aborted),
+        "games_cancelled": len(aborted_game_ids),
+        "cancelled_event_count": len(aborted),
         "cancelled_game_ids": aborted_game_ids,
         "games_not_started": games_not_started,
         "scheduled_games": total_games,
@@ -1217,6 +1246,7 @@ def main() -> int:
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    manifest_path = write_final_evidence_manifest(output_dir, report_path)
     print(json.dumps({
         "experiment_mode": args.mode,
         "baseline_sha": baseline_sha,
@@ -1230,6 +1260,7 @@ def main() -> int:
         "strength_status": report["strength_status"],
         "experiments": report["experiments"],
         "report": str(report_path),
+        "evidence_manifest": str(manifest_path),
     }, ensure_ascii=False, indent=2))
     return 2 if failed else 0
 
