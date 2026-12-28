@@ -25,6 +25,7 @@ from tools.benchmark_engine_ab import (
     validate_replayed_game_outcome,
     validate_fastchess_result,
     validate_sha,
+    validate_benchmark_identity,
 )
 
 
@@ -35,6 +36,25 @@ class TestEngineABBenchmark(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     validate_sha(value)
+
+    def test_benchmark_identity_accepts_only_exact_independent_pins(self):
+        baseline, candidate = "a" * 40, "b" * 40
+        validate_benchmark_identity(baseline, candidate, baseline, candidate, candidate)
+
+    def test_benchmark_identity_rejects_base_candidate_and_head_mismatches(self):
+        baseline, candidate = "a" * 40, "b" * 40
+        cases = (
+            ("c" * 40, candidate, candidate, "Baseline SHA differs"),
+            (baseline, "c" * 40, candidate, "Candidate SHA differs"),
+            (baseline, candidate, "c" * 40, "checked-out HEAD"),
+            (baseline, baseline, baseline, "must be different"),
+        )
+        for actual_baseline, actual_candidate, checked_out, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    validate_benchmark_identity(
+                        actual_baseline, actual_candidate, baseline, candidate, checked_out
+                    )
 
     def test_baseline_defaults_to_integrated_pr23_head(self):
         self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
