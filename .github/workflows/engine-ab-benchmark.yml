@@ -1,63 +1,46 @@
-name: engine-ab-benchmark
+name: HCE passed-pawn strength A/B (one mode per run)
 
 on:
-  push:
-    branches:
-      - research/engine-ab-baseline-2026-12-14
   workflow_dispatch:
     inputs:
-      baseline_sha:
-        description: Full baseline SHA (defaults to PR #23 head)
+      experiment_mode:
+        description: "Run exactly one independently reported measurement mode"
+        required: true
+        type: choice
+        options:
+          - fixed_nodes
+          - fixed_time
+      expected_candidate_sha:
+        description: "Full 40-character Candidate SHA to match the selected branch HEAD"
         required: true
         type: string
-        default: 42e99cab2a90f3207ee4165577f9624491db5a9a
-      candidate_sha:
-        description: Candidate SHA (defaults to the workflow checkout)
-        required: false
-        type: string
-      rounds:
-        description: Maximum paired opening rounds (2-320)
+      confirm_experiment:
+        description: "Explicitly authorize this one Fixed Nodes OR Fixed Time strength experiment"
         required: true
-        type: number
-        default: 100
-      nodes_per_move:
-        description: Equal node budget per move
-        required: true
-        type: number
-        default: 100000
-      time_control:
-        description: Equal UCI time control; use 10+1 or slower for Python engine
-        required: true
-        type: string
-        default: 10+1
-      opening_seed:
-        description: Reproducible decimal seed for opening generation and order
-        required: true
-        type: string
-        default: "20261214"
-      elo1:
-        description: Upper SPRT hypothesis in Elo (candidate is H1)
-        required: true
-        type: number
-        default: 2
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# Each mode has its own run, timeout, log set and artifact. Never cancel an active run.
+concurrency:
+  group: hce-passed-pawns-strength-${{ github.ref }}-${{ inputs.experiment_mode }}
+  cancel-in-progress: false
+
 jobs:
-  benchmark:
-    name: Paired PyChess A/B matches
+  passed-pawn-strength:
+    if: ${{ inputs.confirm_experiment == true }}
+    name: Passed-pawn ${{ inputs.experiment_mode }} SPRT
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    # 30 minutes below the 360-minute GitHub-hosted job limit; reserve time to
+    # write the report and upload evidence after the Fastchess process ends.
+    timeout-minutes: 330
     steps:
       - name: Check out the exact candidate with full Git history
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.candidate_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Set up Python 3.12
@@ -65,27 +48,38 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate candidate, baseline and benchmark inputs
+      - name: Validate exact current Base, candidate identity and mode budget
         env:
-          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
-          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
-          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
-          TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
-          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
+          BASELINE_SHA: 46fb08640ad8aeb71535875b72ebea3f18b9b24b
+          EXPECTED_BASELINE_SHA: 46fb08640ad8aeb71535875b72ebea3f18b9b24b
+          CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ inputs.expected_candidate_sha }}
+          EXPERIMENT_MODE: ${{ inputs.experiment_mode }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ROUNDS" =~ ^[0-9]+$ ]] && (( ROUNDS >= 2 && ROUNDS <= 320 ))
-          [[ "$NODES_PER_MOVE" =~ ^[0-9]+$ ]] && (( NODES_PER_MOVE >= 1000 ))
-          [[ "$TIME_CONTROL" =~ ^[0-9]+([.][0-9]+)?[+][0-9]+([.][0-9]+)?$ ]]
-          [[ "$OPENING_SEED" =~ ^[0-9]+$ ]] && (( 10#$OPENING_SEED <= 9223372036854775807 ))
+          [[ "$EXPECTED_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$BASELINE_SHA" = "$EXPECTED_BASELINE_SHA"
+          test "$GITHUB_REF" = "refs/heads/strength/hce-passed-pawns-isolated-2026-12-25"
+          test "$CANDIDATE_SHA" = "$EXPECTED_CANDIDATE_SHA"
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git fetch origin main --no-tags
+          test "$(git rev-parse origin/main)" = "$BASELINE_SHA"
           git cat-file -e "$BASELINE_SHA^{commit}"
+          git merge-base --is-ancestor "$BASELINE_SHA" "$CANDIDATE_SHA"
+          case "$EXPERIMENT_MODE" in
+            fixed_nodes) timeout_minutes=285 ;;
+            fixed_time) timeout_minutes=210 ;;
+            *) echo "Unsupported experiment mode: $EXPERIMENT_MODE" >&2; exit 2 ;;
+          esac
+          echo "BASELINE_SHA=$BASELINE_SHA" >> "$GITHUB_ENV"
+          echo "CANDIDATE_SHA=$CANDIDATE_SHA" >> "$GITHUB_ENV"
+          echo "EXPERIMENT_MODE=$EXPERIMENT_MODE" >> "$GITHUB_ENV"
+          echo "TIMEOUT_MINUTES=$timeout_minutes" >> "$GITHUB_ENV"
 
-      - name: Download pinned Fastchess release
+      - name: Download and verify pinned Fastchess v1.8.3-alpha
         shell: bash
         run: |
           set -euo pipefail
@@ -99,50 +93,41 @@ jobs:
           chmod +x "$binary"
           echo "FASTCHESS=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"
           "$GITHUB_WORKSPACE/$binary" -version
-          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-strict'
+          "$GITHUB_WORKSPACE/$binary" -help | grep -q -- '-events'
 
       - name: Install pinned engine verification dependency
         run: python -m pip install --require-hashes -r requirements-test.txt
 
-      - name: Validate A/B harness and opening positions
+      - name: Validate A/B harness and opening positions without running a tournament
         run: python -m unittest tests.test_engine_ab_benchmark -v
 
-      - name: Run fixed-nodes and fixed-time SPRT tournaments
-        env:
-          BASELINE_SHA: ${{ inputs.baseline_sha || '42e99cab2a90f3207ee4165577f9624491db5a9a' }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
-          ROUNDS: ${{ github.event_name == 'push' && '2' || inputs.rounds || '100' }}
-          NODES_PER_MOVE: ${{ github.event_name == 'push' && '10000' || inputs.nodes_per_move || '100000' }}
-          TIME_CONTROL: ${{ github.event_name == 'push' && '10+1' || inputs.time_control || '10+1' }}
-          OPENING_SEED: ${{ inputs.opening_seed || '20261214' }}
-          ELO1: ${{ inputs.elo1 || 2 }}
-          SMOKE_TEST: ${{ github.event_name == 'push' && 'true' || 'false' }}
+      - name: Run only the explicitly selected SPRT mode
         shell: bash
         run: |
           set -euo pipefail
-          SMOKE_ARGS=()
-          if [[ "$SMOKE_TEST" == "true" ]]; then SMOKE_ARGS+=(--smoke-test); fi
           python tools/benchmark_engine_ab.py \
+            --mode "$EXPERIMENT_MODE" \
             --baseline-sha "$BASELINE_SHA" \
             --candidate-sha "$CANDIDATE_SHA" \
+            --expected-candidate-sha "$CANDIDATE_SHA" \
             --fastchess "$FASTCHESS" \
-            --rounds "$ROUNDS" \
-            --nodes-per-move "$NODES_PER_MOVE" \
-            --time-control "$TIME_CONTROL" \
-            --opening-seed "$OPENING_SEED" \
+            --rounds 100 \
+            --nodes-per-move 10000 \
+            --time-control 5+0.5 \
+            --hash-mb 32 \
+            --opening-seed 20261214 \
             --elo0 0 \
-            --elo1 "$ELO1" \
+            --elo1 2 \
             --alpha 0.05 \
             --beta 0.05 \
-            --timeout-minutes 150 \
-            "${SMOKE_ARGS[@]}" \
-            --output-dir artifacts/engine-ab
+            --timeout-minutes "$TIMEOUT_MINUTES" \
+            --output-dir "artifacts/hce-passed-pawns-strength/$EXPERIMENT_MODE"
 
-      - name: Upload complete match evidence
+      - name: Upload this mode's raw evidence, manifest and report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pychess-engine-ab-${{ inputs.candidate_sha || github.sha }}-${{ inputs.baseline_sha || 'pr23' }}
-          path: artifacts/engine-ab/
+          name: pychess-hce-passed-pawns-strength-${{ inputs.experiment_mode }}-${{ github.sha }}-${{ github.run_id }}
+          path: artifacts/hce-passed-pawns-strength/${{ inputs.experiment_mode }}/
           if-no-files-found: warn
           retention-days: 30

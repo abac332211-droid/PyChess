@@ -38,7 +38,9 @@ public final class MainActivity extends Activity {
     private static final String TAG = "PyChessStartup";
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
-    private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
+    // Hosted TCG emulators can need over a minute to reload WebView after renderer loss.
+    // Keep a bounded recovery window with margin over the 65s observed in CI logs.
+    private static final long RENDERER_RECOVERY_TIMEOUT_MS = 90_000L;
     private static final Object WEB_ASSET_COPY_LOCK = new Object();
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());

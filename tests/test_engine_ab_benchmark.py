@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -9,6 +10,8 @@ import chess
 
 from tools.benchmark_engine_ab import (
     DEFAULT_BASELINE_SHA,
+    EXPECTED_BASELINE_SHA,
+    MODE_TIMEOUT_MINUTES,
     DEFAULT_OPENING_SEED,
     DECISION_FILES,
     OPENINGS,
@@ -25,6 +28,13 @@ from tools.benchmark_engine_ab import (
     validate_replayed_game_outcome,
     validate_fastchess_result,
     validate_sha,
+    validate_baseline_sha,
+    validate_candidate_identity,
+    resolve_mode_timeout_minutes,
+    summarize_mode_strength_status,
+    is_mode_strength_eligible,
+    build_evidence_manifest,
+    write_final_evidence_manifest,
 )
 
 
@@ -36,8 +46,78 @@ class TestEngineABBenchmark(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_sha(value)
 
-    def test_baseline_defaults_to_integrated_pr23_head(self):
-        self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
+    def test_baseline_is_pinned_to_the_current_pr_base(self):
+        self.assertEqual(DEFAULT_BASELINE_SHA, EXPECTED_BASELINE_SHA)
+        self.assertEqual(
+            validate_baseline_sha("46fb08640ad8aeb71535875b72ebea3f18b9b24b"),
+            EXPECTED_BASELINE_SHA,
+        )
+        with self.assertRaises(ValueError):
+            validate_baseline_sha("93b708047d84b58118b005876bbdef5f407c919a")
+
+    def test_candidate_identity_requires_explicit_sha_and_exact_checkout_head(self):
+        candidate = "a" * 40
+        self.assertEqual(validate_candidate_identity(candidate, candidate, candidate), candidate)
+        with self.assertRaises(ValueError):
+            validate_candidate_identity(candidate, "b" * 40, candidate)
+        with self.assertRaises(ValueError):
+            validate_candidate_identity(candidate, candidate, "c" * 40)
+
+    def test_mode_timeouts_preserve_historical_sample_budget(self):
+        self.assertEqual(MODE_TIMEOUT_MINUTES, {"fixed_nodes": 285, "fixed_time": 210})
+        self.assertEqual(resolve_mode_timeout_minutes("fixed_nodes"), 285)
+        self.assertEqual(resolve_mode_timeout_minutes("fixed_time"), 210)
+        self.assertEqual(resolve_mode_timeout_minutes("fixed_time", 285), 285)
+        for mode, minutes in (
+            ("fixed_nodes", 284),
+            ("fixed_time", 209),
+            ("fixed_nodes", 286),
+            ("unknown", 210),
+            ("fixed_nodes", True),
+        ):
+            with self.subTest(mode=mode, minutes=minutes):
+                with self.assertRaises(ValueError):
+                    resolve_mode_timeout_minutes(mode, minutes)
+
+    def test_single_mode_status_is_explicitly_not_both_mode_acceptance(self):
+        experiment = {"sprt": {"decision": "h1_accepted"}}
+        self.assertEqual(
+            summarize_mode_strength_status(
+                "fixed_nodes", experiment, True,
+                smoke_test=False, decision_logic_changed=True, rounds=100,
+            ),
+            "candidate_h1_accepted_in_fixed_nodes_only",
+        )
+        self.assertTrue(is_mode_strength_eligible(
+            experiment, True, smoke_test=False, decision_logic_changed=True, rounds=100
+        ))
+        self.assertFalse(is_mode_strength_eligible(
+            experiment, False, smoke_test=False, decision_logic_changed=True, rounds=100
+        ))
+        self.assertFalse(is_mode_strength_eligible(
+            experiment, True, smoke_test=True, decision_logic_changed=True, rounds=100
+        ))
+        self.assertEqual(
+            summarize_mode_strength_status(
+                "fixed_time", experiment, False,
+                smoke_test=False, decision_logic_changed=True, rounds=100,
+            ),
+            "not_evaluable_invalid_measurement",
+        )
+
+    def test_evidence_manifest_hashes_files_and_marks_missing_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = b"raw evidence\n"
+            (root / "events.ndjson").write_bytes(payload)
+            manifest = build_evidence_manifest(root)
+            self.assertEqual(manifest["events.ndjson"]["present"], True)
+            self.assertEqual(manifest["events.ndjson"]["size_bytes"], len(payload))
+            self.assertEqual(
+                manifest["events.ndjson"]["sha256"],
+                __import__("hashlib").sha256(payload).hexdigest(),
+            )
+            self.assertEqual(manifest["games.pgn"]["present"], False)
 
     def test_both_engine_revisions_use_clean_exact_sha_worktrees(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -127,7 +207,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(len(second), 320)
         self.assertNotEqual(first, second)
 
-    def test_fixed_nodes_command_puts_candidate_first_and_uses_strict_seeded_protocol(self):
+    def test_fixed_nodes_command_puts_candidate_first_and_uses_seeded_protocol(self):
         command = build_fastchess_command(
             Path("/tmp/fastchess"), sys.executable,
             Path("/tmp/baseline"), Path("/tmp/candidate"),
@@ -142,7 +222,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertIn("option.Hash=32", command)
         self.assertIn("option.OwnBook=false", command)
         self.assertIn("option.Threads=1", command)
-        self.assertIn("-strict", command)
+        self.assertNotIn("-strict", command)
         self.assertIn("-maxmoves", command)
         self.assertEqual(command[command.index("-maxmoves") + 1], str(MAX_MOVES))
         self.assertIn("order=random", command)
@@ -163,7 +243,7 @@ class TestEngineABBenchmark(unittest.TestCase):
         self.assertEqual(command.count("tc=10+1"), 1)
         self.assertNotIn("nodes=100000", command)
         self.assertLess(command.index("dir=/tmp/candidate"), command.index("dir=/tmp/baseline"))
-        self.assertIn("-strict", command)
+        self.assertNotIn("-strict", command)
 
     def test_sprt_parser_distinguishes_hypothesis_boundaries(self):
         self.assertEqual(parse_sprt_summary("LLR: 3.00 (+3.2%) (-2.94, 2.94) [0.00, 2.00]")["decision"], "h1_accepted")
@@ -333,7 +413,10 @@ class TestEngineABBenchmark(unittest.TestCase):
         )
         (directory / "games.pgn").write_text("\n".join(pgn_blocks), encoding="utf-8")
         if warning:
-            (directory / "fastchess.log").write_text("[WARN ] No info line available\n", encoding="utf-8")
+            (directory / "fastchess.log").write_text(
+                "[WARN ] Warning; No info line available to extract score from engine PyChess-baseline\n",
+                encoding="utf-8",
+            )
 
     def test_zero_exit_with_time_forfeit_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -346,7 +429,7 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("non-normal termination" in error for error in result["validation_errors"]))
 
-    def test_zero_exit_with_warning_is_invalid(self):
+    def test_complete_tournament_with_missing_info_warning_is_valid_for_wdl_sprt(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             self._write_valid_tournament(directory, warning=True)
@@ -354,8 +437,48 @@ class TestEngineABBenchmark(unittest.TestCase):
                 directory, returncode=0,
                 stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
             )
+            self.assertTrue(result["measurement_valid"], result["validation_errors"])
+            self.assertEqual(result["warning_count"], 1)
+            self.assertEqual(result["nonfatal_warning_count"], 1)
+
+    def test_unrecognized_fastchess_warning_remains_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, warning=True)
+            (directory / "fastchess.log").write_text(
+                "[WARN ] Warning; Engine PyChess-baseline is not responsive\n",
+                encoding="utf-8",
+            )
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
             self.assertFalse(result["measurement_valid"])
-            self.assertGreater(result["warning_count"], 0)
+            self.assertTrue(any("unrecognized warning" in error for error in result["validation_errors"]))
+
+    def test_unknown_ndjson_event_type_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
+            events.insert(-1, {"event": "unknown_future_event", "payload": {}})
+            event_path.write_text(
+                "\n".join(json.dumps(event) for event in events) + "\n",
+                encoding="utf-8",
+            )
+
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+
+            self.assertFalse(result["measurement_valid"])
+            self.assertEqual(result["validation_status"], "invalid")
+            self.assertTrue(any(
+                "unknown_future_event" in error and "line" in error
+                for error in result["validation_errors"]
+            ))
 
     def test_aborted_game_and_missing_pgn_are_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -373,6 +496,73 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("aborted game" in error for error in result["validation_errors"]))
             self.assertTrue(any("missing or empty" in error for error in result["validation_errors"]))
+            self.assertEqual(result["games_cancelled"], 1)
+            self.assertEqual(result["cancelled_event_count"], 1)
+            self.assertEqual(result["cancelled_game_ids"], [99])
+            self.assertEqual(result["games_incomplete"], 0)
+            self.assertEqual(result["games_not_started"], 0)
+            self.assertEqual(result["tournament_finish_reason"], "completed")
+
+    def test_duplicate_game_aborted_events_keep_unique_game_count_consistent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            raw = event_path.read_text(encoding="utf-8")
+            duplicate = '{"event": "game_aborted", "game": 99}'
+            raw = raw.replace(
+                '{"event": "tournament_finished"',
+                duplicate + "\n" + duplicate + "\n" + '{"event": "tournament_finished"',
+            )
+            event_path.write_text(raw, encoding="utf-8")
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("duplicate game_aborted IDs" in error for error in result["validation_errors"]))
+            self.assertEqual(result["games_cancelled"], 1)
+            self.assertEqual(result["cancelled_event_count"], 2)
+            self.assertEqual(result["cancelled_game_ids"], [99])
+
+    def test_detached_manifest_contains_sha256_of_final_report(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "games.pgn").write_text("raw evidence\n", encoding="utf-8")
+            report = directory / "engine-ab-report.json"
+            report.write_text('{"final": true}\n', encoding="utf-8")
+            manifest_path = write_final_evidence_manifest(directory, report)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            report_entry = manifest["files"]["engine-ab-report.json"]
+            self.assertEqual(report_entry["sha256"], hashlib.sha256(report.read_bytes()).hexdigest())
+            self.assertEqual(report_entry["size_bytes"], report.stat().st_size)
+            self.assertTrue(manifest["files"]["games.pgn"]["present"])
+
+    def test_incomplete_not_started_and_finish_reason_counts_are_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, rounds=1, finish_reason="error")
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
+            for event in events:
+                if event["event"] == "tournament_started":
+                    event["total_games"] = 6
+            events = [
+                event for event in events
+                if not (event["event"] == "game_finished" and event.get("game") == 2)
+            ]
+            event_path.write_text(
+                "\n".join(json.dumps(event) for event in events) + "\n",
+                encoding="utf-8",
+            )
+            result = validate_fastchess_result(
+                directory, returncode=1, stdout="", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertEqual(result["scheduled_games"], 6)
+            self.assertEqual(result["games_started"], 2)
+            self.assertEqual(result["games_finished"], 1)
+            self.assertEqual(result["games_incomplete"], 1)
+            self.assertEqual(result["games_cancelled"], 0)
+            self.assertEqual(result["games_not_started"], 4)
+            self.assertEqual(result["tournament_finish_reason"], "error")
 
     def test_finished_game_without_moves_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
