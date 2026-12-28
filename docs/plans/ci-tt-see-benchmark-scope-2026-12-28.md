@@ -84,3 +84,17 @@ The implementation scope is therefore strengthened:
 - A committed unit-test module covers authorization decisions without invoking the engine or performance scripts.
 
 This amendment supersedes the initial plan's changed-file rule and prior preservation of automatic/manual benchmark behavior. It is a safety-strengthening change required to align the implementation with Issue #80.
+
+
+## Amendment 2 — Re-run identity must also be owner-bound
+
+**Amendment date:** 2026-12-28
+
+A review of GitHub's documented `github.actor` and `github.triggering_actor` semantics showed that a workflow re-run can be initiated by a different user while retaining the original actor's privileges. The authorization gate therefore checks both identities:
+
+- `github.actor` (the original workflow actor) must equal `github.repository_owner`.
+- `github.triggering_actor` (the current actor, including a re-run initiator) must also equal `github.repository_owner`.
+
+A re-run by a non-owner is denied even when the original workflow was started by the owner. A re-run by the owner of a workflow initially started by a non-owner is also denied.
+
+The committed regression suite covers both directions. The expected number of authorization unit tests is now 15.
