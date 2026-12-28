@@ -256,6 +256,7 @@ jobs:
       - name: Verify current-run Artifact ownership and content identity (read-only)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROVENANCE_LIVE_REQUIRED: "true"
           HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECKPOINT_ARTIFACT_ID: ${{ needs.artifact-checkpoint.outputs.artifact_id }}
           CHECKPOINT_ARTIFACT_DIGEST: ${{ needs.artifact-checkpoint.outputs.artifact_digest }}

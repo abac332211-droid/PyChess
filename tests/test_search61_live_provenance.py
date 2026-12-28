@@ -76,6 +76,21 @@ class LiveGitHubProvenanceTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        required = {
+            "GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+            "HARNESS_SHA", "CHECKPOINT_ARTIFACT_ID", "RESTORED_ARTIFACT_ID",
+            "CHECKPOINT_ARTIFACT_DIGEST", "RESTORED_ARTIFACT_DIGEST",
+            "CHECKPOINT_DIRECTORY", "RESTORED_DIRECTORY",
+        }
+        if os.environ.get("PROVENANCE_LIVE_REQUIRED") != "true":
+            raise unittest.SkipTest(
+                "Live GitHub provenance is isolated to the provenance-live workflow job"
+            )
+        missing = sorted(key for key in required if not os.environ.get(key))
+        if missing:
+            raise AssertionError(
+                "Dedicated live provenance job is missing required inputs: " + ", ".join(missing)
+            )
         cls.token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
         cls.repository = os.environ["GITHUB_REPOSITORY"]
         cls.run_id = os.environ["GITHUB_RUN_ID"]
