@@ -1,34 +1,9 @@
 name: opponent-strength-calibration
 
 on:
-  push:
+  pull_request:
     branches:
-      - feat/opponent-levels-undo-2026-12-11
-      - ops/calibration-unbounded-auto-draw-2026-12-15
-      - integration/search-depth-opponent-calibration-2026-12-16
-  workflow_dispatch:
-    inputs:
-      pair:
-        description: Adjacent difficulty levels to compare
-        required: true
-        type: choice
-        options:
-          - 1-2
-          - 2-3
-          - 3-4
-          - 4-5
-        default: 1-2
-      pairs:
-        description: Number of unique paired openings (2-20)
-        required: true
-        type: number
-        default: 20
-      max_plies:
-        description: Maximum total plies per game; capped games invalidate the conclusion
-        required: true
-        type: number
-        default: 300
-
+      - main
 permissions:
   contents: read
 
@@ -36,7 +11,7 @@ jobs:
   calibration:
     # Keep this legacy bounded comparison on its original branch only.
     # The integration branch runs the separate unbounded full-matrix job below.
-    if: github.ref == 'refs/heads/feat/opponent-levels-undo-2026-12-11'
+    if: false # Entire benchmark workflow disabled pending explicit authorization.
     name: Paired-opening engine match
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -78,6 +53,7 @@ jobs:
           echo "pairs=$pairs" >> "$GITHUB_OUTPUT"
           echo "max_plies=$max_plies" >> "$GITHUB_OUTPUT"
       - name: Run isolated, color-swapped real-engine matches
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_strength.py \
             --pair "${{ steps.parameters.outputs.pair }}" \
@@ -95,7 +71,7 @@ jobs:
           retention-days: 30
 
   full-matrix:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/ops/calibration-unbounded-auto-draw-2026-12-15' || github.ref == 'refs/heads/integration/search-depth-opponent-calibration-2026-12-16')
+    if: false # Entire benchmark workflow disabled pending explicit authorization.
     name: Full calibration ${{ matrix.pair }}
     strategy:
       fail-fast: false
@@ -113,6 +89,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run full paired-opening calibration to automatic chess termination
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_strength.py \
             --pair "${{ matrix.pair }}" \

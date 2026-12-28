@@ -1,54 +1,15 @@
 name: opponent-strength-tuning
 
 on:
-  push:
+  pull_request:
     branches:
-      - ops/opponent-level-tuning-protocol-2026-12-16
-      - integration/search-depth-opponent-calibration-2026-12-16
-  workflow_dispatch:
-    inputs:
-      stage:
-        description: Run the independent holdout confirmation (or choose an exploratory stage)
-        required: true
-        type: choice
-        options:
-          - explore-l2
-          - explore-l1
-          - explore-l5
-          - confirm
-        default: confirm
-      pair:
-        description: Pair for exploratory stages; confirmation runs all four pairs
-        required: false
-        type: choice
-        options:
-          - 1-2
-          - 2-3
-          - 3-4
-          - 4-5
-        default: 2-3
-      candidate_id:
-        description: Immutable label for this frozen profile snapshot
-        required: false
-        type: string
-        default: frozen-main-profiles-4b5f402
-      overrides_json:
-        description: Complete frozen snapshot of all five profiles; do not edit for this confirmation
-        required: true
-        type: string
-        default: '{"1":{"depth":2,"multipv":5,"max_loss_cp":300,"mate_slack":4},"2":{"depth":3,"multipv":4,"max_loss_cp":160,"mate_slack":3},"3":{"depth":3,"multipv":1,"max_loss_cp":0,"mate_slack":0},"4":{"depth":4,"multipv":2,"max_loss_cp":30,"mate_slack":1},"5":{"depth":5,"multipv":1,"max_loss_cp":0,"mate_slack":0}}'
-      pairs:
-        description: Pair count for exploration; confirmation is fixed at 20
-        required: false
-        type: number
-        default: 8
-
+      - main
 permissions:
   contents: read
 
 jobs:
   level-2-exploration:
-    if: github.event_name == 'push' || inputs.stage == 'explore-l2'
+    if: false # Entire benchmark workflow disabled pending explicit authorization.
     name: Level 2 candidate loss window ${{ matrix.max_loss_cp }} cp
     strategy:
       fail-fast: false
@@ -66,6 +27,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 2 exploratory candidate against frozen level 3
+        if: false # Blocked pending explicit authorization.
         run: |
           python tools/benchmark_opponent_tuning.py --stage explore-l2 --candidate-id 'l2-loss-${{ matrix.max_loss_cp }}' --pair 2-3 --overrides-json '{"2":{"max_loss_cp":${{ matrix.max_loss_cp }}}}' --pairs 8 --seed 20261216 --output 'artifacts/l2-loss-${{ matrix.max_loss_cp }}.json'
       - name: Upload raw candidate matches
@@ -78,7 +40,7 @@ jobs:
           retention-days: 30
 
   manual-exploration:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage != 'explore-l2' && inputs.stage != 'confirm'
+    if: false # Entire benchmark workflow disabled pending explicit authorization.
     name: Manual ${{ inputs.stage }} candidate
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -92,6 +54,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run level 1 or level 5 candidate
+        if: false # Blocked pending explicit authorization.
         env:
           STAGE: ${{ inputs.stage }}
           PAIR: ${{ inputs.pair }}
@@ -110,7 +73,7 @@ jobs:
           retention-days: 30
 
   independent-confirmation:
-    if: github.event_name == 'workflow_dispatch' && inputs.stage == 'confirm'
+    if: false # Entire benchmark workflow disabled pending explicit authorization.
     name: Independent confirmation ${{ matrix.pair }}
     strategy:
       fail-fast: false
@@ -128,6 +91,7 @@ jobs:
       - name: Install pinned engine test dependencies
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Run frozen profiles on independent holdout openings
+        if: false # Blocked pending explicit authorization.
         env:
           PAIR: ${{ matrix.pair }}
           OVERRIDES: ${{ inputs.overrides_json }}
