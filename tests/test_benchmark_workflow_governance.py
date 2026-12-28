@@ -89,5 +89,48 @@ class BenchmarkWorkflowGovernanceTests(unittest.TestCase):
         self.assertEqual(text.count("if: inputs.scope == 'SEARCH_DEPTH'"), 4)
 
 
+    def test_opponent_calibration_has_no_automatic_match_trigger(self):
+        text = read(".github/workflows/opponent-strength-calibration.yml")
+        events = text.split("on:", 1)[1].split("permissions:", 1)[0]
+
+        self.assertRegex(events, r"(?m)^  workflow_dispatch:")
+        self.assertNotRegex(events, r"(?m)^  (?:push|pull_request):")
+        self.assertIn("        default: DENY", events)
+        self.assertIn("        default: NONE", events)
+        self.assertIn("I_AUTHORIZE_OPPONENT_CALIBRATION", events)
+        self.assertIn("        required: true", events)
+        self.assertIn("target_sha:", events)
+
+    def test_every_opponent_calibration_match_job_is_authorized_and_sha_pinned(self):
+        text = read(".github/workflows/opponent-strength-calibration.yml")
+        expected_scopes = {
+            "calibration": "SINGLE_PAIR",
+            "full-matrix": "FULL_MATRIX",
+        }
+        for job, scope in expected_scopes.items():
+            with self.subTest(job=job):
+                match = re.search(
+                    rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  [a-z0-9_-]+:\n|\Z)",
+                    text,
+                )
+                self.assertIsNotNone(match)
+                block = match.group(1)
+                gate = re.search(r"(?m)^    if: (.+)$", block)
+                self.assertIsNotNone(gate)
+                condition = gate.group(1)
+                self.assertIn("github.event_name == 'workflow_dispatch'", condition)
+                self.assertIn("github.ref == 'refs/heads/main'", condition)
+                self.assertIn("inputs.authorization == 'I_AUTHORIZE_OPPONENT_CALIBRATION'", condition)
+                self.assertIn(f"inputs.scope == '{scope}'", condition)
+                self.assertIn("inputs.target_sha == github.sha", condition)
+                self.assertIn("ref: ${{ inputs.target_sha }}", block)
+                self.assertIn('test "$GITHUB_REF" = "refs/heads/main"', block)
+                self.assertIn('test "$TARGET_SHA" = "$GITHUB_SHA"', block)
+                self.assertIn('test "$(git rev-parse HEAD)" = "$TARGET_SHA"', block)
+                self.assertRegex(block, r"python tools/benchmark_opponent_strength\.py")
+
+        self.assertEqual(text.count("python tools/benchmark_opponent_strength.py"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
