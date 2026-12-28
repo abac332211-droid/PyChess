@@ -20,18 +20,24 @@ class TestEval(unittest.TestCase):
         reset_eval_defaults()
 
     def test_passed_pawn_bonus_covers_all_advancement_bands_for_both_colours(self):
-        mg = eval_mod.PASSED_PAWN_BONUS_MG_CP
-        eg = eval_mod.PASSED_PAWN_BONUS_EG_CP
-        for advancement in range(7):
+        # Independent policy expectations: do not derive expected values from
+        # the production bonus table this test is intended to verify.
+        expected = (
+            (0, 0),
+            (4, 8),
+            (8, 16),
+            (16, 32),
+            (28, 55),
+            (48, 90),
+            (80, 150),
+        )
+        for advancement, expected_bonus in enumerate(expected):
             with self.subTest(colour="white", advancement=advancement):
                 board = ["."] * 64
                 board[7] = "k"
                 board[63] = "K"
                 board[(6 - advancement) * 8 + 3] = "P"
-                self.assertEqual(
-                    eval_mod._passed_pawn_bonus(board),
-                    (mg[advancement], eg[advancement]),
-                )
+                self.assertEqual(eval_mod._passed_pawn_bonus(board), expected_bonus)
             with self.subTest(colour="black", advancement=advancement):
                 board = ["."] * 64
                 board[7] = "k"
@@ -39,7 +45,7 @@ class TestEval(unittest.TestCase):
                 board[(1 + advancement) * 8 + 3] = "p"
                 self.assertEqual(
                     eval_mod._passed_pawn_bonus(board),
-                    (-mg[advancement], -eg[advancement]),
+                    (-expected_bonus[0], -expected_bonus[1]),
                 )
 
     def test_passed_pawn_is_blocked_by_enemy_pawn_on_same_or_adjacent_file_ahead(self):
@@ -87,6 +93,102 @@ class TestEval(unittest.TestCase):
         edge_black[3 * 8 + 7] = "p"
         edge_black[4 * 8 + 6] = "P"
         self.assertEqual(eval_mod._passed_pawn_bonus(edge_black), (0, 0))
+
+    def test_edge_file_passers_check_the_only_adjacent_file_for_both_colours(self):
+        cases = (
+            ("white a-file blocked by b-file", "P", 32, "p", 25),
+            ("white h-file blocked by g-file", "P", 39, "p", 30),
+            ("black a-file blocked by b-file", "p", 24, "P", 33),
+            ("black h-file blocked by g-file", "p", 31, "P", 38),
+        )
+        for label, passer, passer_square, blocker, blocker_square in cases:
+            with self.subTest(case=label):
+                board = ["."] * 64
+                board[7] = "k"
+                board[63] = "K"
+                board[passer_square] = passer
+                board[blocker_square] = blocker
+                self.assertEqual(eval_mod._passed_pawn_bonus(board), (0, 0))
+
+    def test_multiple_passed_pawns_sum_independently_for_each_colour(self):
+        white_only = ["."] * 64
+        white_only[4] = "k"
+        white_only[60] = "K"
+        white_only[32] = "P"  # a4: advancement band 2
+        white_only[18] = "P"  # c6: advancement band 4
+        self.assertEqual(eval_mod._passed_pawn_bonus(white_only), (36, 71))
+
+        black_only = ["."] * 64
+        black_only[4] = "k"
+        black_only[60] = "K"
+        black_only[13] = "p"  # f7: advancement band 0
+        black_only[23] = "p"  # h6: advancement band 1
+        self.assertEqual(eval_mod._passed_pawn_bonus(black_only), (-4, -8))
+
+        both_colours = [piece for piece in white_only]
+        for square, piece in enumerate(black_only):
+            if piece in ("p", "P"):
+                both_colours[square] = piece
+        self.assertEqual(eval_mod._passed_pawn_bonus(both_colours), (32, 63))
+
+    def test_passed_pawn_evaluation_is_stable_across_piece_insertion_orders(self):
+        entries = (
+            (60, "K"), (4, "k"), (32, "P"), (18, "P"),
+            (13, "p"), (23, "p"), (9, "N"), (54, "r"),
+        )
+        forward = ["."] * 64
+        reverse = ["."] * 64
+        for square, piece in entries:
+            forward[square] = piece
+        for square, piece in reversed(entries):
+            reverse[square] = piece
+
+        first = Position()
+        second = Position()
+        first.board = forward
+        second.board = reverse
+        self.assertEqual(first.board, second.board)
+        self.assertEqual(first.evaluate(), second.evaluate())
+
+    def test_passed_pawn_evaluation_is_colour_rank_mirror_symmetric(self):
+        board = ["."] * 64
+        entries = (
+            (60, "K"), (4, "k"), (32, "P"), (18, "P"),
+            (13, "p"), (23, "p"), (9, "N"), (54, "r"),
+        )
+        for square, piece in entries:
+            board[square] = piece
+
+        mirrored = ["."] * 64
+        for square, piece in enumerate(board):
+            if piece != ".":
+                mirrored[square ^ 56] = piece.swapcase()
+
+        self.assertEqual(
+            eval_mod._passed_pawn_bonus(mirrored),
+            tuple(-value for value in eval_mod._passed_pawn_bonus(board)),
+        )
+        white_to_move = Position()
+        mirrored_white_to_move = Position()
+        white_to_move.board = board
+        mirrored_white_to_move.board = mirrored
+        self.assertEqual(
+            mirrored_white_to_move.evaluate(),
+            -white_to_move.evaluate(),
+        )
+
+        white_score = white_to_move.evaluate()
+        black_to_move = Position()
+        mirrored_black_to_move = Position()
+        black_to_move.board = board
+        mirrored_black_to_move.board = mirrored
+        black_to_move.turn = "b"
+        mirrored_black_to_move.turn = "b"
+        self.assertEqual(black_to_move.evaluate(), -white_score)
+        self.assertEqual(
+            mirrored_black_to_move.evaluate(),
+            -mirrored_white_to_move.evaluate(),
+        )
 
     @unittest.skipUnless(HAS_CHESS, "python-chess not installed")
     def test_tapered_eval_matches_reference_across_hce_fens(self):
