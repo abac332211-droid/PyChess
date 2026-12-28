@@ -108,15 +108,14 @@ jobs:
           python -m unittest tests.test_uci_concurrency -v
           python -m unittest tests.test_engine_ab_benchmark.TestEngineABBenchmark.test_fastchess_command_enables_engine_and_search_telemetry -v
           python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
-      - name: Verify pinned GitHub Run and Artifacts through the live API (read-only)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python -m unittest tests.test_search61_live_provenance -v
 
   artifact-checkpoint:
     name: Create immutable checkpoint Artifact
     needs: resume-unit
     runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.checkpoint_upload.outputs['artifact-id'] }}
+      artifact_digest: ${{ steps.checkpoint_upload.outputs['artifact-digest'] }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -126,8 +125,11 @@ jobs:
           python-version: "3.12"
       - name: Create checkpoint with a hash-chained event journal and batch Manifest
         shell: bash
+        env:
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python - <<'PY'
+          import os
           from pathlib import Path
           from tests.test_engine_ab_resume import identity
           from tools.benchmark_engine_ab_resume import (
@@ -137,9 +139,17 @@ jobs:
           root = Path("resume-checkpoint")
           batch = root / "batches" / "batch-0001"
           batch.mkdir(parents=True)
-          state = new_state(identity())
+          pinned_identity = identity()
+          pinned_identity["harness_sha"] = os.environ["HARNESS_SHA"]
+          state = new_state(pinned_identity)
           chain = root / "events.chain.ndjson"
-          append_event(chain, state, {"kind": "checkpoint_created", "batch_id": "batch-0001"})
+          append_event(chain, state, {
+              "kind": "checkpoint_created",
+              "batch_id": "batch-0001",
+              "source_classification": "synthetic",
+              "completed_pairs": 0,
+              "target_pairs": 640,
+          })
           for name in REQUIRED_FILES:
               (batch / name).write_text("synthetic recovery fixture: " + name + "\n", encoding="utf-8")
           manifest = create_batch_manifest(batch, state["experiment_id"], "batch-0001")
@@ -150,6 +160,7 @@ jobs:
           atomic_write_json(root / "state.json", state)
           PY
       - uses: actions/upload-artifact@v4
+        id: checkpoint_upload
         with:
           name: search61-resume-checkpoint-${{ github.run_id }}
           path: resume-checkpoint/
@@ -160,6 +171,9 @@ jobs:
     name: Restore checkpoint on a separate GitHub Actions runner
     needs: artifact-checkpoint
     runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.restored_upload.outputs['artifact-id'] }}
+      artifact_digest: ${{ steps.restored_upload.outputs['artifact-digest'] }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -173,8 +187,11 @@ jobs:
           path: resume-restored/
       - name: Verify restored identity, journal and evidence; replay batch idempotently
         shell: bash
+        env:
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python - <<'PY'
+          import os
           from pathlib import Path
           from tests.test_engine_ab_resume import identity
           from tools.benchmark_engine_ab_resume import (
@@ -182,7 +199,9 @@ jobs:
               load_state, register_batch, verify_batch_manifest, verify_event_chain,
           )
           root = Path("resume-restored")
-          state = load_state(root / "state.json", identity())
+          pinned_identity = identity()
+          pinned_identity["harness_sha"] = os.environ["HARNESS_SHA"]
+          state = load_state(root / "state.json", pinned_identity)
           verify_event_chain(root / "events.chain.ndjson", state)
           batch = root / "batches" / "batch-0001"
           manifest = verify_batch_manifest(batch, state["experiment_id"])
@@ -197,11 +216,54 @@ jobs:
           atomic_write_json(root / "state.json", state)
           PY
       - uses: actions/upload-artifact@v4
+        id: restored_upload
         with:
           name: search61-resume-restored-${{ github.run_id }}
           path: resume-restored/
           if-no-files-found: error
           retention-days: 14
+
+  provenance-live:
+    name: Verify current Run and synthetic checkpoint Artifacts through live GitHub API
+    needs: [artifact-checkpoint, artifact-restore]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned verification dependencies
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: search61-resume-checkpoint-${{ github.run_id }}
+          path: provenance-checkpoint/
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: search61-resume-restored-${{ github.run_id }}
+          path: provenance-restored/
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+      - name: Verify current-run Artifact ownership and content identity (read-only)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HARNESS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHECKPOINT_ARTIFACT_ID: ${{ needs.artifact-checkpoint.outputs.artifact_id }}
+          CHECKPOINT_ARTIFACT_DIGEST: ${{ needs.artifact-checkpoint.outputs.artifact_digest }}
+          RESTORED_ARTIFACT_ID: ${{ needs.artifact-restore.outputs.artifact_id }}
+          RESTORED_ARTIFACT_DIGEST: ${{ needs.artifact-restore.outputs.artifact_digest }}
+          CHECKPOINT_DIRECTORY: provenance-checkpoint
+          RESTORED_DIRECTORY: provenance-restored
+        run: python -m unittest tests.test_search61_live_provenance -v
 
   fastchess-strict-smoke:
     if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.authorize_strict_smoke == 'I_AUTHORIZE_STRICT_SMOKE' }}

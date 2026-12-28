@@ -698,6 +698,8 @@ def verify_remote_provenance(
         or any(not isinstance(item, str) or not item.isdecimal() for item in run_ids)
     ):
         return {"status": "FAIL", "detail": "Remote provenance IDs must be numeric strings."}
+    if len(set(artifact_ids)) != len(artifact_ids) or len(set(run_ids)) != len(run_ids):
+        return {"status": "FAIL", "detail": "Remote provenance IDs contain duplicates."}
     if set(artifact_run_map) != set(artifact_ids):
         return {"status": "FAIL", "detail": "artifact_run_map does not cover exactly artifact_ids."}
     if set(artifact_run_map.values()) != set(run_ids):
@@ -759,9 +761,15 @@ def verify_remote_provenance(
                 run_url = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
                 run = get_json(run_url)
                 run_cache[run_id] = run
-            actual_repo = (run.get("repository") or {}).get("full_name")
+            run_repository = run.get("repository") or {}
+            actual_repo = run_repository.get("full_name")
             if not isinstance(actual_repo, str) or actual_repo.casefold() != repository.casefold():
                 raise VerificationError(f"Run {run_id} belongs to repository {actual_repo!r}, not {repository}")
+            expected_repository_id = provenance.get("repository_id")
+            if expected_repository_id is not None and str(run_repository.get("id")) != str(expected_repository_id):
+                raise VerificationError(
+                    f"Run {run_id} repository ID mismatch: {run_repository.get('id')!r} != {expected_repository_id!r}"
+                )
             if str(run.get("id")) != run_id:
                 raise VerificationError(f"Run {run_id} API response returned a different Run ID")
             if run.get("head_sha") != expected_harness_sha:
@@ -812,6 +820,22 @@ def verify_remote_provenance(
                     raise VerificationError(
                         f"Artifact {artifact_id} workflow_run head SHA differs from immutable Harness SHA"
                     )
+                if expected_repository_id is not None:
+                    for repository_field in ("repository_id", "head_repository_id"):
+                        actual_id = artifact_workflow_run.get(repository_field)
+                        if actual_id is None:
+                            raise VerificationError(
+                                f"Artifact {artifact_id} workflow_run is missing {repository_field}"
+                            )
+                        if str(actual_id) != str(expected_repository_id):
+                            raise VerificationError(
+                                f"Artifact {artifact_id} workflow_run {repository_field} mismatch: "
+                                f"{actual_id!r} != {expected_repository_id!r}"
+                            )
+            elif expected_repository_id is not None:
+                raise VerificationError(
+                    f"Artifact {artifact_id} is missing workflow_run ownership metadata"
+                )
             expected_names = provenance.get("artifact_names", {})
             if artifact_id in expected_names and artifact.get("name") != expected_names[artifact_id]:
                 raise VerificationError(f"Artifact {artifact_id} name mismatch")
