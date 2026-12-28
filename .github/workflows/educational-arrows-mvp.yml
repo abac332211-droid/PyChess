@@ -72,7 +72,76 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Compile all Python sources
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
+      - name: Determine TT and SEE benchmark scope
+        id: benchmark_scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          write_decision() {
+            local run_benchmarks="$1"
+            local reason="$2"
+            {
+              echo "run=${run_benchmarks}"
+              echo "reason=${reason}"
+            } >> "$GITHUB_OUTPUT"
+            {
+              echo "### TT/SEE benchmark scope"
+              echo "- Decision: `\${run_benchmarks}`"
+              echo "- Reason: ${reason}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            write_decision "true" "Manual workflow_dispatch; existing explicit invocation behavior is preserved."
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base_sha="$PR_BASE_SHA"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            base_sha="$PUSH_BEFORE_SHA"
+          else
+            write_decision "false" "Event type is not eligible for TT/SEE measurements; skipped fail-closed."
+            exit 0
+          fi
+
+          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then
+            write_decision "true" "No prior commit is available for comparison; preserve existing push behavior."
+            exit 0
+          fi
+
+          if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            write_decision "false" "Cannot resolve both comparison commits; measurements skipped fail-closed."
+            exit 0
+          fi
+
+          changed_files="$RUNNER_TEMP/tt-see-changed-files.txt"
+          if ! git diff --name-only "$base_sha" "$HEAD_SHA" > "$changed_files"; then
+            write_decision "false" "Cannot calculate changed files; measurements skipped fail-closed."
+            exit 0
+          fi
+
+          benchmark_inputs="$RUNNER_TEMP/tt-see-benchmark-inputs.txt"
+          if grep -E '^(engine\.py|pychess_engine/.*|tools/benchmark_tt_history\.py|tools/benchmark_see_ordering\.py|requirements-test\.txt)$' "$changed_files" > "$benchmark_inputs"; then
+            write_decision "true" "At least one TT/SEE runtime or benchmark input changed."
+            {
+              echo ""
+              echo "**Relevant changed inputs:**"
+              while IFS= read -r path; do
+                printf -- '- `%s`\n' "$path"
+              done < "$benchmark_inputs"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            write_decision "false" "No TT/SEE benchmark input changed; functional and required validation continue."
+          fi
       - name: TT history benchmark (baseline or post-fix)
+        if: steps.benchmark_scope.outputs.run == 'true'
         env:
           PYCHESS_EVENT_SHA: ${{ github.sha }}
           PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
@@ -90,7 +159,7 @@ jobs:
       - name: Run unittest suite
         run: python -m unittest discover -v
       - name: SEE capture-ordering benchmark (Python 3.12 only)
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && steps.benchmark_scope.outputs.run == 'true'
         env:
           GITHUB_SHA: ${{ github.sha }}
         run: python tools/benchmark_see_ordering.py
