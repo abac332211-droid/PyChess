@@ -106,12 +106,12 @@ jobs:
           python -m unittest tests.test_search61_state12_verifier -v
           python -m unittest tests.test_search61_workflow_governance -v
           python -m unittest tests.test_uci_concurrency -v
+          python -m unittest tests.test_engine_ab_benchmark.TestEngineABBenchmark.test_fastchess_command_enables_engine_and_search_telemetry -v
+          python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
       - name: Verify pinned GitHub Run and Artifacts through the live API (read-only)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -m unittest tests.test_search61_live_provenance -v
-          python -m unittest tests.test_engine_ab_benchmark.TestEngineABBenchmark.test_fastchess_command_enables_engine_and_search_telemetry -v
-          python -m unittest tests.test_engine_ab_benchmark.TestRunExperimentEvidenceProtection -v
 
   artifact-checkpoint:
     name: Create immutable checkpoint Artifact
