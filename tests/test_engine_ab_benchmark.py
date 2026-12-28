@@ -479,7 +479,7 @@ class TestEngineABBenchmark(unittest.TestCase):
     def test_incomplete_not_started_and_finish_reason_counts_are_reported(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            self._write_valid_tournament(directory, finish_reason="error")
+            self._write_valid_tournament(directory, rounds=1, finish_reason="error")
             event_path = directory / "events.ndjson"
             events = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
             for event in events:
