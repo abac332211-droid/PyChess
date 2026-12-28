@@ -1,0 +1,67 @@
+# Plan: Scope TT/SEE CI Measurements to Relevant Changes
+
+**Status:** EXECUTION IN PROGRESS  
+**Date:** 2026-12-28  
+**Repository:** `abac332211-droid/PyChess`  
+**Target branch:** `ci/tt-see-benchmark-scope-2026-12-28`  
+**Baseline main SHA:** `46fb08640ad8aeb71535875b72ebea3f18b9b24b`  
+**Related work:** Proposed `docs/governance/engineering-documentation-policy.md` on `docs/engineering-documentation-policy-2026-12-28`  
+**Related governance:** Issue #80 — Continue Development Without Weakening Merge Safety
+
+## Objective
+
+Prevent the TT-history and SEE-ordering performance measurement steps in `.github/workflows/educational-arrows-mvp.yml` from running on pull requests that do not change their relevant engine or benchmark inputs, including documentation-only pull requests.
+
+## Scope
+
+- Keep the workflow-level triggers unchanged.
+- Keep the `validate` matrix jobs and their names unchanged.
+- Keep the `browser-evidence` job and dependency unchanged.
+- Keep the four required Ruleset status-check contexts unchanged.
+- Gate only the TT-history and SEE-ordering benchmark steps.
+- Determine scope from the changed files for pull-request and push events.
+- Preserve existing explicit `workflow_dispatch` behavior.
+- Fail closed for measurements if a pull-request or push diff cannot be established, and report that the benchmark scope was unknown rather than calling it a pass.
+
+## Benchmark-relevant inputs
+
+Run the measurements when a change touches at least one of:
+
+- `engine.py`
+- `pychess_engine/**`
+- `tools/benchmark_tt_history.py`
+- `tools/benchmark_see_ordering.py`
+- `requirements-test.txt`
+
+A change limited to documentation, CI configuration, Android/web assets, or unrelated files must not run these two performance measurements.
+
+## Safety constraints
+
+- Do not add workflow-level path filters; they could cause required checks to remain absent or pending.
+- Do not skip or rename the `validate` or `browser-evidence` jobs.
+- Do not change required-check configuration, Rulesets, branch protection, permissions, or the workflow triggers.
+- Do not dispatch or run any workflow, benchmark, match, Fastchess, SPRT, or Elo measurement as part of this task.
+- Do not modify `main`, PR #74, or the existing documentation-policy branch.
+- Do not open a PR until static verification confirms that the two measurements are conditionally skipped for documentation-only changes and that required jobs remain structurally present.
+
+## Acceptance criteria
+
+1. The TT and SEE steps have explicit step-level conditions using one shared, auditable scope decision.
+2. Documentation-only PR changes resolve to `run=false` for both measurements.
+3. Changes to benchmark-relevant inputs resolve to `run=true`.
+4. A manual `workflow_dispatch` preserves the current deliberate manual-run behavior.
+5. If a comparison SHA or diff cannot be resolved, the measurements are skipped and the summary identifies the scope as unknown.
+6. The required job names and workflow triggers are unchanged.
+7. All four required Ruleset contexts remain structurally supplied by the existing Python and Android workflows.
+8. The implementation is read back from GitHub and reviewed at its resulting commit SHA.
+9. No workflow or benchmark is executed during implementation.
+
+## Planned deliverables
+
+- This plan, committed before implementation.
+- A narrowly scoped update to `.github/workflows/educational-arrows-mvp.yml`.
+- An execution record documenting exact commit/blob SHAs, static checks performed, and limitations.
+
+## Approval boundary
+
+This task authorizes preparation of the isolated branch and its implementation commits only. It does not authorize merging, changing repository enforcement, or launching performance measurements.
