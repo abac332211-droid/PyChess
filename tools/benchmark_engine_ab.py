@@ -888,16 +888,33 @@ def validate_fastchess_result(
         errors.append(
             f"Tournament stopped after {len(finishes)} of {total_games} scheduled games without a matching SPRT finish reason"
         )
+    started_game_ids = set(starts_by_id)
+    finished_game_ids = set(finishes_by_id)
+    aborted_game_ids = sorted({
+        event.get("game")
+        for event in aborted
+        if isinstance(event.get("game"), int) and not isinstance(event.get("game"), bool)
+    })
+    games_not_started = (
+        max(0, total_games - len(started_game_ids))
+        if isinstance(total_games, int) and not isinstance(total_games, bool) and total_games >= 0
+        else None
+    )
     return {
         "measurement_valid": not errors,
         "validation_status": "valid" if not errors else "invalid",
         "validation_errors": errors,
         "warning_count": len(observed_warnings),
         "nonfatal_warning_count": len(nonfatal_warnings),
-        "games_started": len(starts),
-        "games_finished": len(finishes),
+        "games_started": len(started_game_ids),
+        "games_finished": len(finished_game_ids),
+        "games_incomplete": len(started_game_ids - finished_game_ids),
+        "games_cancelled": len(aborted),
+        "cancelled_game_ids": aborted_game_ids,
+        "games_not_started": games_not_started,
         "scheduled_games": total_games,
         "rounds_completed": len(rounds),
+        "tournament_finish_reason": finish_reason,
         "game_results": {str(game_id): event.get("result") for game_id, event in finishes_by_id.items()},
         "game_terminations": {str(game_id): event.get("termination") for game_id, event in finishes_by_id.items()},
         "move_counts": {str(game_id): len(moves_by_game.get(game_id, [])) for game_id in starts_by_id},
@@ -1171,6 +1188,16 @@ def main() -> int:
     if mode_result.get("sprt", {}).get("decision") not in ("h0_accepted", "h1_accepted"):
         mode_exclusion_reasons.append("no_sprt_boundary_decision")
     report["measurement_status"] = "valid" if measurement_valid else "invalid"
+    report["run_summary"] = {
+        "mode": args.mode,
+        "scheduled_games": mode_result.get("scheduled_games"),
+        "games_started": mode_result.get("games_started"),
+        "games_finished": mode_result.get("games_finished"),
+        "games_incomplete": mode_result.get("games_incomplete"),
+        "games_cancelled": mode_result.get("games_cancelled"),
+        "games_not_started": mode_result.get("games_not_started"),
+        "tournament_finish_reason": mode_result.get("tournament_finish_reason"),
+    }
     report["mode_strength_eligible"] = mode_strength_eligible
     # A single-mode report can never satisfy the overall two-mode acceptance gate.
     report["strength_eligible"] = False

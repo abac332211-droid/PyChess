@@ -470,6 +470,40 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("aborted game" in error for error in result["validation_errors"]))
             self.assertTrue(any("missing or empty" in error for error in result["validation_errors"]))
+            self.assertEqual(result["games_cancelled"], 1)
+            self.assertEqual(result["cancelled_game_ids"], [99])
+            self.assertEqual(result["games_incomplete"], 0)
+            self.assertEqual(result["games_not_started"], 0)
+            self.assertEqual(result["tournament_finish_reason"], "completed")
+
+    def test_incomplete_not_started_and_finish_reason_counts_are_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory, finish_reason="error")
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
+            for event in events:
+                if event["event"] == "tournament_started":
+                    event["total_games"] = 6
+            events = [
+                event for event in events
+                if not (event["event"] == "game_finished" and event.get("game") == 2)
+            ]
+            event_path.write_text(
+                "\n".join(json.dumps(event) for event in events) + "\n",
+                encoding="utf-8",
+            )
+            result = validate_fastchess_result(
+                directory, returncode=1, stdout="", stderr="",
+            )
+            self.assertFalse(result["measurement_valid"])
+            self.assertEqual(result["scheduled_games"], 6)
+            self.assertEqual(result["games_started"], 2)
+            self.assertEqual(result["games_finished"], 1)
+            self.assertEqual(result["games_incomplete"], 1)
+            self.assertEqual(result["games_cancelled"], 0)
+            self.assertEqual(result["games_not_started"], 4)
+            self.assertEqual(result["tournament_finish_reason"], "error")
 
     def test_finished_game_without_moves_is_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
