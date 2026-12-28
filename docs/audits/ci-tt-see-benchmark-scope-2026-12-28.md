@@ -1,0 +1,142 @@
+# Execution Record: TT/SEE CI Benchmark Scope
+
+**Status:** IMPLEMENTED ON ISOLATED BRANCH — NOT MERGED — GITHUB ACTIONS VALIDATION PENDING  
+**Date:** 2026-12-28  
+**Repository:** `abac332211-droid/PyChess`  
+**Branch:** `ci/tt-see-benchmark-scope-2026-12-28`  
+**Baseline `main` SHA:** `46fb08640ad8aeb71535875b72ebea3f18b9b24b`  
+**Implementation HEAD:** `ab922cbeb787b2e508a26f5b473573c7d04dac5e`  
+**Tree SHA:** `8f0f4f82626354a52c026d96e62a864bcc3d546c`  
+**Related plan:** `docs/plans/ci-tt-see-benchmark-scope-2026-12-28.md`  
+**Related governance:** Issue #80
+
+## 1. Objective and outcome
+
+The TT-history and SEE-ordering performance measurement steps were previously unconditional steps in the `validate` matrix of `.github/workflows/educational-arrows-mvp.yml`. That workflow also supplies the required Python status checks and the browser-evidence job depends on `validate`.
+
+The workflow now computes one shared benchmark-scope decision and applies it only to the two measurement steps.
+
+**Outcome:** documentation-only and unrelated CI/documentation changes are statically classified to skip TT/SEE measurements. Relevant engine or benchmark-input changes retain the measurement path. The required validation jobs remain present.
+
+## 2. Exact source provenance
+
+| Item | Value |
+|---|---|
+| Baseline `main` commit | `46fb08640ad8aeb71535875b72ebea3f18b9b24b` |
+| Baseline workflow Git blob | `b280f5dcef7259fd81cf01d45aed95aa05b1779e` |
+| Implementation branch HEAD | `ab922cbeb787b2e508a26f5b473573c7d04dac5e` |
+| Implementation Tree SHA | `8f0f4f82626354a52c026d96e62a864bcc3d546c` |
+| Updated workflow Git blob | `20bf858957288c09c0aef1d55f717c79933cb5b4` |
+| Plan commit | `e1966b56f0a036aa162b2f096ddff5a3fec22a65` |
+| Plan Git blob | `8a38e99c5c3dc24aba47d61eb58686a04a1a94e4` |
+| Android workflow Git blob on `main` | `3759691a0750a2a5a24f6f0e749bdd09ce6583ea` |
+
+The branch is six commits ahead of `main`, zero commits behind it. The compare endpoint reports exactly two changed files:
+
+- `.github/workflows/educational-arrows-mvp.yml`
+- `docs/plans/ci-tt-see-benchmark-scope-2026-12-28.md`
+
+The final implementation commit is unsigned (`verified=false`, reason: `unsigned`). No cryptographic signature is claimed.
+
+## 3. Implementation details
+
+The workflow adds a step named `Determine TT and SEE benchmark scope`, with step ID `benchmark_scope`.
+
+For pull requests, the scope calculation compares the event's base SHA to the workflow event SHA. For pushes, it compares the `before` SHA to the current event SHA.
+
+The two measurement steps are gated by the shared output:
+
+- TT-history: `steps.benchmark_scope.outputs.run == 'true'`
+- SEE-ordering: `matrix.python-version == '3.12' && steps.benchmark_scope.outputs.run == 'true'`
+
+The measurements are considered relevant when the changed-file list contains at least one of:
+
+- `engine.py`
+- `pychess_engine/**`
+- `tools/benchmark_tt_history.py`
+- `tools/benchmark_see_ordering.py`
+- `requirements-test.txt`
+
+The diff uses `--no-renames` so a rename or deletion of a benchmark-relevant input is still visible as a changed relevant path.
+
+### Event and uncertainty behavior
+
+- `pull_request`: measure only when at least one benchmark-relevant input changed.
+- `push`: compare the push's before/head commits; preserve the prior behavior for an initial push with an all-zero `before` SHA.
+- `workflow_dispatch`: preserve the existing deliberate manual-dispatch behavior.
+- Missing or invalid PR base SHA: skip measurements and report that scope cannot be verified.
+- Unresolvable comparison commits or failed diff calculation: skip measurements and report the reason.
+- Unrecognized event type: skip measurements.
+
+A skipped measurement is not reported as a successful measurement. The step summary records the scope decision and reason.
+
+## 4. Protection of required checks
+
+No workflow-level `paths` or `paths-ignore` filters were added. The workflow triggers, permissions, matrix, validation job, and browser-evidence dependency remain unchanged.
+
+The Ruleset `Protect main - Issue 43` (ID `30610450`) was read after the implementation and remained active. Its required status-check contexts were unchanged:
+
+1. `Validate Python 3.11`
+2. `Validate Python 3.12`
+3. `Browser integration and evidence (Python 3.12)`
+4. `Build PyChess APK and test on Android emulator`
+
+The Android workflow was not modified. A documentation PR is still expected to run the required functional, browser, and Android validations; this change only prevents the two TT/SEE measurements from running when their relevant inputs are not changed.
+
+## 5. Static and isolated logic validation
+
+The gate logic was copied into an isolated temporary Git repository. No PyChess application code, benchmark script, chess engine, workflow, game, or measurement was executed.
+
+| Scenario | Expected / observed decision |
+|---|---|
+| Documentation-only PR | `run=false` |
+| Documentation plus workflow-file change | `run=false` |
+| Relevant `pychess_engine/search.py` change | `run=true` |
+| Missing PR base SHA | `run=false` |
+| All-zero PR base SHA | `run=false` |
+| Unresolvable nonzero PR base SHA | `run=false` |
+| Initial push with all-zero `before` SHA | `run=true` (existing push behavior preserved) |
+| Explicit `workflow_dispatch` | `run=true` (existing manual behavior preserved) |
+
+The extracted Bash scope logic passed `bash -n`.
+
+Repository read-back checks also confirmed:
+
+- The workflow trigger and permission section is byte-for-byte unchanged from the baseline workflow.
+- The TT and SEE steps contain the intended step-level conditions.
+- The `validate` Python matrix remains present.
+- The browser-evidence job remains present and still depends on `validate`.
+- No workflow-level path filter was introduced.
+- The Ruleset and required-check contexts were not modified.
+- The Android workflow file on `main` is unchanged.
+
+## 6. Execution and side-effect record
+
+- GitHub Actions workflow runs for the implementation branch: none at the time of this record.
+- No workflow was manually dispatched.
+- No Fastchess run, match, tournament, SPRT, Elo evaluation, or TT/SEE performance measurement was launched.
+- No changes were made to `main`, PR #74, Issue #80, Rulesets, branch protection, or repository permissions.
+- No PR had been opened at the time this record was written.
+
+## 7. Limitations and remaining verification
+
+This is a static implementation record, not a GitHub Actions validation result.
+
+Still pending:
+
+1. Open a separate review PR for this CI-scope correction.
+2. Confirm the GitHub Actions run uses this workflow revision and that both benchmark steps are skipped for the PR's changed-file set.
+3. Confirm the required Python, browser, and Android checks appear under their original names and complete with recorded outcomes.
+4. Only after the CI-scope correction is reviewed and merged should the separate documentation-policy PR be opened.
+5. Do not merge the documentation-policy PR or claim policy adoption merely because its branch exists.
+
+The current branch is not merged. The policy branch `docs/engineering-documentation-policy-2026-12-28` remains separate and unchanged.
+
+## 8. Decision
+
+**CI correction:** prepared on an isolated branch; static logic checks passed.  
+**GitHub Actions proof:** pending.  
+**Documentation-policy PR:** remains blocked until the CI correction is reviewed and merged.  
+**PR #74:** unchanged and remains under its existing HOLD decision.
+
+The workflow change is intentionally narrow: it gates only TT/SEE performance measurements while preserving the required validation jobs and their status-check identities.
