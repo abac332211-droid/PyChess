@@ -65,3 +65,22 @@ A change limited to documentation, CI configuration, Android/web assets, or unre
 ## Approval boundary
 
 This task authorizes preparation of the isolated branch and its implementation commits only. It does not authorize merging, changing repository enforcement, or launching performance measurements.
+
+
+## Amendment — Explicit benchmark authorization required
+
+**Amendment date:** 2026-12-28
+
+During review, the initial changed-path gate was found insufficient for Issue #80: it still allowed automatic TT/SEE measurements on relevant pull-request or push changes without an explicit per-run authorization.
+
+The implementation scope is therefore strengthened:
+
+- All automatic `pull_request` and `push` events must skip TT/SEE performance measurements, regardless of changed paths.
+- `workflow_dispatch` is the only permitted measurement entry point.
+- Manual execution requires the repository owner as the triggering actor, the exact phrase `I_AUTHORIZE_TT_SEE_MEASUREMENTS_FOR_THIS_SHA`, and a user-supplied full commit SHA matching `github.sha` exactly.
+- The authorization input defaults to `DENY`.
+- The first-push all-zero `before` SHA no longer has a run-allowing exception.
+- Functional Python, Browser, and Android validation jobs remain automatic and unchanged.
+- A committed unit-test module covers authorization decisions without invoking the engine or performance scripts.
+
+This amendment supersedes the initial plan's changed-file rule and prior preservation of automatic/manual benchmark behavior. It is a safety-strengthening change required to align the implementation with Issue #80.
