@@ -86,7 +86,8 @@ jobs:
         id: benchmark_scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          AUTHORIZING_ACTOR: ${{ github.triggering_actor }}
+          INITIAL_ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           AUTHORIZATION: ${{ inputs.authorization }}
           EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
