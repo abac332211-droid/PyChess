@@ -31,7 +31,9 @@ The terms are blended by the evaluator's existing phase interpolation. No search
 
 - Exercise all seven advancement bands for White and Black.
 - Verify that an enemy pawn on the same, left-adjacent, or right-adjacent file ahead blocks the bonus for both colours.
-- Verify behind-pawns and both board edges.
+- Verify behind-pawns and both board edges, including positive unblocked a-file/h-file passers for both colours.
+- Mutate the MG and EG bonus tables independently and verify the other phase output is unchanged; verify full-MG/full-EG tapering isolates the corresponding term.
+- Exercise exact `+98000` and `-98000` static-evaluation boundaries and reject values one centipawn beyond either limit.
 - Extend the independent `python-chess` reference comparison to passed-pawn and blocked-pawn FENs.
 - Bound an adversarial static evaluation below the mate-score band.
 
@@ -60,7 +62,8 @@ The prior raw artifact `17879987744` (SHA-256 `ec91cba36b87bf12467c542887cdb6b8a
 - Fixed Time uses a 210-minute Fastchess process budget (about 27.6% above its linear projection).
 - The workflow job limit is 330 minutes, leaving time after the Fastchess deadline to write the report and upload evidence, and remaining below GitHub-hosted runners' six-hour job limit.
 - The two modes are dispatched separately; each artifact contains only its own `openings.epd`, PGN, NDJSON events, Fastchess log, stdout/stderr, report, and per-file SHA-256/size manifest.
-- Each mode report separately records scheduled, started, finished, incomplete, cancelled/aborted and not-started game counts, plus the exact Fastchess tournament finish reason. `games_incomplete` means started without a `game_finished` event; `games_cancelled` counts `game_aborted` events and may overlap with incomplete games.
+- Each mode report separately records scheduled, started, finished, incomplete, cancelled/aborted and not-started game counts, plus the exact Fastchess tournament finish reason. `games_incomplete` means started without a `game_finished` event; `games_cancelled` counts unique aborted game IDs, `cancelled_event_count` records raw abort events, and duplicate abort IDs invalidate the measurement.
+- The report embeds hashes for the raw evidence files. A detached `evidence-manifest.json` is written after the final report and includes the report's SHA-256 and size. The report cannot contain its own SHA-256: changing the report to insert its digest changes that digest again (a self-referential hash). The detached manifest avoids this cycle and is uploaded beside the report.
 - The dispatch entrypoint is `.github/workflows/engine-ab-benchmark.yml`, a workflow path already present on the repository default branch. The PR branch supplies the HCE-specific one-mode inputs on that existing path, so dispatch can target the PR branch without modifying `main` or adding an untriggerable new workflow path. It requires `confirm_experiment=true` and an exact `expected_candidate_sha`, and refuses to run unless the selected candidate, checkout HEAD, pinned baseline, current `origin/main`, and expected branch all match.
 
 This protocol hardening has been tested by its unit suite only. No Fastchess, SPRT, or strength workflow was run while making this change.
