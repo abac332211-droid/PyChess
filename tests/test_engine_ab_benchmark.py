@@ -47,7 +47,6 @@ class TestEngineABBenchmark(unittest.TestCase):
             ("c" * 40, candidate, candidate, "Baseline SHA differs"),
             (baseline, "c" * 40, candidate, "Candidate SHA differs"),
             (baseline, candidate, "c" * 40, "checked-out HEAD"),
-            (baseline, baseline, baseline, "must be different"),
         )
         for actual_baseline, actual_candidate, checked_out, message in cases:
             with self.subTest(message=message):
@@ -55,6 +54,9 @@ class TestEngineABBenchmark(unittest.TestCase):
                     validate_benchmark_identity(
                         actual_baseline, actual_candidate, baseline, candidate, checked_out
                     )
+
+        with self.assertRaisesRegex(ValueError, "must be different"):
+            validate_benchmark_identity(baseline, baseline, baseline, baseline, baseline)
 
     def test_baseline_defaults_to_integrated_pr23_head(self):
         self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
