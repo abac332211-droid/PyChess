@@ -71,13 +71,19 @@ def main() -> int:
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
+        actor = os.environ.get("AUTHORIZING_ACTOR", "")
+        owner = os.environ.get("REPOSITORY_OWNER", "")
+        expected_sha = os.environ.get("EXPECTED_COMMIT_SHA", "")
+        workflow_sha = os.environ.get("WORKFLOW_SHA", "")
+        safe_expected_sha = expected_sha if _SHA_RE.fullmatch(expected_sha) else "invalid or not supplied"
+        safe_workflow_sha = workflow_sha if _SHA_RE.fullmatch(workflow_sha) else "invalid or unavailable"
         with open(summary_path, "a", encoding="utf-8") as stream:
             stream.write("### TT/SEE benchmark authorization\n")
             stream.write(f"- Event: {os.environ.get('EVENT_NAME', '')}\n")
-            stream.write(f"- Triggering actor: {os.environ.get('AUTHORIZING_ACTOR', '') or 'unavailable'}\n")
-            stream.write(f"- Repository owner: {os.environ.get('REPOSITORY_OWNER', '') or 'unavailable'}\n")
-            stream.write(f"- Expected SHA: {os.environ.get('EXPECTED_COMMIT_SHA', '') or 'not supplied'}\n")
-            stream.write(f"- Workflow SHA: {os.environ.get('WORKFLOW_SHA', '') or 'unavailable'}\n")
+            stream.write(f"- Triggering actor: {actor or 'unavailable'}\n")
+            stream.write(f"- Repository owner: {owner or 'unavailable'}\n")
+            stream.write(f"- Expected SHA: {safe_expected_sha}\n")
+            stream.write(f"- Workflow SHA: {safe_workflow_sha}\n")
             stream.write(f"- Decision: {'RUN' if decision.run else 'SKIP'}\n")
             stream.write(f"- Reason: {decision.reason}\n")
 
