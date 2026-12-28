@@ -31,10 +31,12 @@ The workflow now computes one shared benchmark-scope decision and applies it onl
 | Plan Git blob | `8a38e99c5c3dc24aba47d61eb58686a04a1a94e4` |
 | Android workflow Git blob on `main` | `3759691a0750a2a5a24f6f0e749bdd09ce6583ea` |
 
-The branch is six commits ahead of `main`, zero commits behind it. The compare endpoint reports exactly two changed files:
+At implementation HEAD `ab922cbeb787b2e508a26f5b473573c7d04dac5e` (before this audit record was added), the branch was six commits ahead of `main`, zero commits behind it, and the compare endpoint reported exactly two changed files:
 
 - `.github/workflows/educational-arrows-mvp.yml`
 - `docs/plans/ci-tt-see-benchmark-scope-2026-12-28.md`
+
+This audit record was added afterward as a separate documentation change.
 
 The final implementation commit is unsigned (`verified=false`, reason: `unsigned`). No cryptographic signature is claimed.
 
