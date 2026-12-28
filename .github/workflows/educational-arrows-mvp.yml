@@ -111,8 +111,17 @@ jobs:
             exit 0
           fi
 
-          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then
-            write_decision "true" "No prior commit is available for comparison; preserve existing push behavior."
+          if [[ -z "$base_sha" ]]; then
+            write_decision "false" "Base SHA is missing; measurements skipped because the change scope cannot be verified."
+            exit 0
+          fi
+
+          if [[ "$base_sha" =~ ^0+$ ]]; then
+            if [[ "$EVENT_NAME" == "push" ]]; then
+              write_decision "true" "Initial push has no prior commit; preserve existing push behavior."
+            else
+              write_decision "false" "Zero base SHA is invalid for this event; measurements skipped fail-closed."
+            fi
             exit 0
           fi
 
