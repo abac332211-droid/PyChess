@@ -92,7 +92,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             {
               echo "### TT/SEE benchmark scope"
-              echo "- Decision: `$run_benchmarks`"
+              echo "- Decision: $run_benchmarks"
               echo "- Reason: ${reason}"
             } >> "$GITHUB_STEP_SUMMARY"
           }
