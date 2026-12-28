@@ -397,8 +397,12 @@ public final class MainActivitySmokeTest {
 
             assertTrue("Could not terminate the first WebView renderer",
                 terminateActiveRenderer(scenario));
-            assertTrue("Replacement WebView did not load after renderer termination",
-                awaitRendererRecovery(scenario, firstWebView, 60, TimeUnit.SECONDS));
+            // Poll for the replacement page's actual onPageFinished state. The
+            // hosted TCG emulator took about 65s in the previous CI run, so keep
+            // a bounded 120s test deadline beyond the app's 90s recovery guard.
+            assertTrue("Replacement WebView did not load after renderer termination ("
+                    + describeActivity(activity) + ")",
+                awaitRendererRecovery(scenario, firstWebView, 120, TimeUnit.SECONDS));
 
             WebView replacementWebView = getActiveWebView(scenario);
             assertNotNull("Renderer recovery did not install a replacement WebView",
