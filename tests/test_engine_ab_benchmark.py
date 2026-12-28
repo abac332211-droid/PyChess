@@ -456,6 +456,30 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertFalse(result["measurement_valid"])
             self.assertTrue(any("unrecognized warning" in error for error in result["validation_errors"]))
 
+    def test_unknown_ndjson_event_type_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            events = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
+            events.insert(-1, {"event": "unknown_future_event", "payload": {}})
+            event_path.write_text(
+                "\n".join(json.dumps(event) for event in events) + "\n",
+                encoding="utf-8",
+            )
+
+            result = validate_fastchess_result(
+                directory, returncode=0,
+                stdout="LLR: 0.01 (+0.0%) (-2.94, 2.94) [0.00, 2.00]\n", stderr="",
+            )
+
+            self.assertFalse(result["measurement_valid"])
+            self.assertEqual(result["validation_status"], "invalid")
+            self.assertTrue(any(
+                "unknown_future_event" in error and "line" in error
+                for error in result["validation_errors"]
+            ))
+
     def test_aborted_game_and_missing_pgn_are_invalid(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
