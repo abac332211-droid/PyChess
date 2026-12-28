@@ -136,14 +136,14 @@ class TestEval(unittest.TestCase):
             positive.board = ["Q"] * 62 + ["K", "k"]
             negative = Position()
             negative.board = ["q"] * 62 + ["K", "k"]
-            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(10800, 10800)):
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(11200, 11200)):
                 self.assertEqual(positive.evaluate(), 98000)
-            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(-10800, -10800)):
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(-11200, -11200)):
                 self.assertEqual(negative.evaluate(), -98000)
-            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(10801, 10801)):
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(11201, 11201)):
                 with self.assertRaisesRegex(ValueError, "outside safe bounds"):
                     positive.evaluate()
-            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(-10801, -10801)):
+            with patch.object(eval_mod, "_passed_pawn_bonus", return_value=(-11201, -11201)):
                 with self.assertRaisesRegex(ValueError, "outside safe bounds"):
                     negative.evaluate()
         finally:
