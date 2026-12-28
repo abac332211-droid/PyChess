@@ -60,6 +60,17 @@ DEFAULT_BASELINE_SHA = EXPECTED_BASELINE_SHA
 MODE_TIMEOUT_MINUTES = {"fixed_nodes": 285, "fixed_time": 210}
 MAX_EXPERIMENT_TIMEOUT_MINUTES = 285
 EVIDENCE_FILENAMES = ("openings.epd", "games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt")
+
+# Event names emitted by the pinned Fastchess NDJSON event stream. Keep this
+# allowlist explicit so schema extensions cannot silently enter evidence.
+FASTCHESS_EVENT_TYPES = frozenset({
+    "tournament_started",
+    "game_started",
+    "move",
+    "game_finished",
+    "game_aborted",
+    "tournament_finished",
+})
 DEFAULT_OPENING_SEED = 20261214
 OPENING_VARIANTS_PER_FAMILY = 16
 
@@ -703,6 +714,12 @@ def validate_fastchess_result(
                 continue
             if not isinstance(event, dict) or not isinstance(event.get("event"), str):
                 errors.append(f"Invalid NDJSON event shape at line {line_number}")
+                continue
+            event_type = event["event"]
+            if event_type not in FASTCHESS_EVENT_TYPES:
+                errors.append(
+                    f"Unknown NDJSON event type {event_type!r} at line {line_number}"
+                )
                 continue
             events.append(event)
     if not events:
