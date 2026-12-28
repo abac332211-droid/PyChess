@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -33,6 +34,7 @@ from tools.benchmark_engine_ab import (
     summarize_mode_strength_status,
     is_mode_strength_eligible,
     build_evidence_manifest,
+    write_final_evidence_manifest,
 )
 
 
@@ -475,6 +477,38 @@ class TestEngineABBenchmark(unittest.TestCase):
             self.assertEqual(result["games_incomplete"], 0)
             self.assertEqual(result["games_not_started"], 0)
             self.assertEqual(result["tournament_finish_reason"], "completed")
+
+    def test_duplicate_game_aborted_events_keep_unique_game_count_consistent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            self._write_valid_tournament(directory)
+            event_path = directory / "events.ndjson"
+            raw = event_path.read_text(encoding="utf-8")
+            duplicate = '{"event": "game_aborted", "game": 99}'
+            raw = raw.replace(
+                '{"event": "tournament_finished"',
+                duplicate + "\n" + duplicate + "\n" + '{"event": "tournament_finished"',
+            )
+            event_path.write_text(raw, encoding="utf-8")
+            result = validate_fastchess_result(directory, returncode=0, stdout="", stderr="")
+            self.assertFalse(result["measurement_valid"])
+            self.assertTrue(any("duplicate game_aborted IDs" in error for error in result["validation_errors"]))
+            self.assertEqual(result["games_cancelled"], 1)
+            self.assertEqual(result["cancelled_event_count"], 2)
+            self.assertEqual(result["cancelled_game_ids"], [99])
+
+    def test_detached_manifest_contains_sha256_of_final_report(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "games.pgn").write_text("raw evidence\n", encoding="utf-8")
+            report = directory / "engine-ab-report.json"
+            report.write_text('{"final": true}\n', encoding="utf-8")
+            manifest_path = write_final_evidence_manifest(directory, report)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            report_entry = manifest["files"]["engine-ab-report.json"]
+            self.assertEqual(report_entry["sha256"], hashlib.sha256(report.read_bytes()).hexdigest())
+            self.assertEqual(report_entry["size_bytes"], report.stat().st_size)
+            self.assertTrue(manifest["files"]["games.pgn"]["present"])
 
     def test_incomplete_not_started_and_finish_reason_counts_are_reported(self):
         with tempfile.TemporaryDirectory() as temp:
