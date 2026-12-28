@@ -4,11 +4,12 @@
 
 ## Exact source boundary
 
-- Base: `main` at `93b708047d84b58118b005876bbdef5f407c919a`.
+- Base: `main` at `46fb08640ad8aeb71535875b72ebea3f18b9b24b` (the exact Base currently recorded on PR #73).
 - Candidate branch: `strength/hce-passed-pawns-isolated-2026-12-25`.
 - Production scope: `pychess_engine/eval.py` and `pychess_engine/constants.py`.
-- Verification scope: `tests/test_eval.py` and this document.
-- No web/Android assets, user interface, opponent profiles, search policy, move ordering, TT, SEE, UCI, or workflow execution policy is changed by this experiment.
+- Verification scope: `tests/test_eval.py`, `tests/test_engine_ab_benchmark.py`, and this document.
+- No web assets, opponent profiles, search policy, move ordering, TT, SEE, UCI, or HCE parameter policy is changed by this experiment.
+- Narrow Android exception: `MainActivity.java` increases only the bounded WebView renderer-recovery deadline from 60s to 90s, and `MainActivitySmokeTest.java` waits up to 120s for the replacement page's actual loaded state. This was justified by the prior CI Logcat: the replacement WebView completed loading after about 65s, beyond the old 60s test deadline. It does not alter HCE or search behavior.
 
 ## Feature
 
@@ -45,11 +46,23 @@ This first isolated term does not yet model the king's distance to the promotion
 ## Acceptance protocol
 
 1. Run the full Python 3.11/3.12 functional suites, engine selftest, evaluation/Zobrist verification, Perft, browser integration, and Android integration on the exact candidate SHA.
-2. Compare this exact base SHA with the exact candidate SHA using the repository's Fastchess A/B runner in both Fixed Nodes and Fixed Time modes. Keep Threads=1, Hash=32 MB, identical opening seed and color-swapped openings. Recommended initial sample: 100 paired opening rounds; 20 is the minimum threshold at which the runner permits a strength inference.
-3. Candidate is H1 under SPRT (Elo0=0, Elo1=2, alpha=0.05, beta=0.05). Keep raw logs, NDJSON events, PGN, SHA provenance, and both mode summaries.
-4. If either mode is inconclusive, report it as inconclusive; do not claim Elo gain or merge on the basis of unit tests or plausible chess logic.
+2. Use the exact baseline `46fb08640ad8aeb71535875b72ebea3f18b9b24b` and the exact candidate SHA. Each measurement mode is one independent manually dispatched workflow run and writes its own log set, report, SHA-256 manifest, and artifact.
+3. Keep the original protocol unchanged: 100 paired opening rounds (200 games maximum), 10,000 nodes per move for Fixed Nodes, 5+0.5 for Fixed Time, Threads=1, Hash=32 MB, 320 deterministic openings, seed `20261214`, color-swapped pairs, and SPRT (Elo0=0, Elo1=2, alpha=0.05, beta=0.05).
+4. A single-mode run is never an overall strength acceptance. Review both independently valid mode reports and all raw evidence together; if either mode is invalid or inconclusive, retain that result without an Elo claim.
 
-A successful CI run proves implementation integrity, not increased playing strength. The experiment remains unapproved until the paired match evidence is reviewed.
+A successful CI run proves implementation integrity, not increased playing strength. The experiment remains unapproved until both separate mode reports and their raw evidence receive explicit review.
+
+## Separated mode execution and measured time budget
+
+The prior raw artifact `17879987744` (SHA-256 `ec91cba36b87bf12467c542887cdb6b8ad1d0087c7355065ee9f079cd4aee4f0`) from run `51832454093` is the timing basis. It recorded 126/200 completed Fixed Nodes games over 9,000.896s and 176/200 completed Fixed Time games over 9,001.246s. The event-level mean completed-game durations were 69.626s and 49.358s respectively. Linear projections for 200 games are approximately 232.1 minutes (Fixed Nodes) and 164.5 minutes (Fixed Time); these are estimates, not guarantees.
+
+- Fixed Nodes uses a 285-minute Fastchess process budget (about 22.8% above its linear projection).
+- Fixed Time uses a 210-minute Fastchess process budget (about 27.6% above its linear projection).
+- The workflow job limit is 330 minutes, leaving time after the Fastchess deadline to write the report and upload evidence, and remaining below GitHub-hosted runners' six-hour job limit.
+- The two modes are dispatched separately; each artifact contains only its own `openings.epd`, PGN, NDJSON events, Fastchess log, stdout/stderr, report, and per-file SHA-256/size manifest.
+- The dispatch entrypoint is `.github/workflows/engine-ab-benchmark.yml`, a workflow path already present on the repository default branch. The PR branch supplies the HCE-specific one-mode inputs on that existing path, so dispatch can target the PR branch without modifying `main` or adding an untriggerable new workflow path. It requires `confirm_experiment=true` and an exact `expected_candidate_sha`, and refuses to run unless the selected candidate, checkout HEAD, pinned baseline, current `origin/main`, and expected branch all match.
+
+This protocol hardening has been tested by its unit suite only. No Fastchess, SPRT, or strength workflow was run while making this change.
 
 ## Observed CI snapshot — 2026-12-25
 

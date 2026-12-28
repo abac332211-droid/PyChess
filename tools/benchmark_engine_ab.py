@@ -55,7 +55,11 @@ OPENINGS = (
 )
 
 MAX_MOVES = 200
-DEFAULT_BASELINE_SHA = "42e99cab2a90f3207ee4165577f9624491db5a9a"
+EXPECTED_BASELINE_SHA = "46fb08640ad8aeb71535875b72ebea3f18b9b24b"
+DEFAULT_BASELINE_SHA = EXPECTED_BASELINE_SHA
+MODE_TIMEOUT_MINUTES = {"fixed_nodes": 285, "fixed_time": 210}
+MAX_EXPERIMENT_TIMEOUT_MINUTES = 285
+EVIDENCE_FILENAMES = ("openings.epd", "games.pgn", "events.ndjson", "fastchess.log", "stdout.txt", "stderr.txt")
 DEFAULT_OPENING_SEED = 20261214
 OPENING_VARIANTS_PER_FAMILY = 16
 
@@ -101,6 +105,55 @@ def validate_sha(value: str) -> str:
     if not SHA_RE.fullmatch(value):
         raise ValueError(f"Expected a full 40-character lowercase commit SHA, got {value!r}")
     return value
+
+
+def validate_baseline_sha(value: str) -> str:
+    """Reject any baseline other than the exact Base SHA approved for PR #73."""
+    validate_sha(value)
+    if value != EXPECTED_BASELINE_SHA:
+        raise ValueError(
+            f"Baseline SHA must equal the approved main Base {EXPECTED_BASELINE_SHA}; got {value}"
+        )
+    return value
+
+
+def validate_candidate_identity(
+    candidate_sha: str, expected_candidate_sha: str, checked_out_sha: str
+) -> str:
+    """Require CLI candidate, explicit dispatch SHA and checkout HEAD to be identical."""
+    candidate = validate_sha(candidate_sha)
+    expected = validate_sha(expected_candidate_sha)
+    checked_out = validate_sha(checked_out_sha)
+    if candidate != expected:
+        raise ValueError(
+            f"Candidate SHA differs from explicitly approved SHA: {candidate} != {expected}"
+        )
+    if checked_out != expected:
+        raise ValueError(
+            f"Checked-out HEAD differs from explicitly approved SHA: {checked_out} != {expected}"
+        )
+    return candidate
+
+
+def resolve_mode_timeout_minutes(mode: str, requested_minutes: int | None = None) -> int:
+    """Resolve a mode-specific timeout without allowing budgets below measured needs."""
+    if mode not in MODE_TIMEOUT_MINUTES:
+        raise ValueError(f"Unsupported experiment mode: {mode}")
+    default_minutes = MODE_TIMEOUT_MINUTES[mode]
+    if requested_minutes is None:
+        return default_minutes
+    if isinstance(requested_minutes, bool) or not isinstance(requested_minutes, int):
+        raise ValueError("timeout minutes must be an integer")
+    if requested_minutes < default_minutes:
+        raise ValueError(
+            f"{mode} timeout cannot be below its evidence-based budget of {default_minutes} minutes"
+        )
+    if requested_minutes > MAX_EXPERIMENT_TIMEOUT_MINUTES:
+        raise ValueError(
+            f"timeout minutes cannot exceed {MAX_EXPERIMENT_TIMEOUT_MINUTES}; "
+            "the workflow reserves time for report and artifact upload"
+        )
+    return requested_minutes
 
 
 def resolve_commit(value: str) -> str:
@@ -241,6 +294,27 @@ def _hash_files(root: Path, relative_paths: tuple[str, ...]) -> str:
     return digest.hexdigest()
 
 
+def build_evidence_manifest(root: Path) -> dict[str, dict[str, object]]:
+    """Hash every expected raw evidence file and mark absent files explicitly."""
+    manifest: dict[str, dict[str, object]] = {}
+    for relative in EVIDENCE_FILENAMES:
+        path = root / relative
+        if path.is_file():
+            payload = path.read_bytes()
+            manifest[relative] = {
+                "present": True,
+                "size_bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        else:
+            manifest[relative] = {
+                "present": False,
+                "size_bytes": None,
+                "sha256": None,
+            }
+    return manifest
+
+
 def _changed_files(baseline_sha: str, candidate_sha: str) -> list[str]:
     output = _run_git("diff", "--name-only", baseline_sha, candidate_sha)
     return [line for line in output.splitlines() if line]
@@ -335,6 +409,49 @@ def summarize_strength_status(
     if "h0_accepted" in decisions and "h1_accepted" in decisions:
         return "conflicting_sprt_decisions_between_modes"
     return "inconclusive_or_unavailable"
+
+
+def summarize_mode_strength_status(
+    mode: str,
+    experiment: dict[str, object],
+    measurement_valid: bool,
+    *,
+    smoke_test: bool,
+    decision_logic_changed: bool,
+    rounds: int,
+) -> str:
+    """Report one mode honestly; one mode alone cannot represent a two-mode decision."""
+    if mode not in MODE_TIMEOUT_MINUTES:
+        return "not_evaluable_invalid_mode"
+    if not measurement_valid:
+        return "not_evaluable_invalid_measurement"
+    if smoke_test or rounds < 20 or not decision_logic_changed:
+        return "not_evaluable_smoke_or_no_engine_change"
+    decision = experiment.get("sprt", {}).get("decision", "unavailable")
+    if decision == "h1_accepted":
+        return f"candidate_h1_accepted_in_{mode}_only"
+    if decision == "h0_accepted":
+        return f"h0_accepted_in_{mode}_only"
+    return f"inconclusive_or_unavailable_in_{mode}_only"
+
+
+def is_mode_strength_eligible(
+    experiment: dict[str, object],
+    measurement_valid: bool,
+    *,
+    smoke_test: bool,
+    decision_logic_changed: bool,
+    rounds: int,
+) -> bool:
+    """A mode is reviewable only with valid full evidence and an actual SPRT boundary."""
+    decision = experiment.get("sprt", {}).get("decision", "unavailable")
+    return (
+        measurement_valid
+        and not smoke_test
+        and rounds >= 20
+        and decision_logic_changed
+        and decision in ("h0_accepted", "h1_accepted")
+    )
 
 
 def _parse_uci_pgn_file(path: Path) -> tuple[dict[int, dict[str, object]], list[str]]:
@@ -823,19 +940,21 @@ def run_experiment(command: list[str], output_dir: Path, timeout_seconds: int) -
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Full baseline SHA (defaults to PR #23 head)")
-    parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
+    parser.add_argument("--mode", required=True, choices=("fixed_nodes", "fixed_time"))
+    parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Pinned full Base SHA")
+    parser.add_argument("--candidate-sha", required=True, help="Full SHA of the candidate commit")
+    parser.add_argument("--expected-candidate-sha", required=True, help="Full SHA supplied explicitly at workflow dispatch")
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
     parser.add_argument("--rounds", type=int, default=100, help="Maximum paired opening rounds")
-    parser.add_argument("--nodes-per-move", type=int, default=100_000)
-    parser.add_argument("--time-control", default="10+1", help="Fastchess time control; 10+1 gives the Python engine more time to complete a scored search iteration")
+    parser.add_argument("--nodes-per-move", type=int, default=10_000)
+    parser.add_argument("--time-control", default="5+0.5")
     parser.add_argument("--hash-mb", type=int, default=32)
     parser.add_argument("--opening-seed", type=int, default=20261214)
     parser.add_argument("--elo0", type=float, default=0.0)
     parser.add_argument("--elo1", type=float, default=2.0)
     parser.add_argument("--alpha", type=float, default=0.05)
     parser.add_argument("--beta", type=float, default=0.05)
-    parser.add_argument("--timeout-minutes", type=int, default=150)
+    parser.add_argument("--timeout-minutes", type=int, default=None, help="Cannot be shorter than the mode's evidence-based budget")
     parser.add_argument("--smoke-test", action="store_true", help="Mark this run as operational smoke only; never infer strength")
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/engine-ab"))
     return parser.parse_args()
@@ -844,16 +963,15 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
-        baseline_sha = resolve_commit(args.baseline_sha)
+        baseline_sha = resolve_commit(validate_baseline_sha(args.baseline_sha))
         candidate_sha = resolve_commit(args.candidate_sha)
+        checked_out_sha = _run_git("rev-parse", "HEAD")
+        expected_candidate_sha = validate_sha(args.expected_candidate_sha)
+        validate_candidate_identity(candidate_sha, expected_candidate_sha, checked_out_sha)
         if baseline_sha == candidate_sha:
             raise ValueError("Baseline and candidate commits must be different")
-        checked_out_sha = _run_git("rev-parse", "HEAD")
-        if checked_out_sha != candidate_sha:
-            raise ValueError(
-                f"Candidate SHA must equal checked-out HEAD: HEAD={checked_out_sha}, "
-                f"candidate={candidate_sha}"
-            )
+        _run_git("merge-base", "--is-ancestor", baseline_sha, candidate_sha)
+        timeout_minutes = resolve_mode_timeout_minutes(args.mode, args.timeout_minutes)
         # Workflow downloads and output directories may be untracked in the
         # orchestration checkout. Engine processes run only from clean, pinned
         # worktrees below, so those files cannot contaminate either revision.
@@ -871,8 +989,6 @@ def main() -> int:
             raise ValueError("--elo0 must be lower than --elo1")
         if not (0 < args.alpha < 1 and 0 < args.beta < 1):
             raise ValueError("--alpha and --beta must be strictly between 0 and 1")
-        if args.timeout_minutes < 1 or args.timeout_minutes > 150:
-            raise ValueError("--timeout-minutes must be in [1, 150]")
         if args.opening_seed < 0 or args.opening_seed > 2**63 - 1:
             raise ValueError("--opening-seed must be in [0, 2**63-1]")
         fastchess = args.fastchess.resolve()
@@ -899,11 +1015,14 @@ def main() -> int:
     (output_dir / "openings.epd").write_bytes(opening_payload)
 
     report: dict[str, object] = {
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository": _run_git("remote", "get-url", "origin"),
+        "experiment_mode": args.mode,
         "baseline_sha": baseline_sha,
+        "expected_baseline_sha": EXPECTED_BASELINE_SHA,
         "candidate_sha": candidate_sha,
+        "expected_candidate_sha": expected_candidate_sha,
         "checked_out_sha": checked_out_sha,
         "changed_files": changed_files,
         "strength_related_files_changed": relevant_changed,
@@ -934,6 +1053,7 @@ def main() -> int:
             "cpu_count": os.cpu_count(),
         },
         "protocol": {
+            "mode": args.mode,
             "opening_count": len(opening_metadata),
             "opening_set_sha256": opening_sha256,
             "opening_seed": args.opening_seed,
@@ -959,7 +1079,7 @@ def main() -> int:
             },
             "fixed_nodes_per_move": args.nodes_per_move,
             "fixed_time_control": args.time_control,
-            "timeout_minutes_per_experiment": args.timeout_minutes,
+            "timeout_minutes_for_this_mode": timeout_minutes,
         },
         "openings": opening_metadata,
         "experiments": {},
@@ -997,26 +1117,26 @@ def main() -> int:
                 report["all_engine_source_sha256"]["baseline"] = _hash_files(baseline_worktree, ALL_ENGINE_FILES)
                 report["all_engine_source_sha256"]["candidate"] = _hash_files(candidate_worktree, ALL_ENGINE_FILES)
 
-                for mode in ("fixed_nodes", "fixed_time"):
-                    experiment_dir = output_dir / mode
-                    command = build_fastchess_command(
-                        fastchess, sys.executable, baseline_worktree, candidate_worktree,
-                        output_dir / "openings.epd", experiment_dir,
-                        mode=mode, rounds=args.rounds, nodes_per_move=args.nodes_per_move,
-                        time_control=args.time_control, hash_mb=args.hash_mb, elo0=args.elo0,
-                        elo1=args.elo1, alpha=args.alpha, beta=args.beta, opening_seed=args.opening_seed,
-                    )
-                    result = run_experiment(command, experiment_dir, args.timeout_minutes * 60)
-                    result["command"] = command
-                    result["strength_source_changed"] = (
-                        report["strength_source_sha256"]["baseline"] != report["strength_source_sha256"]["candidate"]
-                    )
-                    result["decision_logic_changed"] = (
-                        report["decision_logic_sha256"]["baseline"] != report["decision_logic_sha256"]["candidate"]
-                    )
-                    report["experiments"][mode] = result
-                    if not result.get("measurement_valid"):
-                        failed = True
+                mode = args.mode
+                experiment_dir = output_dir
+                command = build_fastchess_command(
+                    fastchess, sys.executable, baseline_worktree, candidate_worktree,
+                    output_dir / "openings.epd", experiment_dir,
+                    mode=mode, rounds=args.rounds, nodes_per_move=args.nodes_per_move,
+                    time_control=args.time_control, hash_mb=args.hash_mb, elo0=args.elo0,
+                    elo1=args.elo1, alpha=args.alpha, beta=args.beta, opening_seed=args.opening_seed,
+                )
+                result = run_experiment(command, experiment_dir, timeout_minutes * 60)
+                result["command"] = command
+                result["strength_source_changed"] = (
+                    report["strength_source_sha256"]["baseline"] != report["strength_source_sha256"]["candidate"]
+                )
+                result["decision_logic_changed"] = (
+                    report["decision_logic_sha256"]["baseline"] != report["decision_logic_sha256"]["candidate"]
+                )
+                report["experiments"][mode] = result
+                if not result.get("measurement_valid"):
+                    failed = True
             finally:
                 cleanup_warnings = remove_engine_worktrees(worktrees)
                 if cleanup_warnings:
@@ -1026,31 +1146,52 @@ def main() -> int:
         report["execution_error"] = str(exc)
         failed = True
     experiments = report.get("experiments", {})
-    all_valid = len(experiments) == 2 and all(bool(item.get("measurement_valid")) for item in experiments.values())
-    decision_logic_changed_flag = bool(decision_changed)
-    strength_exclusion_reasons: list[str] = []
-    if not all_valid:
-        strength_exclusion_reasons.append("invalid_or_incomplete_match_evidence")
-    if args.smoke_test:
-        strength_exclusion_reasons.append("smoke_test_run")
-    if args.rounds < 20:
-        strength_exclusion_reasons.append("rounds_below_20")
-    if not decision_logic_changed_flag:
-        strength_exclusion_reasons.append("no_engine_decision_logic_files_changed")
-    strength_eligible = all_valid and not strength_exclusion_reasons
-    report["measurement_status"] = "valid" if all_valid else "invalid"
-    report["strength_eligible"] = strength_eligible
-    report["strength_eligibility_reasons"] = strength_exclusion_reasons
-    report["strength_status"] = summarize_strength_status(
-        experiments, all_valid, smoke_test=args.smoke_test,
-        decision_logic_changed=decision_logic_changed_flag, rounds=args.rounds,
+    mode_result = experiments.get(args.mode, {})
+    measurement_valid = (
+        set(experiments) == {args.mode}
+        and bool(mode_result.get("measurement_valid"))
     )
+    decision_logic_changed_flag = bool(decision_changed)
+    mode_strength_eligible = is_mode_strength_eligible(
+        mode_result,
+        measurement_valid,
+        smoke_test=args.smoke_test,
+        decision_logic_changed=decision_logic_changed_flag,
+        rounds=args.rounds,
+    )
+    mode_exclusion_reasons: list[str] = []
+    if not measurement_valid:
+        mode_exclusion_reasons.append("invalid_or_incomplete_match_evidence")
+    if args.smoke_test:
+        mode_exclusion_reasons.append("smoke_test_run")
+    if args.rounds < 20:
+        mode_exclusion_reasons.append("rounds_below_20")
+    if not decision_logic_changed_flag:
+        mode_exclusion_reasons.append("no_engine_decision_logic_files_changed")
+    if mode_result.get("sprt", {}).get("decision") not in ("h0_accepted", "h1_accepted"):
+        mode_exclusion_reasons.append("no_sprt_boundary_decision")
+    report["measurement_status"] = "valid" if measurement_valid else "invalid"
+    report["mode_strength_eligible"] = mode_strength_eligible
+    # A single-mode report can never satisfy the overall two-mode acceptance gate.
+    report["strength_eligible"] = False
+    report["strength_eligibility_reasons"] = mode_exclusion_reasons + [
+        "both_fixed_nodes_and_fixed_time_modes_are_required_for_overall_acceptance"
+    ]
+    report["strength_status"] = summarize_mode_strength_status(
+        args.mode, mode_result, measurement_valid,
+        smoke_test=args.smoke_test,
+        decision_logic_changed=decision_logic_changed_flag,
+        rounds=args.rounds,
+    )
+    report["overall_strength_status"] = "pending_second_mode_and_manual_review"
+    report["evidence_manifest"] = build_evidence_manifest(output_dir)
     report_path = output_dir / "engine-ab-report.json"
     report_path.write_text(
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     print(json.dumps({
+        "experiment_mode": args.mode,
         "baseline_sha": baseline_sha,
         "candidate_sha": candidate_sha,
         "strength_related_files_changed": relevant_changed,

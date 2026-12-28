@@ -9,6 +9,8 @@ import chess
 
 from tools.benchmark_engine_ab import (
     DEFAULT_BASELINE_SHA,
+    EXPECTED_BASELINE_SHA,
+    MODE_TIMEOUT_MINUTES,
     DEFAULT_OPENING_SEED,
     DECISION_FILES,
     OPENINGS,
@@ -25,6 +27,12 @@ from tools.benchmark_engine_ab import (
     validate_replayed_game_outcome,
     validate_fastchess_result,
     validate_sha,
+    validate_baseline_sha,
+    validate_candidate_identity,
+    resolve_mode_timeout_minutes,
+    summarize_mode_strength_status,
+    is_mode_strength_eligible,
+    build_evidence_manifest,
 )
 
 
@@ -36,8 +44,78 @@ class TestEngineABBenchmark(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_sha(value)
 
-    def test_baseline_defaults_to_integrated_pr23_head(self):
-        self.assertEqual(DEFAULT_BASELINE_SHA, "42e99cab2a90f3207ee4165577f9624491db5a9a")
+    def test_baseline_is_pinned_to_the_current_pr_base(self):
+        self.assertEqual(DEFAULT_BASELINE_SHA, EXPECTED_BASELINE_SHA)
+        self.assertEqual(
+            validate_baseline_sha("46fb08640ad8aeb71535875b72ebea3f18b9b24b"),
+            EXPECTED_BASELINE_SHA,
+        )
+        with self.assertRaises(ValueError):
+            validate_baseline_sha("93b708047d84b58118b005876bbdef5f407c919a")
+
+    def test_candidate_identity_requires_explicit_sha_and_exact_checkout_head(self):
+        candidate = "a" * 40
+        self.assertEqual(validate_candidate_identity(candidate, candidate, candidate), candidate)
+        with self.assertRaises(ValueError):
+            validate_candidate_identity(candidate, "b" * 40, candidate)
+        with self.assertRaises(ValueError):
+            validate_candidate_identity(candidate, candidate, "c" * 40)
+
+    def test_mode_timeouts_preserve_historical_sample_budget(self):
+        self.assertEqual(MODE_TIMEOUT_MINUTES, {"fixed_nodes": 285, "fixed_time": 210})
+        self.assertEqual(resolve_mode_timeout_minutes("fixed_nodes"), 285)
+        self.assertEqual(resolve_mode_timeout_minutes("fixed_time"), 210)
+        self.assertEqual(resolve_mode_timeout_minutes("fixed_time", 285), 285)
+        for mode, minutes in (
+            ("fixed_nodes", 284),
+            ("fixed_time", 209),
+            ("fixed_nodes", 286),
+            ("unknown", 210),
+            ("fixed_nodes", True),
+        ):
+            with self.subTest(mode=mode, minutes=minutes):
+                with self.assertRaises(ValueError):
+                    resolve_mode_timeout_minutes(mode, minutes)
+
+    def test_single_mode_status_is_explicitly_not_both_mode_acceptance(self):
+        experiment = {"sprt": {"decision": "h1_accepted"}}
+        self.assertEqual(
+            summarize_mode_strength_status(
+                "fixed_nodes", experiment, True,
+                smoke_test=False, decision_logic_changed=True, rounds=100,
+            ),
+            "candidate_h1_accepted_in_fixed_nodes_only",
+        )
+        self.assertTrue(is_mode_strength_eligible(
+            experiment, True, smoke_test=False, decision_logic_changed=True, rounds=100
+        ))
+        self.assertFalse(is_mode_strength_eligible(
+            experiment, False, smoke_test=False, decision_logic_changed=True, rounds=100
+        ))
+        self.assertFalse(is_mode_strength_eligible(
+            experiment, True, smoke_test=True, decision_logic_changed=True, rounds=100
+        ))
+        self.assertEqual(
+            summarize_mode_strength_status(
+                "fixed_time", experiment, False,
+                smoke_test=False, decision_logic_changed=True, rounds=100,
+            ),
+            "not_evaluable_invalid_measurement",
+        )
+
+    def test_evidence_manifest_hashes_files_and_marks_missing_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = b"raw evidence\n"
+            (root / "events.ndjson").write_bytes(payload)
+            manifest = build_evidence_manifest(root)
+            self.assertEqual(manifest["events.ndjson"]["present"], True)
+            self.assertEqual(manifest["events.ndjson"]["size_bytes"], len(payload))
+            self.assertEqual(
+                manifest["events.ndjson"]["sha256"],
+                __import__("hashlib").sha256(payload).hexdigest(),
+            )
+            self.assertEqual(manifest["games.pgn"]["present"], False)
 
     def test_both_engine_revisions_use_clean_exact_sha_worktrees(self):
         with tempfile.TemporaryDirectory() as temporary:
