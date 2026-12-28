@@ -18,7 +18,8 @@ class Decision(NamedTuple):
 def decide_execution(
     *,
     event_name: str,
-    actor: str,
+    initial_actor: str,
+    triggering_actor: str,
     repository_owner: str,
     authorization: str,
     expected_commit_sha: str,
@@ -26,8 +27,8 @@ def decide_execution(
 ) -> Decision:
     """Allow only an owner-authorized manual run bound to the exact workflow SHA.
 
-    Pull-request and push events never authorize performance measurements.
-    They may run functional and required CI checks normally.
+    Both the original actor and the actor initiating a re-run must be the
+    repository owner. Pull-request and push events never authorize measures.
     """
     if event_name != "workflow_dispatch":
         return Decision(
@@ -35,8 +36,15 @@ def decide_execution(
             f"Automatic event '{event_name}' does not authorize TT/SEE measurements; use an owner-authorized workflow_dispatch.",
         )
 
-    if not actor or not repository_owner or actor.casefold() != repository_owner.casefold():
-        return Decision(False, "The triggering actor is not the repository owner; measurements denied.")
+    if not repository_owner:
+        return Decision(False, "Repository owner identity is unavailable; measurements denied.")
+
+    actors = (initial_actor, triggering_actor)
+    if any(not actor or actor.casefold() != repository_owner.casefold() for actor in actors):
+        return Decision(
+            False,
+            "Both the original actor and current triggering actor must be the repository owner; measurements denied.",
+        )
 
     if authorization != AUTHORIZATION_PHRASE:
         return Decision(False, "The exact authorization phrase was not supplied; measurements denied.")
@@ -56,7 +64,8 @@ def decide_execution(
 def main() -> int:
     decision = decide_execution(
         event_name=os.environ.get("EVENT_NAME", ""),
-        actor=os.environ.get("AUTHORIZING_ACTOR", ""),
+        initial_actor=os.environ.get("INITIAL_ACTOR", ""),
+        triggering_actor=os.environ.get("TRIGGERING_ACTOR", ""),
         repository_owner=os.environ.get("REPOSITORY_OWNER", ""),
         authorization=os.environ.get("AUTHORIZATION", ""),
         expected_commit_sha=os.environ.get("EXPECTED_COMMIT_SHA", ""),
@@ -71,7 +80,8 @@ def main() -> int:
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
-        actor = os.environ.get("AUTHORIZING_ACTOR", "")
+        initial_actor = os.environ.get("INITIAL_ACTOR", "")
+        triggering_actor = os.environ.get("TRIGGERING_ACTOR", "")
         owner = os.environ.get("REPOSITORY_OWNER", "")
         expected_sha = os.environ.get("EXPECTED_COMMIT_SHA", "")
         workflow_sha = os.environ.get("WORKFLOW_SHA", "")
@@ -80,7 +90,8 @@ def main() -> int:
         with open(summary_path, "a", encoding="utf-8") as stream:
             stream.write("### TT/SEE benchmark authorization\n")
             stream.write(f"- Event: {os.environ.get('EVENT_NAME', '')}\n")
-            stream.write(f"- Triggering actor: {actor or 'unavailable'}\n")
+            stream.write(f"- Original actor: {initial_actor or 'unavailable'}\n")
+            stream.write(f"- Triggering actor: {triggering_actor or 'unavailable'}\n")
             stream.write(f"- Repository owner: {owner or 'unavailable'}\n")
             stream.write(f"- Expected SHA: {safe_expected_sha}\n")
             stream.write(f"- Workflow SHA: {safe_workflow_sha}\n")
