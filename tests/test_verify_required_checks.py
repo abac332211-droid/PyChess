@@ -328,6 +328,11 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         with self.assertRaises(CheckValidationError):
             validate_required_ruleset(ruleset)
 
+    def test_ruleset_zero_approval_count_is_accepted_when_exact_sha_review_is_checked_separately(self):
+        ruleset = valid_ruleset()
+        next(rule for rule in ruleset["rules"] if rule["type"] == "pull_request")["parameters"]["required_approving_review_count"] = 0
+        validate_required_ruleset(ruleset)
+
     def test_ruleset_not_scoped_to_main_is_rejected(self):
         ruleset = valid_ruleset()
         ruleset["conditions"]["ref_name"]["include"] = ["refs/heads/release"]

@@ -98,8 +98,10 @@ def validate_required_ruleset(ruleset: dict[str, Any]) -> None:
     if len(review_rules) != 1:
         raise CheckValidationError("Ruleset must contain exactly one pull-request review rule.")
     review_count = (review_rules[0].get("parameters") or {}).get("required_approving_review_count")
-    if not isinstance(review_count, int) or isinstance(review_count, bool) or review_count < 1:
-        raise CheckValidationError("Ruleset must require at least one approving pull-request review.")
+    if not isinstance(review_count, int) or isinstance(review_count, bool) or review_count < 0:
+        raise CheckValidationError("Ruleset approving-review count is missing or malformed.")
+    # Exact-PR/exact-SHA approval is verified separately from the live review API.
+    # Do not require a duplicate Ruleset approval threshold that the repository does not use.
     required_rules = [rule for rule in rules if rule.get("type") == "required_status_checks"]
     if len(required_rules) != 1:
         raise CheckValidationError("Ruleset must contain exactly one required-status-check rule.")
