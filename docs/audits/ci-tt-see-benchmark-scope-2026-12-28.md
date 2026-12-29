@@ -195,3 +195,23 @@ The committed unit-test module now contains 15 test cases, including both re-run
 **Source basis:** GitHub Actions contexts reference, `github.actor` / `github.triggering_actor` properties: https://docs.github.com/en/actions/reference/workflows-and-actions/contexts
 
 **Verification state:** the code and unit tests are committed on the isolated PR branch; GitHub Actions validation on the amended HEAD is pending. The earlier successful CI run belongs to the earlier HEAD and must not be reused as proof for this amendment.
+
+## Addendum 3 — Functional validation precedes any authorized measurement
+
+**Change commit:** `aed42e804cedff51b88accd75ca08a1ae3214a53`  
+**Date:** 2026-12-29  
+
+The TT-history and SEE-ordering measurement steps were moved to after the complete functional validation sequence in the Python matrix:
+
+1. Python compilation
+2. Unit tests
+3. Engine self-test
+4. Full evaluation and Zobrist verification
+5. Perft suite
+6. Only then, the owner-authorized TT/SEE measurement steps (still gated by the fail-closed authorization decision)
+
+This is a fail-safer execution order. The authorization helper remains unchanged. No workflow_dispatch was submitted and no TT/SEE benchmark, match, Fastchess, SPRT, or Elo run was launched as part of this change.
+
+**Verification boundary:** the ordering was checked statically in the updated workflow source. GitHub Actions validation for the updated PR HEAD is required and must be read back by exact SHA. This addendum is not a claim that the new CI run passed.
+
+**Governance:** PR #81 changes the benchmark authorization control and remains ineligible for Issue #80's exceptional no-independent-review path. An actual independent review and applicable owner/maintainer approval remain mandatory before merge.
