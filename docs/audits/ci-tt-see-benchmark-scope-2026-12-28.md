@@ -289,7 +289,7 @@ This measurement-controller check is not an independent review itself and does n
 ### Regression coverage added
 
 - Authorization-source tests: 24 cases covering event, actor, owner, repository, branch, workflow identity, protection signal, authorization phrase, and target/workflow SHA separation.
-- Required-check / Ruleset / reviewer tests: 29 cases covering exact SHA and Actions app identity, latest-run precedence, skipped/in-progress/failure, active Ruleset and strict contexts, no bypass actors, independent human review, stale approval, bot/self-approval, and outstanding change requests.
+- Required-check / Ruleset / reviewer tests: 30 cases covering exact SHA and Actions app identity, latest-run precedence, skipped/in-progress/failure, active Ruleset and strict contexts, no bypass actors, independent human review, stale approval, bot/self-approval, and outstanding change requests.
 - Workflow-structure tests: 9 cases proving that ordinary validation has no TT/SEE or authorization-helper command, the measurement controller is repository-dispatch-only, trusted policy checkout and authorization precede target checkout, all four checks and independent review are verified first, and benchmark commands are gated.
 - No benchmark helper unit test or workflow-structure test invokes the engine, measurement scripts, matches, Fastchess, SPRT, or Elo.
 
