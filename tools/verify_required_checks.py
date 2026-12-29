@@ -198,14 +198,42 @@ def fetch_associated_pull_requests(
     """Find PRs containing the exact target commit."""
     if not SHA_RE.fullmatch(target_sha or ""):
         raise CheckValidationError("Target SHA must be a full 40-character commit SHA.")
-    url = (
-        f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/commits/"
-        f"{target_sha}/pulls?per_page=100"
+    results: list[dict[str, Any]] = []
+    for page in range(1, 51):
+        query = urlencode({"per_page": 100, "page": page})
+        url = (
+            f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/commits/"
+            f"{target_sha}/pulls?{query}"
+        )
+        payload = _request_json(url, token, timeout=timeout)
+        if not isinstance(payload, list):
+            raise CheckValidationError("GitHub associated-pull-requests response is invalid.")
+        results.extend(payload)
+        if len(payload) < 100:
+            return results
+    raise CheckValidationError("Associated PR pagination exceeded 50 pages; refusing to proceed.")
+
+
+def fetch_pull_request_reviews(
+    pr_number: int, token: str, *, timeout: int = 20
+) -> list[dict[str, Any]]:
+    """Fetch all review submissions; never ignore a later change request."""
+    results: list[dict[str, Any]] = []
+    for page in range(1, 51):
+        query = urlencode({"per_page": 100, "page": page})
+        url = (
+            f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/pulls/"
+            f"{pr_number}/reviews?{query}"
+        )
+        payload = _request_json(url, token, timeout=timeout)
+        if not isinstance(payload, list):
+            raise CheckValidationError(f"GitHub returned invalid review data for PR #{pr_number}.")
+        results.extend(payload)
+        if len(payload) < 100:
+            return results
+    raise CheckValidationError(
+        f"Review pagination for PR #{pr_number} exceeded 50 pages; refusing to proceed."
     )
-    payload = _request_json(url, token, timeout=timeout)
-    if not isinstance(payload, list):
-        raise CheckValidationError("GitHub associated-pull-requests response is invalid.")
-    return payload
 
 
 def validate_independent_approval(
@@ -282,14 +310,9 @@ def fetch_independent_approval(
     reviews_by_pr: dict[int, list[dict[str, Any]]] = {}
     for pr in prs:
         number = int(pr.get("number") or 0)
-        url = (
-            f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/pulls/"
-            f"{number}/reviews?per_page=100"
+        reviews_by_pr[number] = fetch_pull_request_reviews(
+            number, token, timeout=timeout
         )
-        payload = _request_json(url, token, timeout=timeout)
-        if not isinstance(payload, list):
-            raise CheckValidationError(f"GitHub returned invalid review data for PR #{number}.")
-        reviews_by_pr[number] = payload
     return validate_independent_approval(prs, reviews_by_pr, target_sha, repository_owner)
 
 
