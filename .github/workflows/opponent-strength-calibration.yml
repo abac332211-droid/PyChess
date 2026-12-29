@@ -56,7 +56,7 @@ concurrency:
 
 jobs:
   calibration:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.authorization == 'I_AUTHORIZE_OPPONENT_CALIBRATION' && inputs.scope == 'SINGLE_PAIR' && inputs.target_sha == github.sha }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && inputs.authorization == 'I_AUTHORIZE_OPPONENT_CALIBRATION' && inputs.scope == 'SINGLE_PAIR' && inputs.target_sha == github.sha }}
     name: Explicitly authorized paired-opening calibration
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -124,7 +124,7 @@ jobs:
           retention-days: 30
 
   full-matrix:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.authorization == 'I_AUTHORIZE_OPPONENT_CALIBRATION' && inputs.scope == 'FULL_MATRIX' && inputs.target_sha == github.sha }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && inputs.authorization == 'I_AUTHORIZE_OPPONENT_CALIBRATION' && inputs.scope == 'FULL_MATRIX' && inputs.target_sha == github.sha }}
     name: Explicitly authorized full calibration ${{ matrix.pair }}
     strategy:
       fail-fast: false

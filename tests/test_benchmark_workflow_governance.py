@@ -68,7 +68,7 @@ class BenchmarkWorkflowGovernanceTests(unittest.TestCase):
         self.assertIn("        default: DENY", text)
         self.assertIn("        default: NONE", text)
         self.assertIn(
-            "if: ${{ github.ref == 'refs/heads/main' && inputs.authorization == 'I_AUTHORIZE_PERFORMANCE_BENCHMARKS' && inputs.scope != 'NONE' }}",
+            "if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && inputs.authorization == 'I_AUTHORIZE_PERFORMANCE_BENCHMARKS' && inputs.scope != 'NONE' }}",
             text,
         )
         self.assertIn("ref: ${{ github.sha }}", text)
@@ -121,6 +121,9 @@ class BenchmarkWorkflowGovernanceTests(unittest.TestCase):
                 self.assertIn("github.event_name == 'workflow_dispatch'", condition)
                 self.assertIn("github.ref == 'refs/heads/main'", condition)
                 self.assertIn("inputs.authorization == 'I_AUTHORIZE_OPPONENT_CALIBRATION'", condition)
+                self.assertIn("github.actor == github.repository_owner", condition)
+                self.assertIn("github.triggering_actor == github.repository_owner", condition)
+                self.assertIn("github.run_attempt == 1", condition)
                 self.assertIn(f"inputs.scope == '{scope}'", condition)
                 self.assertIn("inputs.target_sha == github.sha", condition)
                 self.assertIn("ref: ${{ inputs.target_sha }}", block)

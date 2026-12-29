@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   authorized-performance:
-    if: ${{ github.ref == 'refs/heads/main' && inputs.authorization == 'I_AUTHORIZE_PERFORMANCE_BENCHMARKS' && inputs.scope != 'NONE' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && inputs.authorization == 'I_AUTHORIZE_PERFORMANCE_BENCHMARKS' && inputs.scope != 'NONE' }}
     name: Explicitly authorized performance measurements
     runs-on: ubuntu-latest
     timeout-minutes: 360
