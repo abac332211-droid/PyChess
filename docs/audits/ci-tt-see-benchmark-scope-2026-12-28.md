@@ -215,3 +215,41 @@ This is a fail-safer execution order. The authorization helper remains unchanged
 **Verification boundary:** the ordering was checked statically in the updated workflow source. GitHub Actions validation for the updated PR HEAD is required and must be read back by exact SHA. This addendum is not a claim that the new CI run passed.
 
 **Governance:** PR #81 changes the benchmark authorization control and remains ineligible for Issue #80's exceptional no-independent-review path. An actual independent review and applicable owner/maintainer approval remain mandatory before merge.
+
+## Addendum 4 — Move measurement authorization to a trusted default-branch workflow
+
+**Date:** 2026-12-29  
+**Status:** IMPLEMENTED ON PR BRANCH; NOT YET DEPLOYED TO DEFAULT BRANCH  
+**PR:** #81  
+
+### Finding that invalidated the previous gate design
+
+The earlier authorization helper and its call site lived inside the same `educational-arrows-mvp.yml` workflow that was being modified by the target PR. A pull-request branch could therefore change the workflow or helper that purported to authorize measurement. Read-back also confirmed that the current base `main` version of that workflow still contained unconditional TT/SEE measurement steps. The former in-workflow helper was not an independent trust source and is superseded by this addendum.
+
+### Trusted-source design
+
+1. The ordinary `educational-arrows-mvp.yml` workflow no longer contains TT/SEE execution steps or authorization inputs. It performs functional, browser, and required validation only. Its ordinary `workflow_dispatch` trigger, if used, does not run measurements.
+2. A separate `.github/workflows/tt-see-authorized-measurements.yml` workflow listens only for the custom `repository_dispatch` event type `authorized_tt_see_measurements`.
+3. GitHub documents that `repository_dispatch` runs using the last commit on the default branch and the default-branch ref, and that the workflow file must exist on the default branch. Thus after this PR is reviewed and merged, this workflow and its authorization code are sourced from protected `main`, not from the target SHA supplied in the event payload.
+4. The workflow checks out its own policy source at `github.workflow_sha` into `trusted-policy` and runs the authorization helper from that checkout before checking out any target source.
+5. The helper fails closed unless the event is `repository_dispatch`, repository and owner identities match this repository, `github.ref` is `refs/heads/main`, `github.workflow_ref` identifies this exact workflow on `main`, `github.ref_protected` is true, both original and triggering actors are the repository owner, the exact authorization phrase is supplied, and the target SHA is a full 40-character commit SHA.
+6. The target SHA is intentionally independent of `github.workflow_sha`. The workflow source SHA identifies the trusted policy; the separately authorized target SHA identifies the code to measure.
+7. Before target checkout or measurement, a trusted verifier fetches the check-run records for the exact target SHA and requires the latest run of each of the four currently active Ruleset-required contexts to be `completed/success`. Missing, stale-SHA, failed, skipped, queued, or in-progress checks fail closed.
+8. Only after authorization and required-check verification does the workflow check out the exact target SHA into a separate `target` directory, verifies the checkout SHA, records the target Tree SHA and SHA-256 hashes of both benchmark scripts, and invokes the two target-version measurement scripts.
+9. Both benchmark evidence payloads now include `target_sha` explicitly. The workflow run name and job summary identify both the trusted workflow source SHA and target SHA.
+
+### Dispatch contract
+
+The trusted workflow is not manually dispatched with `workflow_dispatch`. An authorized repository owner must intentionally call the GitHub `repository_dispatch` API from an owner-authenticated client, with event type `authorized_tt_see_measurements` and a client payload containing the exact `target_sha` and authorization phrase. A fine-grained token used for this API request needs repository Contents write permission; no token is stored in the repository or workflow. No dispatch request was made during this implementation.
+
+### Verification and limitations
+
+- The active Ruleset `Protect main - Issue 43` (ID `30610450`) was re-read and is still active on `refs/heads/main`. Its four required contexts were re-read and match the verifier's fixed list: `Validate Python 3.11`, `Validate Python 3.12`, `Browser integration and evidence (Python 3.12)`, and `Build PyChess APK and test on Android emulator`.
+- The previous CI result for PR HEAD `3134b3c1b9f2c0801d4441258f238bbee6f27769` succeeded for all four required contexts; TT and SEE steps on that older in-workflow design were both `SKIPPED`, not measurements. The later architecture changes require fresh CI on their own exact HEAD.
+- The new `repository_dispatch` controller cannot be proven as a trusted default-branch workflow until its file is present on `main`; GitHub's default-branch requirement is the basis of this trust boundary. Before merge, static source review and independent review are required. No claim is made that the trusted controller is already deployed.
+- No `repository_dispatch` was sent; no TT History or SEE measurement, Fastchess run, match, SPRT, or Elo evaluation was executed.
+- No changes were made to `main`, Ruleset `30610450`, branch protections, repository permissions, or settings.
+
+### Governance decision
+
+This PR changes the benchmark authorization source and workflow governance itself. It remains ineligible for Issue #80's exceptional no-independent-review path. Keep PR #81 Draft/HOLD until fresh required CI on the exact final HEAD, actual independent review of this trust-boundary design, and explicit PR-specific approval are recorded. A changed HEAD invalidates all prior CI and review evidence.
