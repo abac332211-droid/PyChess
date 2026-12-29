@@ -67,7 +67,7 @@ def validate_required_ruleset(ruleset: dict[str, Any]) -> None:
     if "refs/heads/main" not in included or "refs/heads/main" in excluded:
         raise CheckValidationError("Ruleset does not unambiguously protect refs/heads/main.")
 
-    if ruleset.get("bypass_actors") not in ([], None):
+    if ruleset.get("bypass_actors") != []:
         raise CheckValidationError("Ruleset has bypass actors; measurement source trust is not established.")
 
     rules = ruleset.get("rules") or []
