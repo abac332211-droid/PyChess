@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from educational_arrows.server import (
@@ -12,8 +13,13 @@ from educational_arrows.server import (
     parse_info_line,
     score_text,
     move_facts,
+    play_payload,
+    square_index,
 )
 from pychess_engine.position import Position, clone_position, move_to_uci, uci_to_move
+from pychess_engine.search import SearchConfig, Searcher
+from pychess_engine.syzygy import SYZYGY_AVAILABLE, SyzygyManager
+from pychess_engine.tt import TranspositionTable
 from educational_arrows.explain import (
     _capture_profiles,
     _position_with_turn,
@@ -1205,6 +1211,259 @@ class EducationalArrowsTests(unittest.TestCase):
             for item in explanation["reasons"]
         ))
 
+
+    def test_opponent_level_full_root_search_does_not_restrict_all_legal_moves(self):
+        bridge = EngineBridge()
+        info = {
+            "depth": 3, "multipv": 1,
+            "score": {"kind": "cp", "value": 24},
+            "pv": ["e2e4"],
+        }
+        with patch.object(bridge, "_begin_client_request", return_value=(7, None, False)):
+            with patch.object(bridge, "token_is_current", return_value=True):
+                with patch.object(
+                    bridge, "_run_search", return_value=(7, {1: info}, "e2e4")
+                ) as run:
+                    result = bridge.best_move_analysis_for_level(START, level=3)
+
+        self.assertEqual(result["move"], "e2e4")
+        self.assertTrue(result["multipv_complete"])
+        args, kwargs = run.call_args
+        self.assertEqual(args, (START, 3, None, 1, 7))
+        self.assertEqual(kwargs, {"history": None, "start_fen": None})
+
+    def test_opponent_level_full_root_search_runs_against_real_uci_engine(self):
+        bridge = EngineBridge()
+        try:
+            result = bridge.best_move_analysis_for_level(START, level=3)
+        finally:
+            bridge.close()
+
+        legal = {
+            move_to_uci(move)
+            for move in Position(START, strict_fen=True).legal_moves()
+        }
+        self.assertIn(result["move"], legal)
+        self.assertIn(result["bestmove"], legal)
+        self.assertTrue(result["multipv_complete"], result)
+        self.assertEqual(result["depth"], 3)
+        self.assertGreater(result["nodes"], 0)
+        self.assertGreater(result["nps"], 0)
+        self.assertGreaterEqual(result["elapsedMs"], 0)
+
+    def test_castling_tracks_the_rook_moved_from_h_file_to_f_file(self):
+        position = Position(
+            "4k2r/8/8/8/8/8/8/4K2R w K - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e1g1")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        rook_reasons = [
+            item for item in reasons
+            if item["square"] == "f1" and item["piece"] == "R"
+        ]
+        self.assertTrue(rook_reasons, reasons)
+        self.assertEqual(rook_reasons[0]["code"], "piece_saved")
+        self.assertIn("التبييت", rook_reasons[0]["text"])
+        self.assertIn("القلعة", rook_reasons[0]["text"])
+
+    def test_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
+        position = Position(
+            "8/PB6/8/8/7k/8/r7/7K w - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "a7a8q")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        promoted = [
+            item for item in reasons
+            if item["square"] == "a8" and item["piece"] == "Q"
+        ]
+        self.assertTrue(promoted, reasons)
+        self.assertEqual(promoted[0]["code"], "piece_saved")
+        self.assertIn("ترقية البيدق", promoted[0]["text"])
+        self.assertIn("الوزير", promoted[0]["text"])
+
+    def test_black_castling_tracks_the_rook_moved_from_h8_to_f8(self):
+        position = Position(
+            "4k2r/8/8/8/8/8/8/4K2R b k - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e8g8")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        rook_reasons = [
+            item for item in reasons
+            if item["square"] == "f8" and item["piece"] == "r"
+        ]
+        self.assertTrue(rook_reasons, reasons)
+        self.assertEqual(rook_reasons[0]["code"], "piece_saved")
+        self.assertIn("التبييت", rook_reasons[0]["text"])
+        self.assertIn("القلعة", rook_reasons[0]["text"])
+
+    def test_black_promotion_tracks_the_promoted_piece_as_the_saved_piece(self):
+        position = Position(
+            "7k/R7/8/8/7K/8/p7/1R6 b - - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "a2b1q")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        reasons = _protection_reasons(position, move, after)
+        promoted = [
+            item for item in reasons
+            if item["square"] == "b1" and item["piece"] == "q"
+        ]
+        self.assertTrue(promoted, reasons)
+        self.assertEqual(promoted[0]["code"], "piece_saved")
+        self.assertIn("ترقية البيدق", promoted[0]["text"])
+        self.assertIn("الوزير", promoted[0]["text"])
+
+
+    def test_play_payload_level_search_preserves_fifty_move_draw_claim(self):
+        fen = "5r1k/8/5n2/8/4K3/2B5/8/8 w - - 99 1"
+        position = Position(fen, strict_fen=True)
+        human_move = uci_to_move(position, "c3b4")
+        self.assertIsNotNone(human_move)
+        position.make_move(human_move)
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves"
+            for option in position.draw_claim_options()
+        ))
+        legal_black_move = move_to_uci(position.legal_moves()[0])
+        analysis = {
+            "move": legal_black_move,
+            "bestmove": legal_black_move,
+            "info": {
+                "depth": 3,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 0},
+                "pv": [legal_black_move],
+            },
+            "multipv_complete": True,
+        }
+
+        with patch.object(
+            EngineBridge, "best_move_analysis_for_level", return_value=analysis
+        ) as run:
+            result = play_payload({
+                "fen": fen,
+                "move": "c3b4",
+                "opponentLevel": 3,
+            })
+
+        run.assert_called_once()
+        self.assertEqual(run.call_args.kwargs["level"], 3)
+        self.assertEqual(result["status"], "draw_claimed_by_engine")
+        self.assertIsNone(result["engineMove"])
+        self.assertIsNotNone(result["drawClaimedByEngine"])
+
+    def test_unrestricted_root_search_probes_and_stores_root_transposition_table(self):
+        position = Position(START, strict_fen=True)
+        table = TranspositionTable(1)
+        with patch.object(table, "probe", wraps=table.probe) as probe:
+            with patch.object(table, "store", wraps=table.store) as store:
+                searcher = Searcher(
+                    position,
+                    table,
+                    config=SearchConfig(),
+                    searchmoves=None,
+                )
+                best_move, _pv = searcher.search_with_pv(max_depth=2, silent=True)
+
+        self.assertIsNotNone(best_move)
+        self.assertTrue(
+            any(call.args[4] == 0 for call in probe.call_args_list),
+            "Unrestricted search did not probe the root TT entry",
+        )
+        self.assertTrue(
+            any(call.args[5] == 0 for call in store.call_args_list),
+            "Unrestricted search did not store a root TT entry",
+        )
+
+    @unittest.skipUnless(SYZYGY_AVAILABLE, "python-chess is not installed")
+    def test_unrestricted_root_search_enters_real_syzygy_path_when_fixtures_available(self):
+        tables = Path(__file__).parent / "data" / "syzygy"
+        manager = SyzygyManager(max_pieces=3)
+        self.assertTrue(manager.set_path(str(tables)), "Syzygy fixtures could not be opened")
+        try:
+            fen = "8/8/8/8/8/4k3/8/4KQ2 w - - 12 1"
+            position = Position(fen, strict_fen=True)
+            with patch.object(manager, "probe_root", wraps=manager.probe_root) as probe:
+                searcher = Searcher(
+                    position,
+                    TranspositionTable(1),
+                    syzygy=manager,
+                    config=SearchConfig(),
+                    searchmoves=None,
+                )
+                best_move, _pv = searcher.search_with_pv(max_depth=3, silent=True)
+
+            self.assertTrue(probe.called, "Root Syzygy probe path was not entered")
+            self.assertIsNotNone(best_move)
+            legal = {
+                move_to_uci(move)
+                for move in Position(fen, strict_fen=True).legal_moves()
+            }
+            self.assertIn(move_to_uci(best_move), legal)
+        finally:
+            manager.set_path("<empty>")
+
+    def test_white_queenside_castling_tracks_rook_at_actual_d1_square(self):
+        position = Position(
+            "r3k3/8/8/8/8/8/8/R3K3 w Q - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e1c1")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        self.assertEqual(after.board[square_index("d1")], "R")
+        self.assertEqual(after.board[square_index("a1")], ".")
+        reasons = _protection_reasons(position, move, after)
+        rook_reasons = [
+            item for item in reasons
+            if item["square"] == "d1" and item["piece"] == "R"
+        ]
+        self.assertTrue(rook_reasons, reasons)
+        self.assertEqual(rook_reasons[0]["code"], "piece_saved")
+        self.assertIn("التبييت", rook_reasons[0]["text"])
+        self.assertIn("لا يثبت أن التبادل رابح", rook_reasons[0]["text"])
+
+    def test_black_queenside_castling_tracks_rook_at_actual_d8_square(self):
+        position = Position(
+            "r3k3/8/8/8/8/8/8/R3K3 b q - 0 1",
+            strict_fen=True,
+        )
+        move = uci_to_move(position, "e8c8")
+        self.assertIsNotNone(move)
+        after = clone_position(position)
+        after.make_move(move)
+
+        self.assertEqual(after.board[square_index("d8")], "r")
+        self.assertEqual(after.board[square_index("a8")], ".")
+        reasons = _protection_reasons(position, move, after)
+        rook_reasons = [
+            item for item in reasons
+            if item["square"] == "d8" and item["piece"] == "r"
+        ]
+        self.assertTrue(rook_reasons, reasons)
+        self.assertEqual(rook_reasons[0]["code"], "piece_saved")
+        self.assertIn("التبييت", rook_reasons[0]["text"])
+        self.assertIn("لا يثبت أن التبادل رابح", rook_reasons[0]["text"])
 
 if __name__ == "__main__":
     unittest.main()
