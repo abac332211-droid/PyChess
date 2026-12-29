@@ -93,6 +93,8 @@ def main():
         "target_sha": os.environ.get("PYCHESS_TARGET_SHA") or os.environ.get("GITHUB_SHA"),
         "target_tree_sha": os.environ.get("PYCHESS_TARGET_TREE_SHA"),
         "workflow_source_sha": os.environ.get("PYCHESS_TRUSTED_WORKFLOW_SHA"),
+        "workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "workflow_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "event_sha": os.environ.get("GITHUB_SHA"),
         "depth": DEPTH,
         "repeats": REPEATS,
