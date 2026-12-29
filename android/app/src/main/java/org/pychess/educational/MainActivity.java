@@ -39,6 +39,9 @@ public final class MainActivity extends Activity {
     public static final int SERVER_PORT = 18765;
     private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
     private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
+    // Some older WebView providers can deliver a main-frame error just before
+    // onPageStarted for the same navigation.
+    private static final long PENDING_MAIN_FRAME_ERROR_TTL_MS = 10_000L;
     private static final Object WEB_ASSET_COPY_LOCK = new Object();
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -61,6 +64,10 @@ public final class MainActivity extends Activity {
     // Retain the failed main-frame URL so a delayed onPageFinished callback
     // cannot clear the visible failure for that same navigation.
     private volatile String failedMainFrameUrl = "";
+    // Correlate an error callback that arrives just before onPageStarted.
+    private volatile String pendingMainFrameErrorUrl = "";
+    private volatile String pendingMainFrameErrorMessage = null;
+    private volatile long pendingMainFrameErrorAtMs = 0L;
     private volatile int pageProgress = 0;
 
     @Override
@@ -184,18 +191,10 @@ public final class MainActivity extends Activity {
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
                     String failedUrl = request.getUrl().toString();
-                    if (!failedUrl.equals(currentPageUrl)) {
-                        Log.w(TAG, "webview:onReceivedError ignored stale URL url="
-                                + failedUrl + " current=" + currentPageUrl);
-                        return;
-                    }
-                    failedMainFrameUrl = failedUrl;
-                    pageLoaded = false;
-                    pageLoadError = "WebView main-frame error "
+                    String message = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
                             + " [" + request.getUrl() + "]";
-                    cancelRendererRecoveryTimeout();
-                    showWebViewFailure(pageLoadError);
+                    handleMainFrameNavigationError(currentView, failedUrl, message);
                 }
             }
 
@@ -207,18 +206,10 @@ public final class MainActivity extends Activity {
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
                     String failedUrl = request.getUrl().toString();
-                    if (!failedUrl.equals(currentPageUrl)) {
-                        Log.w(TAG, "webview:onReceivedHttpError ignored stale URL url="
-                                + failedUrl + " current=" + currentPageUrl);
-                        return;
-                    }
-                    failedMainFrameUrl = failedUrl;
-                    pageLoaded = false;
-                    pageLoadError = "WebView main-frame HTTP "
+                    String message = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
                             + " [" + request.getUrl() + "]";
-                    cancelRendererRecoveryTimeout();
-                    showWebViewFailure(pageLoadError);
+                    handleMainFrameNavigationError(currentView, failedUrl, message);
                 }
             }
 
@@ -245,11 +236,79 @@ public final class MainActivity extends Activity {
     }
 
 
+    private void handleMainFrameNavigationError(
+            WebView currentView,
+            String failedUrl,
+            String message
+    ) {
+        if (currentView != webView) {
+            return;
+        }
+        if (failedUrl.equals(currentPageUrl)) {
+            clearPendingMainFrameError();
+            failedMainFrameUrl = failedUrl;
+            pageLoaded = false;
+            pageLoadError = message;
+            Log.w(TAG, "webview:main-frame-error applied url=" + failedUrl
+                    + " message=" + message);
+            cancelRendererRecoveryTimeout();
+            showWebViewFailure(pageLoadError);
+            return;
+        }
+
+        // Some WebView providers emit a main-frame error just before the
+        // matching onPageStarted callback. Preserve the error briefly rather
+        // than dropping it solely because currentPageUrl has not caught up.
+        if (failedUrl.equals(pendingMainFrameErrorUrl)
+                && pendingMainFrameErrorMessage != null
+                && pendingMainFrameErrorMessage.startsWith("WebView main-frame HTTP ")
+                && !message.startsWith("WebView main-frame HTTP ")) {
+            Log.w(TAG, "webview:main-frame-error kept more specific pending HTTP failure url="
+                    + failedUrl);
+            return;
+        }
+        pendingMainFrameErrorUrl = failedUrl;
+        pendingMainFrameErrorMessage = message;
+        pendingMainFrameErrorAtMs = SystemClock.elapsedRealtime();
+        Log.w(TAG, "webview:main-frame-error deferred pending matching page-start url="
+                + failedUrl + " current=" + currentPageUrl);
+    }
+
+    private void clearPendingMainFrameError() {
+        pendingMainFrameErrorUrl = "";
+        pendingMainFrameErrorMessage = null;
+        pendingMainFrameErrorAtMs = 0L;
+    }
+
     private void handleMainFramePageStarted(WebView currentView, String url) {
         if (currentView != webView) {
             return;
         }
         String startedUrl = url == null ? "" : url;
+        long pendingAgeMs = SystemClock.elapsedRealtime() - pendingMainFrameErrorAtMs;
+        if (startedUrl.equals(pendingMainFrameErrorUrl)
+                && pendingMainFrameErrorMessage != null
+                && pendingAgeMs >= 0
+                && pendingAgeMs <= PENDING_MAIN_FRAME_ERROR_TTL_MS) {
+            String pendingMessage = pendingMainFrameErrorMessage;
+            clearPendingMainFrameError();
+            currentPageUrl = startedUrl;
+            failedMainFrameUrl = startedUrl;
+            pageLoaded = false;
+            pageLoadError = pendingMessage;
+            Log.w(TAG, "webview:onPageStarted matched early main-frame error url="
+                    + startedUrl + " ageMs=" + pendingAgeMs);
+            cancelRendererRecoveryTimeout();
+            showWebViewFailure(pageLoadError);
+            return;
+        }
+        if (!pendingMainFrameErrorUrl.isEmpty()) {
+            Log.w(TAG, "webview:onPageStarted discarded unmatched/expired pending error url="
+                    + pendingMainFrameErrorUrl + " started=" + startedUrl
+                    + " ageMs=" + pendingAgeMs);
+            clearPendingMainFrameError();
+        }
+
         currentPageUrl = startedUrl;
         pageLoaded = false;
 
@@ -316,6 +375,7 @@ public final class MainActivity extends Activity {
         }
 
         pageLoaded = false;
+        clearPendingMainFrameError();
         cancelRendererRecoveryTimeout();
         webView = null;
         detachAndDestroyWebView(failedView);
