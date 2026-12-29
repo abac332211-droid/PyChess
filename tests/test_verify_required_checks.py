@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from tools.verify_required_checks import (
     CheckValidationError,
@@ -6,6 +7,8 @@ from tools.verify_required_checks import (
     REQUIRED_INTEGRATION_ID,
     REQUIRED_RULESET_ID,
     evaluate_required_checks,
+    fetch_associated_pull_requests,
+    fetch_pull_request_reviews,
     validate_independent_approval,
     validate_required_ruleset,
 )
@@ -220,6 +223,26 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         )
         self.assertEqual(pr_number, 81)
         self.assertEqual(reviewer, "independent-reviewer")
+
+    @patch("tools.verify_required_checks._request_json")
+    def test_associated_pull_requests_are_fully_paginated(self, request_json):
+        first_page = [{"number": index} for index in range(100)]
+        second_page = [{"number": 100}]
+        request_json.side_effect = [first_page, second_page]
+        results = fetch_associated_pull_requests(SHA, "token")
+        self.assertEqual(len(results), 101)
+        self.assertIn("page=1", request_json.call_args_list[0].args[0])
+        self.assertIn("page=2", request_json.call_args_list[1].args[0])
+
+    @patch("tools.verify_required_checks._request_json")
+    def test_reviews_are_fully_paginated(self, request_json):
+        first_page = [{"id": index} for index in range(100)]
+        second_page = [{"id": 100}]
+        request_json.side_effect = [first_page, second_page]
+        results = fetch_pull_request_reviews(81, "token")
+        self.assertEqual(len(results), 101)
+        self.assertIn("page=1", request_json.call_args_list[0].args[0])
+        self.assertIn("page=2", request_json.call_args_list[1].args[0])
 
     def test_no_associated_pr_is_rejected(self):
         with self.assertRaises(CheckValidationError):
