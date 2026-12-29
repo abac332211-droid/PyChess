@@ -289,7 +289,7 @@ This measurement-controller check is not an independent review itself and does n
 ### Regression coverage added
 
 - Authorization-source tests: 24 cases covering event, actor, owner, repository, branch, workflow identity, protection signal, authorization phrase, and target/workflow SHA separation.
-- Required-check / Ruleset / reviewer tests: 33 cases covering exact SHA and Actions app identity, latest-run precedence, skipped/in-progress/failure, active Ruleset and strict contexts, no bypass actors, independent human review, stale approval, bot/self-approval, and outstanding change requests.
+- Required-check / Ruleset / reviewer tests: 35 cases covering exact SHA and Actions app identity, latest-run precedence, skipped/in-progress/failure, active Ruleset and strict contexts, no bypass actors, independent human review, stale approval, bot/self-approval, and outstanding change requests.
 - Workflow-structure tests: 9 cases proving that ordinary validation has no TT/SEE or authorization-helper command, the measurement controller is repository-dispatch-only, trusted policy checkout and authorization precede target checkout, all four checks and independent review are verified first, and benchmark commands are gated.
 - No benchmark helper unit test or workflow-structure test invokes the engine, measurement scripts, matches, Fastchess, SPRT, or Elo.
 
@@ -311,3 +311,6 @@ The live Ruleset read on 2026-12-29 showed `required_approving_review_count = 0`
 ### Additional fail-closed review lifecycle cases
 
 The exact-SHA review verifier now treats any latest human `CHANGES_REQUESTED` review on that SHA as a blocker, including a request from the PR author or repository owner. The author and owner remain ineligible as independent approvers. It accepts review targets only when the associated PR is open or already merged; closed-but-unmerged PRs are rejected. Regression coverage for these cases raises the verifier suite to 33 tests.
+### Complete pagination for current-review state
+
+The trusted review verifier now paginates every associated-PR and review-submission response (up to a hard 50-page bound). A truncated or over-limit response fails closed rather than silently omitting a later approval or change request. Two regression tests cover multi-page associated-PR and review retrieval; the verifier suite now contains 35 cases.
