@@ -90,6 +90,7 @@ def main():
         results[name] = summary
 
     print("SEE_ORDERING_BENCHMARK=" + json.dumps({
+        "target_sha": os.environ.get("PYCHESS_TARGET_SHA") or os.environ.get("GITHUB_SHA"),
         "event_sha": os.environ.get("GITHUB_SHA"),
         "depth": DEPTH,
         "repeats": REPEATS,
