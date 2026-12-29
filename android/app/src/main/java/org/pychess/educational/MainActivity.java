@@ -168,47 +168,12 @@ public final class MainActivity extends Activity {
         view.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView currentView, String url, android.graphics.Bitmap favicon) {
-                if (currentView != webView) {
-                    return;
-                }
-                currentPageUrl = url == null ? "" : url;
-                pageLoaded = false;
-                // A new navigation attempt, including a retry of the same URL,
-                // supersedes the previous main-frame failure.
-                failedMainFrameUrl = "";
-                pageLoadError = null;
-                Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
+                handleMainFramePageStarted(currentView, url);
             }
 
             @Override
             public void onPageFinished(WebView currentView, String url) {
-                if (currentView != webView) {
-                    return;
-                }
-                currentPageUrl = url == null ? "" : url;
-                if (currentPageUrl.equals(failedMainFrameUrl)) {
-                    pageLoaded = false;
-                    Log.w(TAG, "webview:onPageFinished ignored for failed URL url="
-                            + currentPageUrl);
-                    return;
-                }
-                if (pageLoadError != null) {
-                    // Some WebView versions call onPageFinished after a main-frame
-                    // error. Do not let that late callback erase the visible failure.
-                    pageLoaded = false;
-                    Log.w(TAG, "webview:onPageFinished ignored after main-frame error url="
-                            + currentPageUrl + " error=" + pageLoadError);
-                    return;
-                }
-                pageLoaded = APP_URL.equals(url) || (url != null && url.startsWith(APP_URL));
-                Log.i(TAG, "webview:onPageFinished url=" + currentPageUrl
-                        + " pageLoaded=" + pageLoaded + " progress=" + pageProgress);
-                if (pageLoaded && currentView == webView) {
-                    pageLoadError = null;
-                    cancelRendererRecoveryTimeout();
-                    if (progressBar != null) progressBar.setVisibility(View.GONE);
-                    if (statusText != null) statusText.setVisibility(View.GONE);
-                }
+                handleMainFramePageFinished(currentView, url);
             }
 
             @Override
@@ -218,7 +183,13 @@ public final class MainActivity extends Activity {
                     WebResourceError error
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
-                    failedMainFrameUrl = request.getUrl().toString();
+                    String failedUrl = request.getUrl().toString();
+                    if (!failedUrl.equals(currentPageUrl)) {
+                        Log.w(TAG, "webview:onReceivedError ignored stale URL url="
+                                + failedUrl + " current=" + currentPageUrl);
+                        return;
+                    }
+                    failedMainFrameUrl = failedUrl;
                     pageLoaded = false;
                     pageLoadError = "WebView main-frame error "
                             + error.getErrorCode() + ": " + error.getDescription()
@@ -235,7 +206,13 @@ public final class MainActivity extends Activity {
                     android.webkit.WebResourceResponse response
             ) {
                 if (currentView == webView && request.isForMainFrame()) {
-                    failedMainFrameUrl = request.getUrl().toString();
+                    String failedUrl = request.getUrl().toString();
+                    if (!failedUrl.equals(currentPageUrl)) {
+                        Log.w(TAG, "webview:onReceivedHttpError ignored stale URL url="
+                                + failedUrl + " current=" + currentPageUrl);
+                        return;
+                    }
+                    failedMainFrameUrl = failedUrl;
                     pageLoaded = false;
                     pageLoadError = "WebView main-frame HTTP "
                             + response.getStatusCode() + " " + response.getReasonPhrase()
@@ -265,6 +242,63 @@ public final class MainActivity extends Activity {
             }
         });
         return view;
+    }
+
+
+    void handleMainFramePageStarted(WebView currentView, String url) {
+        if (currentView != webView) {
+            return;
+        }
+        String startedUrl = url == null ? "" : url;
+        currentPageUrl = startedUrl;
+        pageLoaded = false;
+
+        // WebView callbacks identify a navigation by URL, not by a unique
+        // request ID. Keep the failure fence when the same URL is retried so
+        // a delayed finish from the failed attempt cannot be mistaken for it.
+        if (!startedUrl.equals(failedMainFrameUrl)) {
+            failedMainFrameUrl = "";
+            pageLoadError = null;
+        } else {
+            Log.w(TAG, "webview:onPageStarted retained failure fence for same URL url="
+                    + startedUrl);
+        }
+        Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
+    }
+
+    void handleMainFramePageFinished(WebView currentView, String url) {
+        if (currentView != webView) {
+            return;
+        }
+        String finishedUrl = url == null ? "" : url;
+        if (!finishedUrl.equals(currentPageUrl)) {
+            Log.w(TAG, "webview:onPageFinished ignored stale URL url=" + finishedUrl
+                    + " current=" + currentPageUrl);
+            return;
+        }
+        if (finishedUrl.equals(failedMainFrameUrl)) {
+            pageLoaded = false;
+            Log.w(TAG, "webview:onPageFinished ignored for failed URL url="
+                    + finishedUrl);
+            return;
+        }
+        if (pageLoadError != null) {
+            // Some WebView versions call onPageFinished after a main-frame
+            // error. Do not let that late callback erase the visible failure.
+            pageLoaded = false;
+            Log.w(TAG, "webview:onPageFinished ignored after main-frame error url="
+                    + finishedUrl + " error=" + pageLoadError);
+            return;
+        }
+        pageLoaded = APP_URL.equals(finishedUrl) || finishedUrl.startsWith(APP_URL);
+        Log.i(TAG, "webview:onPageFinished url=" + finishedUrl
+                + " pageLoaded=" + pageLoaded + " progress=" + pageProgress);
+        if (pageLoaded) {
+            pageLoadError = null;
+            cancelRendererRecoveryTimeout();
+            if (progressBar != null) progressBar.setVisibility(View.GONE);
+            if (statusText != null) statusText.setVisibility(View.GONE);
+        }
     }
 
     private boolean handleRendererProcessGone(

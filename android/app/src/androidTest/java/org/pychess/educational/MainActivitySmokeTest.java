@@ -148,11 +148,14 @@ public final class MainActivitySmokeTest {
             assertNotNull("Initial WebView was not created after the embedded host became ready",
                 retainedWebView.get());
 
+            final String failedUrl = "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__";
+            final String appUrl = "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/";
+
             // A main-frame HTTP error may be followed by onPageFinished on some
-            // WebView versions. The failure UI must remain visible until a new
-            // navigation starts, then the normal app page must recover.
+            // WebView versions. The failure UI must remain visible until navigation
+            // to a different URL starts, then the normal app page must recover.
             scenario.onActivity(currentActivity -> currentActivity.getGameWebView().loadUrl(
-                "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__"
+                failedUrl
             ));
             AtomicReference<Boolean> mainFrameFailureVisible = new AtomicReference<>(false);
             long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
@@ -190,14 +193,14 @@ public final class MainActivitySmokeTest {
                 Boolean.TRUE.equals(mainFrameFailureVisible.get())
             );
 
-            // Retry the exact same failed URL. A new onPageStarted must
-            // clear the previous attempt's marker, and this second HTTP 404
-            // must produce a fresh visible failure rather than being ignored.
+            // Retry the exact same failed URL. Since WebView supplies no
+            // per-navigation callback ID, keep the previous failure fence for
+            // this URL; a late finish from the first request must not clear it.
             scenario.onActivity(currentActivity -> {
                 WebView failedView = currentActivity.getGameWebView();
                 assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
                 failedView.setVisibility(View.VISIBLE);
-                failedView.loadUrl("http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__");
+                failedView.loadUrl(failedUrl);
             });
             AtomicReference<Boolean> retryFailureVisible = new AtomicReference<>(false);
             long retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
@@ -222,18 +225,38 @@ public final class MainActivitySmokeTest {
                 WebView failedView = currentActivity.getGameWebView();
                 assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
                 failedView.setVisibility(View.VISIBLE);
-                failedView.loadUrl("http://127.0.0.1:" + MainActivity.SERVER_PORT + "/");
+                failedView.loadUrl(appUrl);
             });
             AtomicReference<Boolean> pageRestored = new AtomicReference<>(false);
             long restoreDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             while (System.nanoTime() < restoreDeadline && !Boolean.TRUE.equals(pageRestored.get())) {
                 scenario.onActivity(currentActivity -> pageRestored.set(
-                    currentActivity.isPageLoaded() && currentActivity.getPageLoadError() == null
+                    currentActivity.isPageLoaded()
+                    && currentActivity.getPageLoadError() == null
+                    && appUrl.equals(currentActivity.getCurrentPageUrl())
                 ));
                 if (!Boolean.TRUE.equals(pageRestored.get())) Thread.sleep(250);
             }
             assertTrue("The Arabic app page did not recover after the main-frame HTTP error",
                 Boolean.TRUE.equals(pageRestored.get()));
+
+            // Deterministically simulate a late finish from the previous 404
+            // after a different main-frame navigation has already started.
+            // The stale callback must not overwrite the new URL or mark it loaded.
+            scenario.onActivity(currentActivity -> {
+                WebView activeView = currentActivity.getGameWebView();
+                currentActivity.handleMainFramePageStarted(activeView, appUrl);
+                currentActivity.handleMainFramePageFinished(activeView, failedUrl);
+                assertFalse("A stale page-finished callback marked the new page loaded",
+                    currentActivity.isPageLoaded());
+                assertEquals("A stale callback overwrote the current navigation URL",
+                    appUrl, currentActivity.getCurrentPageUrl());
+                assertNull("A stale callback changed the new navigation's error state",
+                    currentActivity.getPageLoadError());
+                currentActivity.handleMainFramePageFinished(activeView, appUrl);
+                assertTrue("The current page-finished callback was not accepted",
+                    currentActivity.isPageLoaded());
+            });
             scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
 
             AtomicReference<String> result = new AtomicReference<>(null);
