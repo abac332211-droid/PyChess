@@ -91,11 +91,14 @@ jobs:
             echo "::error::Checked-out target SHA does not match the authorized target SHA."
             exit 1
           fi
+          target_tree_sha="$(git -C target rev-parse 'HEAD^{tree}')"
+          echo "PYCHESS_TRUSTED_WORKFLOW_SHA=${{ github.workflow_sha }}" >> "$GITHUB_ENV"
+          echo "PYCHESS_TARGET_TREE_SHA=$target_tree_sha" >> "$GITHUB_ENV"
           {
             echo "## Authorized measurement source"
             echo "- Trusted workflow source SHA: ${{ github.workflow_sha }}"
             echo "- Target commit SHA: $actual"
-            echo "- Target tree SHA: $(git -C target rev-parse HEAD^{tree})"
+            echo "- Target tree SHA: $target_tree_sha"
             echo "- TT script SHA-256: $(sha256sum target/tools/benchmark_tt_history.py | cut -d' ' -f1)"
             echo "- SEE script SHA-256: $(sha256sum target/tools/benchmark_see_ordering.py | cut -d' ' -f1)"
           } >> "$GITHUB_STEP_SUMMARY"
