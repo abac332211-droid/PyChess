@@ -705,10 +705,11 @@ class RequiredCheckVerificationTests(unittest.TestCase):
             }
 
         paths = list(dict.fromkeys(path for _wid, path in REQUIRED_WORKFLOW_SOURCES.values()))
-        request_json.side_effect = [ref(), pr, merge_commit]
+        responses = [ref(), pr, merge_commit]
         for path in paths:
-            request_json.side_effect += [content(path), content(path)]
-        request_json.side_effect += [pr, ref()]
+            responses.extend([content(path), content(path)])
+        responses.extend([pr, ref()])
+        request_json.side_effect = responses
         protected_sha, fingerprints = fetch_workflow_content_fingerprints(81, SHA, "token")
         self.assertEqual(protected_sha, BASE_SHA)
         for path in paths:

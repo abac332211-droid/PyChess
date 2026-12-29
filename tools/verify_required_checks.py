@@ -711,8 +711,8 @@ def validate_independent_approval(
                 and reviewer_login != author
                 and reviewer_login != repository_owner.casefold()
             ):
-                approved = (number, reviewer)
-                break
+                if approved is None:
+                    approved = (number, reviewer)
 
     if change_requested:
         raise CheckValidationError("A current recognized human/Copilot CHANGES_REQUESTED review exists on this exact SHA.")
