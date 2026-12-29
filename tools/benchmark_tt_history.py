@@ -105,6 +105,8 @@ def main() -> None:
         "target_sha": os.environ.get("PYCHESS_TARGET_SHA"),
         "target_tree_sha": os.environ.get("PYCHESS_TARGET_TREE_SHA"),
         "workflow_source_sha": os.environ.get("PYCHESS_TRUSTED_WORKFLOW_SHA"),
+        "workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "workflow_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
         "checked_out_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA"),
         "pr_head_sha": os.environ.get("PYCHESS_PR_HEAD_SHA"),
