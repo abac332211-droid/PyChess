@@ -218,29 +218,50 @@ def validate_independent_approval(
     candidates = [
         pr for pr in pull_requests
         if str((pr.get("head") or {}).get("sha") or "").lower() == target_sha.lower()
+        and str((pr.get("base") or {}).get("ref") or "") == "main"
     ]
     if not candidates:
-        raise CheckValidationError("No pull request with this exact target SHA was found.")
+        raise CheckValidationError("No PR targeting main has this exact target SHA.")
 
     for pr in candidates:
         number = int(pr.get("number") or 0)
         author = str((pr.get("user") or {}).get("login") or "")
+        latest_by_reviewer: dict[str, dict[str, Any]] = {}
         for review in reviews_by_pr.get(number, []):
             reviewer = str((review.get("user") or {}).get("login") or "")
+            reviewer_type = str((review.get("user") or {}).get("type") or "")
             review_sha = str(review.get("commit_id") or "").lower()
-            state = str(review.get("state") or "").upper()
             if (
-                state == "APPROVED"
-                and reviewer
-                and reviewer.casefold() != author.casefold()
-                and reviewer.casefold() != repository_owner.casefold()
-                and review_sha == target_sha.lower()
+                not reviewer
+                or reviewer_type.casefold() == "bot"
+                or reviewer.casefold() == author.casefold()
+                or reviewer.casefold() == repository_owner.casefold()
+                or review_sha != target_sha.lower()
             ):
-                return number, reviewer
+                continue
+            prior = latest_by_reviewer.get(reviewer.casefold())
+            timestamp = str(review.get("submitted_at") or "")
+            prior_timestamp = str((prior or {}).get("submitted_at") or "")
+            if prior is None or (timestamp, int(review.get("id") or 0)) > (
+                prior_timestamp,
+                int(prior.get("id") or 0),
+            ):
+                latest_by_reviewer[reviewer.casefold()] = review
+
+        if any(
+            str(review.get("state") or "").upper() == "CHANGES_REQUESTED"
+            for review in latest_by_reviewer.values()
+        ):
+            continue
+
+        for reviewer, review in latest_by_reviewer.items():
+            if str(review.get("state") or "").upper() == "APPROVED":
+                return number, str((review.get("user") or {}).get("login") or reviewer)
 
     raise CheckValidationError(
-        "No independent APPROVED review is bound to this exact target SHA. "
-        "The PR author and repository owner do not count as independent reviewers."
+        "No current independent human APPROVED review is bound to this exact target SHA. "
+        "The PR author, repository owner, bots, stale-SHA approvals, and reviews later superseded "
+        "by CHANGES_REQUESTED do not count."
     )
 
 
