@@ -222,6 +222,7 @@ def validate_independent_approval(
         and (
             str(pr.get("state") or "").lower() == "open"
             or pr.get("merged") is True
+            or bool(pr.get("merged_at"))
         )
     ]
     if not candidates:
