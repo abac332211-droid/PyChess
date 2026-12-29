@@ -242,7 +242,7 @@ def validate_independent_approval(
     target_sha: str,
     repository_owner: str,
 ) -> tuple[int, str]:
-    """Require an APPROVED review on target SHA by someone other than PR author/owner."""
+    """Require an independent exact-SHA approval and no current change requests."""
     candidates = [
         pr for pr in pull_requests
         if str((pr.get("head") or {}).get("sha") or "").lower() == target_sha.lower()
@@ -256,6 +256,8 @@ def validate_independent_approval(
     if not candidates:
         raise CheckValidationError("No open or merged PR targeting main has this exact target SHA.")
 
+    independent_approval: tuple[int, str] | None = None
+    any_current_change_request = False
     for pr in candidates:
         number = int(pr.get("number") or 0)
         author = str((pr.get("user") or {}).get("login") or "")
@@ -279,29 +281,36 @@ def validate_independent_approval(
             ):
                 latest_by_reviewer[reviewer.casefold()] = review
 
-        # Any current human change request blocks measurements, including one
-        # from the PR author or repository owner. Those identities still may
-        # not satisfy the separate independent-approval requirement.
         if any(
             str(review.get("state") or "").upper() == "CHANGES_REQUESTED"
             for review in latest_by_reviewer.values()
         ):
-            continue
+            any_current_change_request = True
 
-        for reviewer, review in latest_by_reviewer.items():
-            if (
-                reviewer != author.casefold()
-                and reviewer != repository_owner.casefold()
-                and str(review.get("state") or "").upper() == "APPROVED"
-            ):
-                return number, str((review.get("user") or {}).get("login") or reviewer)
+        if independent_approval is None:
+            for reviewer, review in latest_by_reviewer.items():
+                if (
+                    reviewer != author.casefold()
+                    and reviewer != repository_owner.casefold()
+                    and str(review.get("state") or "").upper() == "APPROVED"
+                ):
+                    independent_approval = (
+                        number, str((review.get("user") or {}).get("login") or reviewer)
+                    )
+                    break
 
+    if any_current_change_request:
+        raise CheckValidationError(
+            "At least one current human CHANGES_REQUESTED review is bound to this exact target SHA. "
+            "Every associated PR must be free of current change requests before measurement."
+        )
+    if independent_approval is not None:
+        return independent_approval
     raise CheckValidationError(
-        "No current independent human APPROVED review is bound to this exact target SHA, "
-        "or a current human review requests changes. The PR author and repository owner "
-        "cannot count as independent approvers; bots and stale-SHA reviews do not count."
+        "No current independent human APPROVED review is bound to this exact target SHA. "
+        "The PR author and repository owner cannot count as independent approvers; "
+        "bots and stale-SHA reviews do not count."
     )
-
 
 def fetch_independent_approval(
     target_sha: str, repository_owner: str, token: str, *, timeout: int = 20
