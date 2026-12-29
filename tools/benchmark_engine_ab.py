@@ -111,6 +111,39 @@ def resolve_commit(value: str) -> str:
     return resolved
 
 
+
+
+def validate_benchmark_identity(
+    baseline_sha: str,
+    candidate_sha: str,
+    expected_baseline_sha: str,
+    expected_candidate_sha: str,
+    checked_out_sha: str,
+) -> None:
+    """Fail closed unless Base, Candidate, and checked-out HEAD match independent pins."""
+    expected_baseline_sha = validate_sha(expected_baseline_sha)
+    expected_candidate_sha = validate_sha(expected_candidate_sha)
+    baseline_sha = validate_sha(baseline_sha)
+    candidate_sha = validate_sha(candidate_sha)
+    checked_out_sha = validate_sha(checked_out_sha)
+    if baseline_sha != expected_baseline_sha:
+        raise ValueError(
+            f"Baseline SHA differs from independent expected SHA: baseline={baseline_sha}, "
+            f"expected={expected_baseline_sha}"
+        )
+    if candidate_sha != expected_candidate_sha:
+        raise ValueError(
+            f"Candidate SHA differs from independent expected SHA: candidate={candidate_sha}, "
+            f"expected={expected_candidate_sha}"
+        )
+    if baseline_sha == candidate_sha:
+        raise ValueError("Baseline and candidate commits must be different")
+    if checked_out_sha != expected_candidate_sha:
+        raise ValueError(
+            f"Candidate SHA must equal checked-out HEAD: HEAD={checked_out_sha}, "
+            f"candidate={candidate_sha}"
+        )
+
 def add_verified_worktree(
     worktree: Path, commit_sha: str, *, repository: Path = ROOT
 ) -> Path:
@@ -814,6 +847,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-sha", default=DEFAULT_BASELINE_SHA, help="Full baseline SHA (defaults to PR #23 head)")
     parser.add_argument("--candidate-sha", required=True, help="Full SHA of the checked-out candidate commit")
+    parser.add_argument("--expected-baseline-sha", required=True, help="Independent expected full Base SHA")
+    parser.add_argument("--expected-candidate-sha", required=True, help="Independent expected full Candidate SHA")
     parser.add_argument("--fastchess", required=True, type=Path, help="Path to the pinned Fastchess binary")
     parser.add_argument("--rounds", type=int, default=100, help="Maximum paired opening rounds")
     parser.add_argument("--nodes-per-move", type=int, default=100_000)
@@ -835,14 +870,14 @@ def main() -> int:
     try:
         baseline_sha = resolve_commit(args.baseline_sha)
         candidate_sha = resolve_commit(args.candidate_sha)
-        if baseline_sha == candidate_sha:
-            raise ValueError("Baseline and candidate commits must be different")
         checked_out_sha = _run_git("rev-parse", "HEAD")
-        if checked_out_sha != candidate_sha:
-            raise ValueError(
-                f"Candidate SHA must equal checked-out HEAD: HEAD={checked_out_sha}, "
-                f"candidate={candidate_sha}"
-            )
+        validate_benchmark_identity(
+            baseline_sha=baseline_sha,
+            candidate_sha=candidate_sha,
+            expected_baseline_sha=args.expected_baseline_sha,
+            expected_candidate_sha=args.expected_candidate_sha,
+            checked_out_sha=checked_out_sha,
+        )
         # Workflow downloads and output directories may be untracked in the
         # orchestration checkout. Engine processes run only from clean, pinned
         # worktrees below, so those files cannot contaminate either revision.
