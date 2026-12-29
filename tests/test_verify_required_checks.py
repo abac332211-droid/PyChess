@@ -9,17 +9,23 @@ from tools.verify_required_checks import (
     REQUIRED_WORKFLOW_SOURCES,
     TRUSTED_REPOSITORY,
     TRUSTED_REPOSITORY_ID,
-    evaluate_required_checks,
+    evaluate_required_checks as _evaluate_required_checks,
     fetch_workflow_runs,
     fetch_associated_pull_requests,
     fetch_pull_request_reviews,
-    validate_independent_approval,
+    validate_independent_approval as _validate_independent_approval,
+    fetch_workflow_content_fingerprints,
     validate_required_ruleset,
 )
 
 
 SHA = "b" * 40
+BASE_SHA = "d" * 40
+MERGE_SHA = "e" * 40
 OWNER = "repo-owner"
+PR_NUMBER = 81
+OWNER_ID = 1
+REVIEWER_ID = 2
 
 
 def _suite_ids():
@@ -41,11 +47,14 @@ def successful_workflow_runs(sha=SHA):
                 "status": "completed",
                 "conclusion": "success",
                 "check_suite_id": suite_id,
-                "repository": {"id": TRUSTED_REPOSITORY_ID},
+                "run_attempt": 1,
+                "referenced_workflows": [],
+                "repository": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY},
                 "pull_requests": [
                     {
-                        "head": {"sha": sha, "repo": {"id": TRUSTED_REPOSITORY_ID}},
-                        "base": {"ref": "main", "repo": {"id": TRUSTED_REPOSITORY_ID}},
+                        "number": PR_NUMBER,
+                        "head": {"sha": sha, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
+                        "base": {"ref": "main", "sha": BASE_SHA, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
                     }
                 ],
             }
@@ -83,6 +92,7 @@ def valid_ruleset():
         },
         "bypass_actors": [],
         "rules": [
+            {"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
             {
                 "type": "required_status_checks",
                 "parameters": {
@@ -103,20 +113,50 @@ def valid_pr():
         "state": "open",
         "merged": False,
         "merged_at": None,
-        "head": {"sha": SHA},
-        "base": {"ref": "main"},
-        "user": {"login": OWNER},
+        "head": {"sha": SHA, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
+        "base": {"ref": "main", "sha": BASE_SHA, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
+        "user": {"login": OWNER, "id": OWNER_ID},
     }
 
 
 def valid_approval():
     return {
         "id": 1,
-        "user": {"login": "independent-reviewer", "type": "User"},
+        "user": {"login": "independent-reviewer", "id": REVIEWER_ID, "type": "User"},
         "state": "APPROVED",
         "commit_id": SHA,
         "submitted_at": "2026-12-29T06:00:00Z",
     }
+
+
+def successful_workflow_fingerprints():
+    evidence = {}
+    for _workflow_id, path in set(REQUIRED_WORKFLOW_SOURCES.values()):
+        evidence[path] = {
+            "protected_base_sha": BASE_SHA,
+            "target_head_sha": SHA,
+            "merge_commit_sha": MERGE_SHA,
+            "protected_sha256": "a" * 64,
+            "merge_sha256": "a" * 64,
+        }
+    return evidence
+
+
+def evaluate_required_checks(check_runs, workflow_runs, target_sha, fingerprints=None, pr_number=PR_NUMBER):
+    return _evaluate_required_checks(
+        check_runs,
+        workflow_runs,
+        target_sha,
+        pr_number,
+        BASE_SHA,
+        successful_workflow_fingerprints() if fingerprints is None else fingerprints,
+    )
+
+
+def validate_independent_approval(pull_requests, reviews_by_pr, target_sha, repository_owner):
+    return _validate_independent_approval(
+        pull_requests, reviews_by_pr, target_sha, repository_owner, PR_NUMBER, BASE_SHA
+    )
 
 
 class RequiredCheckVerificationTests(unittest.TestCase):
@@ -307,19 +347,19 @@ class RequiredCheckVerificationTests(unittest.TestCase):
 
     def test_ruleset_without_strict_checks_is_rejected(self):
         ruleset = valid_ruleset()
-        ruleset["rules"][0]["parameters"]["strict_required_status_checks_policy"] = False
+        next(rule for rule in ruleset["rules"] if rule["type"] == "required_status_checks")["parameters"]["strict_required_status_checks_policy"] = False
         with self.assertRaises(CheckValidationError):
             validate_required_ruleset(ruleset)
 
     def test_ruleset_with_missing_or_extra_context_is_rejected(self):
         ruleset = valid_ruleset()
-        ruleset["rules"][0]["parameters"]["required_status_checks"].pop()
+        next(rule for rule in ruleset["rules"] if rule["type"] == "required_status_checks")["parameters"]["required_status_checks"].pop()
         with self.assertRaises(CheckValidationError):
             validate_required_ruleset(ruleset)
 
     def test_ruleset_with_wrong_integration_id_is_rejected(self):
         ruleset = valid_ruleset()
-        ruleset["rules"][0]["parameters"]["required_status_checks"][0]["integration_id"] = 42
+        next(rule for rule in ruleset["rules"] if rule["type"] == "required_status_checks")["parameters"]["required_status_checks"][0]["integration_id"] = 42
         with self.assertRaises(CheckValidationError):
             validate_required_ruleset(ruleset)
 
@@ -426,7 +466,7 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         approval = valid_approval()
         change_request = {
             "id": 2,
-            "user": {"login": "second-reviewer", "type": "User"},
+            "user": {"login": "second-reviewer", "id": 3, "type": "User"},
             "state": "CHANGES_REQUESTED",
             "commit_id": SHA,
             "submitted_at": "2026-12-29T06:05:00Z",
@@ -439,7 +479,7 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         approval = valid_approval()
         author_request = {
             "id": 3,
-            "user": {"login": OWNER, "type": "User"},
+            "user": {"login": OWNER, "id": OWNER_ID, "type": "User"},
             "state": "CHANGES_REQUESTED",
             "commit_id": SHA,
             "submitted_at": "2026-12-29T06:05:00Z",
@@ -459,10 +499,10 @@ class RequiredCheckVerificationTests(unittest.TestCase):
     def test_change_request_on_any_associated_pr_blocks_same_sha_approval(self):
         second_pr = valid_pr()
         second_pr["number"] = 82
-        second_pr["user"] = {"login": "second-author"}
+        second_pr["user"] = {"login": "second-author", "id": 4}
         second_request = {
             "id": 4,
-            "user": {"login": "second-reviewer", "type": "User"},
+            "user": {"login": "second-reviewer", "id": 3, "type": "User"},
             "state": "CHANGES_REQUESTED",
             "commit_id": SHA,
             "submitted_at": "2026-12-29T06:15:00Z",
@@ -485,6 +525,191 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         )
         self.assertEqual(number, 81)
         self.assertEqual(reviewer, "independent-reviewer")
+
+    def test_same_workflow_id_and_path_with_changed_merge_bytes_is_rejected(self):
+        fingerprints = successful_workflow_fingerprints()
+        path = REQUIRED_WORKFLOW_SOURCES[REQUIRED_CHECKS[0]][1]
+        fingerprints[path]["merge_sha256"] = "f" * 64
+        with self.assertRaises(CheckValidationError):
+            _evaluate_required_checks(
+                successful_runs(), successful_workflow_runs(), SHA,
+                PR_NUMBER, BASE_SHA, fingerprints,
+            )
+
+    def test_missing_trusted_workflow_fingerprint_is_rejected(self):
+        with self.assertRaises(CheckValidationError):
+            _evaluate_required_checks(
+                successful_runs(), successful_workflow_runs(), SHA,
+                PR_NUMBER, BASE_SHA, {},
+            )
+
+    def test_missing_or_invalid_pr_number_is_rejected(self):
+        from tools.verify_required_checks import parse_pr_number
+        for value in (None, "", "0", "81x", True):
+            with self.subTest(value=value):
+                with self.assertRaises(CheckValidationError):
+                    parse_pr_number(value)
+
+    def test_required_check_from_another_pr_with_same_sha_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["pull_requests"][0]["number"] = 82
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_latest_workflow_rerun_in_progress_blocks_old_success(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["status"] = "in_progress"
+        workflow_runs[0]["conclusion"] = None
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_missing_workflow_run_attempt_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        del workflow_runs[0]["run_attempt"]
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_ruleset_without_required_approval_is_rejected(self):
+        ruleset = valid_ruleset()
+        next(rule for rule in ruleset["rules"] if rule["type"] == "pull_request")["parameters"]["required_approving_review_count"] = 0
+        with self.assertRaises(CheckValidationError):
+            validate_required_ruleset(ruleset)
+
+    def test_pr_82_approval_cannot_satisfy_pr_81_even_with_same_sha(self):
+        other_pr = valid_pr()
+        other_pr["number"] = 82
+        with self.assertRaises(CheckValidationError):
+            _validate_independent_approval(
+                [other_pr], {82: [valid_approval()]}, SHA, OWNER, PR_NUMBER, BASE_SHA
+            )
+
+    def test_pr_81_with_old_head_approval_is_rejected(self):
+        approval = valid_approval()
+        approval["commit_id"] = "c" * 40
+        with self.assertRaises(CheckValidationError):
+            _validate_independent_approval(
+                [valid_pr()], {81: [approval]}, SHA, OWNER, PR_NUMBER, BASE_SHA
+            )
+
+    def test_duplicate_pr_metadata_is_rejected(self):
+        with self.assertRaises(CheckValidationError):
+            _validate_independent_approval(
+                [valid_pr(), valid_pr()], {81: [valid_approval()]},
+                SHA, OWNER, PR_NUMBER, BASE_SHA,
+            )
+
+    def test_pr_repository_mismatch_is_rejected(self):
+        pr = valid_pr()
+        pr["head"]["repo"]["id"] = 42
+        with self.assertRaises(CheckValidationError):
+            _validate_independent_approval(
+                [pr], {81: [valid_approval()]}, SHA, OWNER, PR_NUMBER, BASE_SHA
+            )
+
+    def test_copilot_official_bot_identity_approval_is_recognized(self):
+        review = valid_approval()
+        review["user"] = {
+            "login": "copilot-pull-request-reviewer[bot]",
+            "id": 175728472,
+            "type": "Bot",
+        }
+        number, reviewer = _validate_independent_approval(
+            [valid_pr()], {81: [review]}, SHA, OWNER, PR_NUMBER, BASE_SHA
+        )
+        self.assertEqual(number, 81)
+        self.assertEqual(reviewer, "copilot-pull-request-reviewer[bot]")
+
+    def test_copilot_comment_is_not_an_approval(self):
+        review = valid_approval()
+        review["user"] = {
+            "login": "copilot-pull-request-reviewer[bot]",
+            "id": 175728472,
+            "type": "Bot",
+        }
+        review["state"] = "COMMENTED"
+        with self.assertRaises(CheckValidationError):
+            _validate_independent_approval(
+                [valid_pr()], {81: [review]}, SHA, OWNER, PR_NUMBER, BASE_SHA
+            )
+
+    def test_similar_named_unapproved_bot_is_rejected(self):
+        review = valid_approval()
+        review["user"] = {
+            "login": "copilot-code-review[bot]",
+            "id": 175728473,
+            "type": "Bot",
+        }
+        with self.assertRaises(CheckValidationError):
+            _validate_independent_approval(
+                [valid_pr()], {81: [review]}, SHA, OWNER, PR_NUMBER, BASE_SHA
+            )
+
+    def test_copilot_login_without_bot_type_is_not_trusted_as_copilot(self):
+        review = valid_approval()
+        review["user"] = {
+            "login": "copilot-pull-request-reviewer[bot]",
+            "id": 175728472,
+            "type": "User",
+        }
+        with self.assertRaises(CheckValidationError):
+            _validate_independent_approval(
+                [valid_pr()], {81: [review]}, SHA, OWNER, PR_NUMBER, BASE_SHA
+            )
+
+    @patch("tools.verify_required_checks._request_json")
+    def test_workflow_fingerprint_fetch_uses_protected_main_and_merge_commit(self, request_json):
+        import base64
+
+        def ref():
+            return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": BASE_SHA}}
+
+        pr = {
+            "number": 81,
+            "state": "open",
+            "merged": False,
+            "head": {"sha": SHA, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
+            "base": {"ref": "main", "sha": BASE_SHA, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
+            "merge_commit_sha": MERGE_SHA,
+        }
+        merge_commit = {
+            "sha": MERGE_SHA,
+            "parents": [{"sha": BASE_SHA}, {"sha": SHA}],
+            "commit": {"tree": {"sha": "f" * 40}},
+        }
+
+        def content(path):
+            return {
+                "path": path,
+                "encoding": "base64",
+                "sha": "1" * 40,
+                "content": base64.b64encode(b"trusted workflow bytes").decode("ascii"),
+            }
+
+        paths = list(dict.fromkeys(path for _wid, path in REQUIRED_WORKFLOW_SOURCES.values()))
+        request_json.side_effect = [ref(), pr, merge_commit]
+        for path in paths:
+            request_json.side_effect += [content(path), content(path)]
+        request_json.side_effect += [pr, ref()]
+        protected_sha, fingerprints = fetch_workflow_content_fingerprints(81, SHA, "token")
+        self.assertEqual(protected_sha, BASE_SHA)
+        for path in paths:
+            self.assertEqual(fingerprints[path]["protected_sha256"], fingerprints[path]["merge_sha256"])
+        urls = [call.args[0] for call in request_json.call_args_list]
+        self.assertTrue(any(f"ref={BASE_SHA}" in url for url in urls))
+        self.assertTrue(any(f"ref={MERGE_SHA}" in url for url in urls))
+        self.assertFalse(any(f"ref={SHA}" in url for url in urls))
+
+    @patch("tools.verify_required_checks._request_json")
+    def test_missing_workflow_content_api_data_fails_closed(self, request_json):
+        request_json.return_value = {}
+        with self.assertRaises(CheckValidationError):
+            fetch_workflow_content_fingerprints(81, SHA, "token")
+
+    @patch("tools.verify_required_checks._request_json")
+    def test_github_api_failure_while_fetching_workflow_fingerprint_fails_closed(self, request_json):
+        request_json.side_effect = CheckValidationError("API unavailable")
+        with self.assertRaises(CheckValidationError):
+            fetch_workflow_content_fingerprints(81, SHA, "token")
 
 
 if __name__ == "__main__":

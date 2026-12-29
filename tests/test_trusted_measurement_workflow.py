@@ -74,6 +74,11 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
         self.assertIn('".github/workflows/educational-arrows-mvp.yml"', self.verifier)
         self.assertIn('".github/workflows/android-apk.yml"', self.verifier)
         self.assertIn("check_suite_id", self.verifier)
+        self.assertIn("fetch_workflow_content_fingerprints", self.verifier)
+        self.assertIn("protected_sha256", self.verifier)
+        self.assertIn("merge_sha256", self.verifier)
+        self.assertIn("PR_NUMBER", self.verifier)
+        self.assertIn("PR_NUMBER: ${{ github.event.client_payload.pr_number }}", self.trusted)
         self.assertIn("/actions/runs?", self.verifier)
 
     def test_both_benchmark_steps_are_gated_by_authorization(self):
