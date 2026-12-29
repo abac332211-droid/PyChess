@@ -1028,9 +1028,15 @@ def main():
             evidence["best_move_directional_arrow_independent"] = True
 
             # Real PyChess UCI search for e2 pawn moves.
+            # This scenario validates study-arrow details, not play-mode move execution.
+            page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
+                START_FEN,
+            )
             page.locator("#sq-e2").click()
             page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
             wait_analysis(page)
+            page.evaluate("() => state.analysisQueue")
             assert page.locator("#arrows .arrow-path").count() == 2
             assert page.locator("#move-list .move-option").count() == 2
             moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().moves.map(m => m.uci)")
@@ -1044,8 +1050,23 @@ def main():
               ))?.uci || null;
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
+            page.evaluate("""() => {
+              window.__studyArrowClickUci = null;
+              document.addEventListener("click", event => {
+                const hit = event.target.closest?.("#arrows .arrow-hit");
+                window.__studyArrowClickUci = hit?.dataset.uci || null;
+              }, {capture: true, once: true});
+            }""")
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
-            arrow.click()  # Use the native pointer action without bypassing hit testing.
+            arrow.click()  # Native pointer interaction: open the selected study detail.
+            actual_hit_uci = page.evaluate("() => window.__studyArrowClickUci")
+            assert actual_hit_uci == clickable, (
+                f"Pointer click did not reach the SVG hit target: expected {clickable}, "
+                f"got {actual_hit_uci!r}"
+            )
+            assert page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot().selectedMove"
+            ) == clickable
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1
