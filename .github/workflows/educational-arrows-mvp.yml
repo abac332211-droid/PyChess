@@ -18,16 +18,6 @@ on:
       - fix/stale-claim-process-reaping-2026-12-11
       - hardening-http-admission-and-storage-2026-12-12
   workflow_dispatch:
-    inputs:
-      expected_commit_sha:
-        description: "Full 40-character SHA of the selected workflow revision to authorize."
-        required: true
-        type: string
-      authorization:
-        description: "Type I_AUTHORIZE_TT_SEE_MEASUREMENTS_FOR_THIS_SHA. Default DENY."
-        required: true
-        type: string
-        default: "DENY"
 
 permissions:
   contents: read
@@ -82,17 +72,6 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Compile all Python sources
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
-      - name: Authorize TT and SEE benchmark execution
-        id: benchmark_scope
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INITIAL_ACTOR: ${{ github.actor }}
-          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-          REPOSITORY_OWNER: ${{ github.repository_owner }}
-          AUTHORIZATION: ${{ inputs.authorization }}
-          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
-          WORKFLOW_SHA: ${{ github.sha }}
-        run: python tools/benchmark_execution_authorization.py
       - name: Run unittest suite
         run: python -m unittest discover -v
       - name: Run engine selftest
@@ -102,28 +81,6 @@ jobs:
       - name: Run perft suite
         run: python engine.py perft
 
-      # Keep all performance measurements strictly after functional validation.
-      - name: TT history benchmark (baseline or post-fix)
-        if: steps.benchmark_scope.outputs.run == 'true'
-        env:
-          PYCHESS_EVENT_SHA: ${{ github.sha }}
-          PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
-          PYCHESS_PR_BASE_SHA: ${{ steps.provenance.outputs.pr_base_sha }}
-          PYCHESS_PR_EVENT_MERGE_SHA: ${{ steps.provenance.outputs.pr_event_merge_sha }}
-          PYCHESS_PR_MERGE_SHA: ${{ steps.provenance.outputs.pr_merge_sha }}
-          PYCHESS_PR_MERGE_PARENT_BASE_SHA: ${{ steps.provenance.outputs.pr_merge_parent_base_sha }}
-          PYCHESS_PR_MERGE_PARENT_HEAD_SHA: ${{ steps.provenance.outputs.pr_merge_parent_head_sha }}
-          PYCHESS_PR_MERGE_VERIFIED: ${{ steps.provenance.outputs.pr_merge_verified }}
-          PYCHESS_TESTED_REF_KIND: ${{ steps.provenance.outputs.tested_ref_kind }}
-          PYCHESS_CHECKED_OUT_SHA: ${{ steps.provenance.outputs.checked_out_sha }}
-          PYCHESS_PR_NUMBER: ${{ steps.provenance.outputs.pr_number }}
-          PYCHESS_PR_METADATA_SOURCE: ${{ steps.provenance.outputs.pr_metadata_source }}
-        run: python tools/benchmark_tt_history.py
-      - name: SEE capture-ordering benchmark (Python 3.12 only)
-        if: matrix.python-version == '3.12' && steps.benchmark_scope.outputs.run == 'true'
-        env:
-          GITHUB_SHA: ${{ github.sha }}
-        run: python tools/benchmark_see_ordering.py
   browser-evidence:
     name: Browser integration and evidence (Python 3.12)
     needs: validate
