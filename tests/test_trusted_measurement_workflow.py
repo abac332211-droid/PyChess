@@ -4,6 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 VALIDATION_WORKFLOW = ROOT / ".github" / "workflows" / "educational-arrows-mvp.yml"
+VERIFIER = ROOT / "tools" / "verify_required_checks.py"
 TRUSTED_WORKFLOW = ROOT / ".github" / "workflows" / "tt-see-authorized-measurements.yml"
 
 
@@ -12,6 +13,7 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.validation = VALIDATION_WORKFLOW.read_text(encoding="utf-8")
         cls.trusted = TRUSTED_WORKFLOW.read_text(encoding="utf-8")
+        cls.verifier = VERIFIER.read_text(encoding="utf-8")
 
     def test_ordinary_validation_workflow_contains_no_benchmark_or_gate_script(self):
         self.assertNotIn("benchmark_tt_history.py", self.validation)
@@ -65,6 +67,14 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
         self.assertIn("checks: read", permissions)
         self.assertIn("pull-requests: read", permissions)
         self.assertNotIn("contents: write", permissions)
+
+    def test_required_checks_are_bound_to_explicit_workflow_ids_and_paths(self):
+        self.assertIn("REQUIRED_WORKFLOW_SOURCES", self.verifier)
+        self.assertIn("workflow_id", self.verifier)
+        self.assertIn('".github/workflows/educational-arrows-mvp.yml"', self.verifier)
+        self.assertIn('".github/workflows/android-apk.yml"', self.verifier)
+        self.assertIn("check_suite_id", self.verifier)
+        self.assertIn("/actions/runs?", self.verifier)
 
     def test_both_benchmark_steps_are_gated_by_authorization(self):
         lines = self.trusted.splitlines()

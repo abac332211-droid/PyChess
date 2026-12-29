@@ -6,7 +6,11 @@ from tools.verify_required_checks import (
     REQUIRED_CHECKS,
     REQUIRED_INTEGRATION_ID,
     REQUIRED_RULESET_ID,
+    REQUIRED_WORKFLOW_SOURCES,
+    TRUSTED_REPOSITORY,
+    TRUSTED_REPOSITORY_ID,
     evaluate_required_checks,
+    fetch_workflow_runs,
     fetch_associated_pull_requests,
     fetch_pull_request_reviews,
     validate_independent_approval,
@@ -18,7 +22,39 @@ SHA = "b" * 40
 OWNER = "repo-owner"
 
 
+def _suite_ids():
+    sources = list(dict.fromkeys(REQUIRED_WORKFLOW_SOURCES.values()))
+    return {source: 9000 + index for index, source in enumerate(sources)}
+
+
+def successful_workflow_runs(sha=SHA):
+    runs = []
+    for index, ((workflow_id, path), suite_id) in enumerate(_suite_ids().items()):
+        runs.append(
+            {
+                "id": 2000 + index,
+                "name": "approved workflow",
+                "workflow_id": workflow_id,
+                "path": path,
+                "head_sha": sha,
+                "event": "pull_request",
+                "status": "completed",
+                "conclusion": "success",
+                "check_suite_id": suite_id,
+                "repository": {"id": TRUSTED_REPOSITORY_ID},
+                "pull_requests": [
+                    {
+                        "head": {"sha": sha, "repo": {"id": TRUSTED_REPOSITORY_ID}},
+                        "base": {"ref": "main", "repo": {"id": TRUSTED_REPOSITORY_ID}},
+                    }
+                ],
+            }
+        )
+    return runs
+
+
 def successful_runs(sha=SHA):
+    suite_ids = _suite_ids()
     return [
         {
             "id": 1000 + index,
@@ -28,6 +64,7 @@ def successful_runs(sha=SHA):
             "conclusion": "success",
             "started_at": f"2026-12-29T05:{index:02d}:00Z",
             "app": {"id": REQUIRED_INTEGRATION_ID},
+            "check_suite": {"id": suite_ids[REQUIRED_WORKFLOW_SOURCES[name]]},
         }
         for index, name in enumerate(REQUIRED_CHECKS, start=1)
     ]
@@ -84,7 +121,7 @@ def valid_approval():
 
 class RequiredCheckVerificationTests(unittest.TestCase):
     def test_all_four_required_checks_pass_on_exact_target_sha(self):
-        results = evaluate_required_checks(successful_runs(), SHA)
+        results = evaluate_required_checks(successful_runs(), successful_workflow_runs(), SHA)
         self.assertEqual(len(results), 4)
         self.assertTrue(
             all(row.status == "completed" and row.conclusion == "success" for row in results)
@@ -94,36 +131,105 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         runs = successful_runs()
         runs.pop()
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(runs, SHA)
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
 
     def test_skipped_required_check_is_not_a_pass(self):
         runs = successful_runs()
         runs[0]["conclusion"] = "skipped"
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(runs, SHA)
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
 
     def test_in_progress_required_check_is_not_a_pass(self):
         runs = successful_runs()
         runs[1]["status"] = "in_progress"
         runs[1]["conclusion"] = None
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(runs, SHA)
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
 
     def test_failure_required_check_is_not_a_pass(self):
         runs = successful_runs()
         runs[2]["conclusion"] = "failure"
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(runs, SHA)
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
 
     def test_check_for_another_sha_is_not_accepted(self):
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(successful_runs(sha="c" * 40), SHA)
+            evaluate_required_checks(successful_runs(sha="c" * 40), successful_workflow_runs(), SHA)
 
     def test_check_from_another_github_app_is_not_accepted(self):
         runs = successful_runs()
         runs[0]["app"]["id"] = 42
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(runs, SHA)
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
+
+
+    def test_same_name_sha_and_app_from_an_unapproved_workflow_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["workflow_id"] = 999999
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_same_name_sha_and_app_from_an_unapproved_workflow_path_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["path"] = ".github/workflows/untrusted.yml"
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_check_run_without_matching_check_suite_workflow_is_rejected(self):
+        runs = successful_runs()
+        runs[0]["check_suite"]["id"] = 999999
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
+
+    def test_duplicate_workflow_run_for_check_suite_is_ambiguous_and_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs.append(dict(workflow_runs[0]))
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_workflow_run_for_another_sha_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["head_sha"] = "c" * 40
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_workflow_run_from_another_repository_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["repository"]["id"] = 42
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_workflow_run_not_from_pull_request_event_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["event"] = "workflow_dispatch"
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_failed_workflow_run_is_not_accepted_even_if_check_run_says_success(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["conclusion"] = "failure"
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_newer_failed_workflow_cannot_be_hidden_by_an_older_success(self):
+        import copy
+
+        workflow_runs = successful_workflow_runs()
+        failed_run = copy.deepcopy(workflow_runs[0])
+        failed_run["id"] += 1
+        failed_run["check_suite_id"] = 19999
+        failed_run["conclusion"] = "failure"
+        workflow_runs.append(failed_run)
+
+        runs = successful_runs()
+        newer_check = dict(runs[0])
+        newer_check["id"] += 100
+        newer_check["check_suite"] = {"id": 19999}
+        newer_check["started_at"] = "2026-12-29T07:00:00Z"
+        runs.append(newer_check)
+
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(runs, workflow_runs, SHA)
 
     def test_latest_in_progress_attempt_overrides_older_success(self):
         runs = successful_runs()
@@ -136,7 +242,7 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         })
         runs.append(newer)
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(runs, SHA)
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
 
     def test_latest_failure_overrides_older_success(self):
         runs = successful_runs()
@@ -149,7 +255,7 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         })
         runs.append(newer)
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(runs, SHA)
+            evaluate_required_checks(runs, successful_workflow_runs(), SHA)
 
     def test_newer_success_overrides_older_failure(self):
         runs = successful_runs()
@@ -161,16 +267,16 @@ class RequiredCheckVerificationTests(unittest.TestCase):
             "started_at": "2026-12-29T04:00:00Z",
         })
         runs.append(older_failure)
-        results = evaluate_required_checks(runs, SHA)
+        results = evaluate_required_checks(runs, successful_workflow_runs(), SHA)
         self.assertEqual(results[0].check_run_id, runs[0]["id"])
 
     def test_malformed_target_sha_fails_closed(self):
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks(successful_runs(), "1234")
+            evaluate_required_checks(successful_runs(), successful_workflow_runs(), "1234")
 
     def test_no_check_runs_fails_closed(self):
         with self.assertRaises(CheckValidationError):
-            evaluate_required_checks([], SHA)
+            evaluate_required_checks([], successful_workflow_runs(), SHA)
 
     def test_live_ruleset_shape_is_accepted(self):
         validate_required_ruleset(valid_ruleset())
@@ -233,6 +339,25 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         self.assertEqual(len(results), 101)
         self.assertIn("page=1", request_json.call_args_list[0].args[0])
         self.assertIn("page=2", request_json.call_args_list[1].args[0])
+
+    @patch("tools.verify_required_checks._request_json")
+    def test_workflow_runs_are_fully_paginated(self, request_json):
+        first_page = {"total_count": 101, "workflow_runs": [{"id": index} for index in range(100)]}
+        second_page = {"total_count": 101, "workflow_runs": [{"id": 100}]}
+        request_json.side_effect = [first_page, second_page]
+        results = fetch_workflow_runs(TRUSTED_REPOSITORY, SHA)
+        self.assertEqual(len(results), 101)
+        self.assertIn("page=1", request_json.call_args_list[0].args[0])
+        self.assertIn("page=2", request_json.call_args_list[1].args[0])
+        self.assertEqual(request_json.call_args_list[0].args[1:], ())
+
+    @patch("tools.verify_required_checks._request_json")
+    def test_incomplete_workflow_run_pagination_fails_closed(self, request_json):
+        first_page = {"total_count": 101, "workflow_runs": [{"id": index} for index in range(100)]}
+        second_page = {"total_count": 101, "workflow_runs": []}
+        request_json.side_effect = [first_page, second_page]
+        with self.assertRaises(CheckValidationError):
+            fetch_workflow_runs(TRUSTED_REPOSITORY, SHA)
 
     @patch("tools.verify_required_checks._request_json")
     def test_reviews_are_fully_paginated(self, request_json):

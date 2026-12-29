@@ -23,6 +23,22 @@ REQUIRED_CHECKS = (
     "Build PyChess APK and test on Android emulator",
 )
 
+# Workflow identities and paths read from the live Actions API for this repo.
+# Check names and the shared GitHub Actions app ID are not sufficient proof.
+TRUSTED_REPOSITORY_ID = 1488040509
+REQUIRED_WORKFLOW_SOURCES = {
+    "Validate Python 3.11": (445295036, ".github/workflows/educational-arrows-mvp.yml"),
+    "Validate Python 3.12": (445295036, ".github/workflows/educational-arrows-mvp.yml"),
+    "Browser integration and evidence (Python 3.12)": (
+        445295036,
+        ".github/workflows/educational-arrows-mvp.yml",
+    ),
+    "Build PyChess APK and test on Android emulator": (
+        446603194,
+        ".github/workflows/android-apk.yml",
+    ),
+}
+
 
 @dataclass(frozen=True)
 class CheckResult:
@@ -31,6 +47,8 @@ class CheckResult:
     status: str
     conclusion: str
     app_id: int | None
+    workflow_id: int | None
+    workflow_path: str | None
 
 
 class CheckValidationError(RuntimeError):
@@ -104,61 +122,144 @@ def fetch_required_ruleset(*, timeout: int = 20) -> dict[str, Any]:
 
 def _latest_check(checks: list[dict[str, Any]]) -> dict[str, Any]:
     """Choose newest attempt so an older success cannot hide a newer failure."""
+    for check in checks:
+        if not isinstance(check.get("id"), int) or isinstance(check.get("id"), bool):
+            raise CheckValidationError("A matching check run has no valid numeric ID.")
     return max(
         checks,
         key=lambda check: (
             str(check.get("started_at") or check.get("created_at") or ""),
-            int(check.get("id") or 0),
+            check["id"],
         ),
     )
 
 
+def _trusted_workflow_run_for_check(
+    check_run: dict[str, Any],
+    workflow_runs: list[dict[str, Any]],
+    check_name: str,
+    target_sha: str,
+) -> dict[str, Any] | None:
+    """Bind a check run to the exact approved Actions workflow run and PR."""
+    expected_source = REQUIRED_WORKFLOW_SOURCES.get(check_name)
+    if expected_source is None:
+        return None
+
+    check_suite = check_run.get("check_suite")
+    if not isinstance(check_suite, dict):
+        return None
+    check_suite_id = check_suite.get("id")
+    if not isinstance(check_suite_id, int) or isinstance(check_suite_id, bool):
+        return None
+
+    matching_runs = [
+        run for run in workflow_runs
+        if isinstance(run, dict) and run.get("check_suite_id") == check_suite_id
+    ]
+    if len(matching_runs) != 1:
+        return None
+
+    run = matching_runs[0]
+    expected_workflow_id, expected_path = expected_source
+    repository = run.get("repository")
+    if not isinstance(repository, dict):
+        return None
+    try:
+        repository_id = int(repository.get("id"))
+    except (TypeError, ValueError):
+        return None
+
+    if (
+        run.get("workflow_id") != expected_workflow_id
+        or run.get("path") != expected_path
+        or str(run.get("head_sha") or "").lower() != target_sha.lower()
+        or run.get("event") != "pull_request"
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+        or repository_id != TRUSTED_REPOSITORY_ID
+        or not isinstance(run.get("id"), int)
+    ):
+        return None
+
+    pull_requests = run.get("pull_requests")
+    if not isinstance(pull_requests, list):
+        return None
+    for pr in pull_requests:
+        if not isinstance(pr, dict):
+            continue
+        head = pr.get("head") or {}
+        base = pr.get("base") or {}
+        head_repo = head.get("repo") or {}
+        base_repo = base.get("repo") or {}
+        if (
+            str(head.get("sha") or "").lower() == target_sha.lower()
+            and base.get("ref") == "main"
+            and head_repo.get("id") == TRUSTED_REPOSITORY_ID
+            and base_repo.get("id") == TRUSTED_REPOSITORY_ID
+        ):
+            return run
+    return None
+
+
 def evaluate_required_checks(
-    check_runs: list[dict[str, Any]], target_sha: str
+    check_runs: list[dict[str, Any]],
+    workflow_runs: list[dict[str, Any]],
+    target_sha: str,
 ) -> list[CheckResult]:
-    """Require latest Actions check run for every context on exact target SHA."""
+    """Require successful checks from approved workflows on the exact target SHA."""
     if not SHA_RE.fullmatch(target_sha or ""):
         raise CheckValidationError("Target SHA must be a full 40-character commit SHA.")
+    if not isinstance(check_runs, list) or not isinstance(workflow_runs, list):
+        raise CheckValidationError("Check-run and workflow-run evidence must both be complete lists.")
 
     results: list[CheckResult] = []
     failures: list[str] = []
     for name in REQUIRED_CHECKS:
-        exact = [
+        candidates = [
             check for check in check_runs
-            if check.get("name") == name
+            if isinstance(check, dict)
+            and check.get("name") == name
             and str(check.get("head_sha") or "").lower() == target_sha.lower()
-            and int((check.get("app") or {}).get("id") or 0) == REQUIRED_INTEGRATION_ID
+            and (check.get("app") or {}).get("id") == REQUIRED_INTEGRATION_ID
         ]
-        if not exact:
-            results.append(CheckResult(name, None, "missing", "missing", None))
+        workflow_id, workflow_path = REQUIRED_WORKFLOW_SOURCES[name]
+        if not candidates:
+            results.append(CheckResult(name, None, "missing", "missing", None, workflow_id, workflow_path))
             failures.append(
-                f"{name}: no check run from GitHub Actions integration {REQUIRED_INTEGRATION_ID} bound to {target_sha}"
+                f"{name}: no check run from GitHub Actions integration "
+                f"{REQUIRED_INTEGRATION_ID} bound to target SHA {target_sha}"
             )
             continue
 
-        latest = _latest_check(exact)
+        # Select newest same-name check before trusting its source. A newer
+        # spoofed, ambiguous, stale, or failed run must not be hidden by old success.
+        latest = _latest_check(candidates)
+        run_id = latest["id"]
+        app_id = int((latest.get("app") or {}).get("id") or 0)
+        if _trusted_workflow_run_for_check(latest, workflow_runs, name, target_sha) is None:
+            results.append(
+                CheckResult(name, run_id, "untrusted", "unverified", app_id, workflow_id, workflow_path)
+            )
+            failures.append(
+                f"{name}: newest matching check run id={run_id} is not provably from "
+                f"approved workflow ID {workflow_id} ({workflow_path}) on this exact PR head"
+            )
+            continue
+
         status = str(latest.get("status") or "unknown").lower()
         conclusion = str(latest.get("conclusion") or "none").lower()
-        app_id = int((latest.get("app") or {}).get("id") or 0)
-        run_id = latest.get("id")
         results.append(
-            CheckResult(
-                name,
-                int(run_id) if run_id is not None else None,
-                status,
-                conclusion,
-                app_id,
-            )
+            CheckResult(name, run_id, status, conclusion, app_id, workflow_id, workflow_path)
         )
         if status != "completed" or conclusion != "success":
             failures.append(
-                f"{name}: latest Actions check run id={run_id} is {status}/{conclusion}, not completed/success"
+                f"{name}: newest approved-workflow check run id={run_id} is "
+                f"{status}/{conclusion}, not completed/success"
             )
 
     if failures:
         raise CheckValidationError("; ".join(failures))
     return results
-
 
 def fetch_check_runs(
     repository: str, target_sha: str, token: str, *, timeout: int = 20
@@ -186,10 +287,45 @@ def fetch_check_runs(
         total_count = payload.get("total_count")
         if not isinstance(total_count, int):
             raise CheckValidationError("GitHub check-runs response has no valid total_count.")
-        if len(results) >= total_count or not payload["check_runs"]:
+        if len(results) > total_count:
+            raise CheckValidationError("GitHub check-run pagination returned more than total_count.")
+        if len(results) == total_count:
             return results
+        if not payload["check_runs"]:
+            raise CheckValidationError("GitHub check-run pagination ended before total_count was reached.")
         page += 1
     raise CheckValidationError("Check-run pagination exceeded 50 pages; refusing to proceed.")
+
+
+def fetch_workflow_runs(
+    repository: str, target_sha: str, *, timeout: int = 20
+) -> list[dict[str, Any]]:
+    """Fetch all public Actions workflow runs for the exact SHA, without extra token scope."""
+    if repository.casefold() != TRUSTED_REPOSITORY.casefold():
+        raise CheckValidationError("Refusing to query workflow runs for an untrusted repository.")
+    if not SHA_RE.fullmatch(target_sha or ""):
+        raise CheckValidationError("Target SHA must be a full 40-character commit SHA.")
+
+    # This repository is public. The Actions list-runs endpoint permits anonymous
+    # reads, so do not expand GITHUB_TOKEN permissions merely to inspect provenance.
+    results: list[dict[str, Any]] = []
+    for page in range(1, 51):
+        query = urlencode({"head_sha": target_sha, "per_page": 100, "page": page})
+        url = f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/actions/runs?{query}"
+        payload = _request_json(url, timeout=timeout)
+        if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+            raise CheckValidationError("GitHub workflow-runs response has no workflow_runs array.")
+        total_count = payload.get("total_count")
+        if not isinstance(total_count, int):
+            raise CheckValidationError("GitHub workflow-runs response has no valid total_count.")
+        results.extend(payload["workflow_runs"])
+        if len(results) > total_count:
+            raise CheckValidationError("GitHub workflow-runs pagination returned more than total_count.")
+        if len(results) == total_count:
+            return results
+        if not payload["workflow_runs"]:
+            raise CheckValidationError("GitHub workflow-runs pagination ended before total_count was reached.")
+    raise CheckValidationError("Workflow-run pagination exceeded 50 pages; refusing to proceed.")
 
 
 def fetch_associated_pull_requests(
@@ -334,7 +470,8 @@ def main() -> int:
     try:
         validate_required_ruleset(fetch_required_ruleset())
         runs = fetch_check_runs(repository, target_sha, token)
-        results = evaluate_required_checks(runs, target_sha)
+        workflow_runs = fetch_workflow_runs(repository, target_sha)
+        results = evaluate_required_checks(runs, workflow_runs, target_sha)
         pr_number, reviewer = fetch_independent_approval(
             target_sha, repository_owner, token
         )
@@ -344,13 +481,13 @@ def main() -> int:
 
     lines = [
         f"CI and independent review verified for exact target SHA {target_sha.lower()}:",
-        "| Required check | Check Run ID | Status | Conclusion | App ID |",
-        "|---|---:|---|---|---:|",
+        "| Required check | Check Run ID | Workflow ID | Workflow path | Status | Conclusion | App ID |",
+        "|---|---:|---:|---|---|---|---:|",
     ]
     for result in results:
         lines.append(
-            f"| {result.name} | {result.check_run_id} | {result.status} | "
-            f"{result.conclusion} | {result.app_id} |"
+            f"| {result.name} | {result.check_run_id} | {result.workflow_id} | "
+            f"{result.workflow_path} | {result.status} | {result.conclusion} | {result.app_id} |"
         )
     lines.extend([
         "",
