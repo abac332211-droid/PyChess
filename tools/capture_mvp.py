@@ -1050,7 +1050,28 @@ def main():
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
+            diagnostic_before = page.evaluate("""(uci) => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              const hit = document.querySelector('#arrows .arrow-hit[data-uci="' + uci + '"]');
+              const box = hit && hit.getBoundingClientRect();
+              return {
+                uci, mode: s.mode, selected: s.selected, selectedMove: s.selectedMove,
+                moves: s.moves.map(m => m.uci),
+                center: box ? {x: box.left + box.width / 2, y: box.top + box.height / 2} : null,
+                headingBefore: document.querySelector("#move-detail h2")?.innerText || null
+              };
+            }""", clickable)
+            print("[study-arrow-diagnostic] before:", diagnostic_before, flush=True)
             arrow.click()  # Native pointer interaction: open the selected study detail.
+            diagnostic_after = page.evaluate("""() => {
+              const s = window.__PYCHESS_TEST__.snapshot();
+              return {
+                mode: s.mode, selected: s.selected, selectedMove: s.selectedMove,
+                legalMoves: s.legalMoves, history: s.history, fen: s.fen,
+                headingAfter: document.querySelector("#move-detail h2")?.innerText || null
+              };
+            }""")
+            print("[study-arrow-diagnostic] after:", diagnostic_after, flush=True)
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1
