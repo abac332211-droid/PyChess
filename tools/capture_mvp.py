@@ -1049,6 +1049,33 @@ def main():
               ))?.uci || null;
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
+            page.evaluate("""() => {
+              window.__studyClickEvents = [];
+              const describe = element => ({
+                tag: element?.tagName || null,
+                id: element?.id || null,
+                className: typeof element?.className === "string"
+                  ? element.className : element?.className?.baseVal || null
+              });
+              document.addEventListener("click", event => {
+                window.__studyClickEvents.push({
+                  phase: "capture",
+                  target: describe(event.target),
+                  path: event.composedPath().slice(0, 7).map(describe)
+                });
+              }, true);
+              document.addEventListener("click", event => {
+                const snapshot = window.__PYCHESS_TEST__.snapshot();
+                window.__studyClickEvents.push({
+                  phase: "bubble",
+                  target: describe(event.target),
+                  mode: snapshot.mode,
+                  selected: snapshot.selected,
+                  selectedMove: snapshot.selectedMove,
+                  moveCount: snapshot.moves.length
+                });
+              });
+            }""")
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
             diagnostic_before = page.evaluate("""(uci) => {
               const s = window.__PYCHESS_TEST__.snapshot();
@@ -1072,6 +1099,7 @@ def main():
               };
             }""")
             print("[study-arrow-diagnostic] after:", diagnostic_after, flush=True)
+            print("[study-arrow-diagnostic] DOM events:", page.evaluate("() => window.__studyClickEvents"), flush=True)
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1
