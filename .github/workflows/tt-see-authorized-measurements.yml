@@ -96,6 +96,8 @@ jobs:
           echo "PYCHESS_TARGET_TREE_SHA=$target_tree_sha" >> "$GITHUB_ENV"
           {
             echo "## Authorized measurement source"
+            echo "- GitHub Actions Run ID: ${{ github.run_id }}"
+            echo "- GitHub Actions Run attempt: ${{ github.run_attempt }}"
             echo "- Trusted workflow source SHA: ${{ github.workflow_sha }}"
             echo "- Target commit SHA: $actual"
             echo "- Target tree SHA: $target_tree_sha"
