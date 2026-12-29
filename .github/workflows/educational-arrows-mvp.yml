@@ -71,29 +71,8 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-test.txt
       - name: Compile all Python sources
         run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
-      - name: TT history benchmark (baseline or post-fix)
-        if: false # Performance measurements are isolated in authorized-performance-benchmarks.yml.
-        env:
-          PYCHESS_EVENT_SHA: ${{ github.sha }}
-          PYCHESS_PR_HEAD_SHA: ${{ steps.provenance.outputs.pr_head_sha }}
-          PYCHESS_PR_BASE_SHA: ${{ steps.provenance.outputs.pr_base_sha }}
-          PYCHESS_PR_EVENT_MERGE_SHA: ${{ steps.provenance.outputs.pr_event_merge_sha }}
-          PYCHESS_PR_MERGE_SHA: ${{ steps.provenance.outputs.pr_merge_sha }}
-          PYCHESS_PR_MERGE_PARENT_BASE_SHA: ${{ steps.provenance.outputs.pr_merge_parent_base_sha }}
-          PYCHESS_PR_MERGE_PARENT_HEAD_SHA: ${{ steps.provenance.outputs.pr_merge_parent_head_sha }}
-          PYCHESS_PR_MERGE_VERIFIED: ${{ steps.provenance.outputs.pr_merge_verified }}
-          PYCHESS_TESTED_REF_KIND: ${{ steps.provenance.outputs.tested_ref_kind }}
-          PYCHESS_CHECKED_OUT_SHA: ${{ steps.provenance.outputs.checked_out_sha }}
-          PYCHESS_PR_NUMBER: ${{ steps.provenance.outputs.pr_number }}
-          PYCHESS_PR_METADATA_SOURCE: ${{ steps.provenance.outputs.pr_metadata_source }}
-        run: python tools/benchmark_tt_history.py
       - name: Run unittest suite
         run: python -m unittest discover -v
-      - name: SEE capture-ordering benchmark (Python 3.12 only)
-        if: false # Performance measurements are isolated in authorized-performance-benchmarks.yml.
-        env:
-          GITHUB_SHA: ${{ github.sha }}
-        run: python tools/benchmark_see_ordering.py
       - name: Run engine selftest
         run: python engine.py selftest
       - name: Run full evaluation and Zobrist verification

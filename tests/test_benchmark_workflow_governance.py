@@ -21,21 +21,16 @@ class BenchmarkWorkflowGovernanceTests(unittest.TestCase):
             with self.subTest(workflow=relative):
                 self.assertNotRegex(read(relative), r"(?m)^  workflow_dispatch:")
 
-    def test_educational_functional_ci_is_kept_but_tt_and_see_are_disabled(self):
+    def test_educational_functional_ci_is_kept_and_tt_see_steps_are_removed(self):
         text = read(".github/workflows/educational-arrows-mvp.yml")
         self.assertRegex(text, r"(?m)^  push:")
         self.assertRegex(text, r"(?m)^  pull_request:")
         self.assertIn("  validate:", text)
         self.assertIn("  browser-evidence:", text)
-
-        tt = text.split("- name: TT history benchmark", 1)[1].split(
-            "- name: Run unittest suite", 1
-        )[0]
-        see = text.split("- name: SEE capture-ordering benchmark", 1)[1].split(
-            "- name: Run engine selftest", 1
-        )[0]
-        self.assertRegex(tt, r"(?m)^        if: false\b")
-        self.assertRegex(see, r"(?m)^        if: false\b")
+        self.assertNotIn("TT history benchmark", text)
+        self.assertNotIn("SEE capture-ordering benchmark", text)
+        self.assertNotIn("tools/benchmark_tt_history.py", text)
+        self.assertNotIn("tools/benchmark_see_ordering.py", text)
 
     def test_search_depth_functional_ci_is_kept_and_all_measurement_jobs_are_disabled(self):
         text = read(".github/workflows/search-depth-benchmark.yml")
