@@ -1,4 +1,5 @@
 name: authorized-tt-see-measurements
+run-name: TT/SEE authorization for target ${{ github.event.client_payload.target_sha }}
 
 on:
   repository_dispatch:
