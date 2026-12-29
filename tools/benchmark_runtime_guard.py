@@ -115,6 +115,8 @@ def require_authorized_measurement(
     if not INT_RE.fullmatch(run_id_raw) or not INT_RE.fullmatch(attempt_raw):
         _deny("GitHub run ID or run attempt is missing or malformed.")
     run_id, attempt = int(run_id_raw), int(attempt_raw)
+    if attempt != 1:
+        _deny("Workflow re-runs are denied; a fresh owner dispatch is required.")
     token = env.get("GITHUB_TOKEN", "")
     if not token:
         _deny("A live GitHub Actions token is required to validate the executing run.")

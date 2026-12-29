@@ -158,6 +158,15 @@ class BenchmarkRuntimeGuardTests(unittest.TestCase):
                     git_runner=self.git_runner, policy_root=self.policy_root,
                 )
 
+    def test_workflow_rerun_attempt_two_is_denied(self):
+        env = valid_env()
+        env["GITHUB_RUN_ATTEMPT"] = "2"
+        with self.assertRaises(BenchmarkExecutionDenied):
+            require_authorized_measurement(
+                "tt", environ=env, api_get=valid_api("tt"),
+                git_runner=self.git_runner, policy_root=self.policy_root,
+            )
+
     def test_github_api_failure_fails_closed(self):
         with self.assertRaises(BenchmarkExecutionDenied):
             require_authorized_measurement(
