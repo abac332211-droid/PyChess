@@ -219,9 +219,13 @@ def validate_independent_approval(
         pr for pr in pull_requests
         if str((pr.get("head") or {}).get("sha") or "").lower() == target_sha.lower()
         and str((pr.get("base") or {}).get("ref") or "") == "main"
+        and (
+            str(pr.get("state") or "").lower() == "open"
+            or pr.get("merged") is True
+        )
     ]
     if not candidates:
-        raise CheckValidationError("No PR targeting main has this exact target SHA.")
+        raise CheckValidationError("No open or merged PR targeting main has this exact target SHA.")
 
     for pr in candidates:
         number = int(pr.get("number") or 0)
@@ -234,8 +238,6 @@ def validate_independent_approval(
             if (
                 not reviewer
                 or reviewer_type.casefold() != "user"
-                or reviewer.casefold() == author.casefold()
-                or reviewer.casefold() == repository_owner.casefold()
                 or review_sha != target_sha.lower()
             ):
                 continue
@@ -248,6 +250,9 @@ def validate_independent_approval(
             ):
                 latest_by_reviewer[reviewer.casefold()] = review
 
+        # Any current human change request blocks measurements, including one
+        # from the PR author or repository owner. Those identities still may
+        # not satisfy the separate independent-approval requirement.
         if any(
             str(review.get("state") or "").upper() == "CHANGES_REQUESTED"
             for review in latest_by_reviewer.values()
@@ -255,13 +260,17 @@ def validate_independent_approval(
             continue
 
         for reviewer, review in latest_by_reviewer.items():
-            if str(review.get("state") or "").upper() == "APPROVED":
+            if (
+                reviewer != author.casefold()
+                and reviewer != repository_owner.casefold()
+                and str(review.get("state") or "").upper() == "APPROVED"
+            ):
                 return number, str((review.get("user") or {}).get("login") or reviewer)
 
     raise CheckValidationError(
-        "No current independent human APPROVED review is bound to this exact target SHA. "
-        "The PR author, repository owner, bots, stale-SHA approvals, and reviews later superseded "
-        "by CHANGES_REQUESTED do not count."
+        "No current independent human APPROVED review is bound to this exact target SHA, "
+        "or a current human review requests changes. The PR author and repository owner "
+        "cannot count as independent approvers; bots and stale-SHA reviews do not count."
     )
 
 
