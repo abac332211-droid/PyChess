@@ -187,6 +187,12 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         with self.assertRaises(CheckValidationError):
             validate_required_ruleset(ruleset)
 
+    def test_unknown_bypass_actor_state_is_rejected(self):
+        ruleset = valid_ruleset()
+        ruleset["bypass_actors"] = None
+        with self.assertRaises(CheckValidationError):
+            validate_required_ruleset(ruleset)
+
     def test_ruleset_without_strict_checks_is_rejected(self):
         ruleset = valid_ruleset()
         ruleset["rules"][0]["parameters"]["strict_required_status_checks_policy"] = False
