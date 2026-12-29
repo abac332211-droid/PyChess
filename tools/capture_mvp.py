@@ -1045,7 +1045,48 @@ def main():
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
+            arrow_diagnostic = page.evaluate("""(uci) => {
+              const snapshot = window.__PYCHESS_TEST__.snapshot();
+              const hit = document.querySelector('#arrows .arrow-hit[data-uci="' + uci + '"]');
+              const destination = document.querySelector('#sq-' + uci.slice(2, 4));
+              const hitRect = hit && hit.getBoundingClientRect();
+              const destinationRect = destination && destination.getBoundingClientRect();
+              const centerX = hitRect ? hitRect.left + hitRect.width / 2 : null;
+              const centerY = hitRect ? hitRect.top + hitRect.height / 2 : null;
+              return {
+                uci,
+                mode: snapshot.mode,
+                selected: snapshot.selected,
+                legalMoves: snapshot.legalMoves,
+                moveOrder: snapshot.moves.map(move => move.uci),
+                hitCenter: hitRect ? {x: centerX, y: centerY} : null,
+                destination: destinationRect ? {
+                  left: destinationRect.left, right: destinationRect.right,
+                  top: destinationRect.top, bottom: destinationRect.bottom
+                } : null,
+                centerInsideDestination: Boolean(
+                  hitRect && destinationRect &&
+                  centerX >= destinationRect.left && centerX <= destinationRect.right &&
+                  centerY >= destinationRect.top && centerY <= destinationRect.bottom
+                ),
+                detailBefore: document.querySelector("#move-detail h2")?.innerText || null
+              };
+            }""", clickable)
+            print("[browser-diagnostic] before arrow click:", arrow_diagnostic, flush=True)
             arrow.click()  # Use the native pointer action without bypassing hit testing.
+            click_result = page.evaluate("""() => {
+              const snapshot = window.__PYCHESS_TEST__.snapshot();
+              return {
+                mode: snapshot.mode,
+                fen: snapshot.fen,
+                history: snapshot.history,
+                selected: snapshot.selected,
+                legalMoves: snapshot.legalMoves,
+                selectedMove: snapshot.selectedMove,
+                detailAfter: document.querySelector("#move-detail h2")?.innerText || null
+              };
+            }""")
+            print("[browser-diagnostic] after arrow click:", click_result, flush=True)
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1
