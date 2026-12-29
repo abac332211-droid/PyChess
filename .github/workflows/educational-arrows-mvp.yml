@@ -100,6 +100,7 @@ jobs:
       - name: Run full evaluation and Zobrist verification
         run: python engine.py verify
       - name: Run perft suite
+        run: python engine.py perft
 
       # Keep all performance measurements strictly after functional validation.
       - name: TT history benchmark (baseline or post-fix)
@@ -123,8 +124,6 @@ jobs:
         env:
           GITHUB_SHA: ${{ github.sha }}
         run: python tools/benchmark_see_ordering.py
-        run: python engine.py perft
-
   browser-evidence:
     name: Browser integration and evidence (Python 3.12)
     needs: validate
