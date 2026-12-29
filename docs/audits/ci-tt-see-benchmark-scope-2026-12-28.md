@@ -289,7 +289,7 @@ This measurement-controller check is not an independent review itself and does n
 ### Regression coverage added
 
 - Authorization-source tests: 24 cases covering event, actor, owner, repository, branch, workflow identity, protection signal, authorization phrase, and target/workflow SHA separation.
-- Required-check / Ruleset / reviewer tests: 35 cases covering exact SHA and Actions app identity, latest-run precedence, skipped/in-progress/failure, active Ruleset and strict contexts, no bypass actors, independent human review, stale approval, bot/self-approval, and outstanding change requests.
+- Required-check / Ruleset / reviewer tests: 36 cases covering exact SHA and Actions app identity, latest-run precedence, skipped/in-progress/failure, active Ruleset and strict contexts, no bypass actors, independent human review, stale approval, bot/self-approval, and outstanding change requests.
 - Workflow-structure tests: 9 cases proving that ordinary validation has no TT/SEE or authorization-helper command, the measurement controller is repository-dispatch-only, trusted policy checkout and authorization precede target checkout, all four checks and independent review are verified first, and benchmark commands are gated.
 - No benchmark helper unit test or workflow-structure test invokes the engine, measurement scripts, matches, Fastchess, SPRT, or Elo.
 
@@ -317,3 +317,8 @@ The trusted review verifier now paginates every associated-PR and review-submiss
 ### Measurement artifact provenance
 
 Both TT and SEE evidence payloads now carry `workflow_run_id` and `workflow_run_attempt` in addition to the target commit SHA, target Tree SHA, and trusted workflow source SHA. The controller summary records the same GitHub Actions run ID and attempt. This binds each future measurement artifact to both the exact code tested and the immutable policy source; no measurement run has been launched to validate this path.
+### Root cause of the recorded CI failure and correction
+
+Run `52459960639` failed in both Python 3.11 and 3.12 at `tests.test_verify_required_checks.RequiredCheckVerificationTests.test_exact_sha_independent_human_approval_is_accepted`. The test PR fixture represented a valid open PR but omitted GitHub's `state: open` metadata; the new fail-closed verifier correctly rejected that incomplete fixture. The production predicate was not weakened. The fixture was corrected to include `state: open`, `merged: false`, and `merged_at: null`; the corrected test passed in the later full educational workflow run `52460077534` on SHA `1c60087aac1f45a5af63a9d181e7610389fdc352`. The same logic now has explicit closed-unmerged and merged-PR tests.
+
+The review gate was then strengthened to evaluate every associated PR for the exact SHA and to block if any associated PR has a current human change request. A regression test now proves that a change request in a second associated PR blocks an approval in the first. This additional test brings the verifier suite to 36 cases; it requires fresh CI on the latest HEAD.
