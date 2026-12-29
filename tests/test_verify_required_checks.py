@@ -686,6 +686,7 @@ class RequiredCheckVerificationTests(unittest.TestCase):
             "number": 81,
             "state": "open",
             "merged": False,
+            "user": {"login": "repo-owner", "id": 1},
             "head": {"sha": SHA, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
             "base": {"ref": "main", "sha": BASE_SHA, "repo": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY}},
             "merge_commit_sha": MERGE_SHA,
