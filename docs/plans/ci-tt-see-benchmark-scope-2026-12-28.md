@@ -98,3 +98,17 @@ A review of GitHub's documented `github.actor` and `github.triggering_actor` sem
 A re-run by a non-owner is denied even when the original workflow was started by the owner. A re-run by the owner of a workflow initially started by a non-owner is also denied.
 
 The committed regression suite covers both directions. The expected number of authorization unit tests is now 15.
+
+## Amendment — Trusted-source authorization architecture (2026-12-29)
+
+This amendment supersedes the earlier plan text that preserved measurement execution through the validation workflow's `workflow_dispatch` path.
+
+- The ordinary Python/browser validation workflow must contain no TT/SEE execution step and no measurement-authorization input. Manual dispatch of that workflow is validation-only.
+- TT/SEE measurements may be invoked only through a separate `repository_dispatch` controller workflow that is loaded from the default branch. GitHub's documented `repository_dispatch` semantics set the run ref and SHA to the default branch and require the workflow file to exist there.
+- The trusted controller checks out and executes its policy helper from `github.workflow_sha` before it checks out the target commit. The target SHA is a distinct payload value and must never supply the authorization helper or workflow source.
+- The gate requires the canonical repository, protected `main` ref, exact workflow path on `main`, repository-owner original actor and triggering actor, exact authorization phrase, and full target SHA.
+- A trusted verifier must confirm all four current Ruleset-required check contexts are completed successfully on the exact target SHA; SKIPPED, missing, failed, queued, in-progress, or differently bound check runs are denial conditions.
+- The target commit is checked out only after the trust gate and required-check verifier pass. The workflow records target SHA, Tree SHA, and benchmark script hashes before executing the scripts.
+- The controller will not be operational until its workflow file has been independently reviewed and merged to the protected default branch. Do not invoke the repository-dispatch API as part of PR validation or implementation work.
+
+No Ruleset changes, benchmark dispatches, measurements, matches, Fastchess, SPRT, or Elo runs are included in this plan amendment.
