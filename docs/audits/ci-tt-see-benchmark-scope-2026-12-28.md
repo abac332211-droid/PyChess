@@ -314,3 +314,6 @@ The exact-SHA review verifier now treats any latest human `CHANGES_REQUESTED` re
 ### Complete pagination for current-review state
 
 The trusted review verifier now paginates every associated-PR and review-submission response (up to a hard 50-page bound). A truncated or over-limit response fails closed rather than silently omitting a later approval or change request. Two regression tests cover multi-page associated-PR and review retrieval; the verifier suite now contains 35 cases.
+### Measurement artifact provenance
+
+Both TT and SEE evidence payloads now carry `workflow_run_id` and `workflow_run_attempt` in addition to the target commit SHA, target Tree SHA, and trusted workflow source SHA. The controller summary records the same GitHub Actions run ID and attempt. This binds each future measurement artifact to both the exact code tested and the immutable policy source; no measurement run has been launched to validate this path.
