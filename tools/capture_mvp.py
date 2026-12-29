@@ -1036,6 +1036,7 @@ def main():
             page.locator("#sq-e2").click()
             page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
             wait_analysis(page)
+            page.evaluate("() => state.analysisQueue")
             assert page.locator("#arrows .arrow-path").count() == 2
             assert page.locator("#move-list .move-option").count() == 2
             moves = page.evaluate("() => window.__PYCHESS_TEST__.snapshot().moves.map(m => m.uci)")
