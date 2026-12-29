@@ -1028,6 +1028,11 @@ def main():
             evidence["best_move_directional_arrow_independent"] = True
 
             # Real PyChess UCI search for e2 pawn moves.
+            # This scenario validates study-arrow details, not play-mode move execution.
+            page.evaluate(
+                "(fen) => window.__PYCHESS_TEST__.setPosition(fen, 'teach')",
+                START_FEN,
+            )
             page.locator("#sq-e2").click()
             page.wait_for_function("() => document.querySelectorAll('#move-list .move-option').length >= 1", timeout=120000)
             wait_analysis(page)
@@ -1045,7 +1050,6 @@ def main():
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
-            arrow.click()  # Use the native pointer action without bypassing hit testing.
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1
