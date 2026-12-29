@@ -70,7 +70,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           TARGET_SHA: ${{ github.event.client_payload.target_sha }}
-        run: python trusted-policy/tools/verify_required_checks.py
+        run: PYTHONPATH=trusted-policy python trusted-policy/tools/verify_required_checks.py
 
       - name: Checkout the exact authorized target commit
         if: steps.authorization.outputs.run == 'true'
