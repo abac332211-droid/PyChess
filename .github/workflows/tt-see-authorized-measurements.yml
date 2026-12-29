@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   checks: read
   pull-requests: read
 
@@ -94,6 +95,7 @@ jobs:
           fi
           target_tree_sha="$(git -C target rev-parse 'HEAD^{tree}')"
           echo "PYCHESS_TRUSTED_WORKFLOW_SHA=${{ github.workflow_sha }}" >> "$GITHUB_ENV"
+          echo "PYCHESS_CHECKED_OUT_SHA=$actual" >> "$GITHUB_ENV"
           echo "PYCHESS_TARGET_TREE_SHA=$target_tree_sha" >> "$GITHUB_ENV"
           {
             echo "## Authorized measurement source"
@@ -102,21 +104,26 @@ jobs:
             echo "- Trusted workflow source SHA: ${{ github.workflow_sha }}"
             echo "- Target commit SHA: $actual"
             echo "- Target tree SHA: $target_tree_sha"
-            echo "- TT script SHA-256: $(sha256sum target/tools/benchmark_tt_history.py | cut -d' ' -f1)"
-            echo "- SEE script SHA-256: $(sha256sum target/tools/benchmark_see_ordering.py | cut -d' ' -f1)"
+            echo "- Trusted TT runner SHA-256: $(sha256sum trusted-policy/tools/benchmark_tt_history.py | cut -d' ' -f1)"
+            echo "- Trusted SEE runner SHA-256: $(sha256sum trusted-policy/tools/benchmark_see_ordering.py | cut -d' ' -f1)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run owner-authorized TT-history measurement
         if: steps.authorization.outputs.run == 'true'
         env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYCHESS_TT_SEE_AUTHORIZATION_VERIFIED: ${{ steps.authorization.outputs.run }}
+          PYCHESS_TARGET_ROOT: ${{ github.workspace }}/target
           PYCHESS_TARGET_SHA: ${{ github.event.client_payload.target_sha }}
-          PYCHESS_EVENT_SHA: ${{ github.event.client_payload.target_sha }}
-          PYCHESS_CHECKED_OUT_SHA: ${{ github.event.client_payload.target_sha }}
           PYCHESS_TESTED_REF_KIND: authorized_commit
-        run: python target/tools/benchmark_tt_history.py
+        run: python trusted-policy/tools/benchmark_tt_history.py
 
       - name: Run owner-authorized SEE-ordering measurement
         if: steps.authorization.outputs.run == 'true'
         env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYCHESS_TT_SEE_AUTHORIZATION_VERIFIED: ${{ steps.authorization.outputs.run }}
+          PYCHESS_TARGET_ROOT: ${{ github.workspace }}/target
           PYCHESS_TARGET_SHA: ${{ github.event.client_payload.target_sha }}
-        run: python target/tools/benchmark_see_ordering.py
+          PYCHESS_TESTED_REF_KIND: authorized_commit
+        run: python trusted-policy/tools/benchmark_see_ordering.py

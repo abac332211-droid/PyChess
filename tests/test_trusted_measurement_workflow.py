@@ -49,8 +49,8 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
         auth = self.trusted.index("python trusted-policy/tools/benchmark_execution_authorization.py")
         verify = self.trusted.index("python trusted-policy/tools/verify_required_checks.py")
         target_checkout = self.trusted.index("path: target")
-        tt_run = self.trusted.index("python target/tools/benchmark_tt_history.py")
-        see_run = self.trusted.index("python target/tools/benchmark_see_ordering.py")
+        tt_run = self.trusted.index("python trusted-policy/tools/benchmark_tt_history.py")
+        see_run = self.trusted.index("python trusted-policy/tools/benchmark_see_ordering.py")
         self.assertLess(auth, verify)
         self.assertLess(verify, target_checkout)
         self.assertLess(target_checkout, tt_run)
@@ -66,6 +66,7 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
         self.assertIn("contents: read", permissions)
         self.assertIn("checks: read", permissions)
         self.assertIn("pull-requests: read", permissions)
+        self.assertIn("actions: read", permissions)
         self.assertNotIn("contents: write", permissions)
 
     def test_required_checks_are_bound_to_explicit_workflow_ids_and_paths(self):
@@ -84,8 +85,8 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
     def test_both_benchmark_steps_are_gated_by_authorization(self):
         lines = self.trusted.splitlines()
         for name in (
-            "python target/tools/benchmark_tt_history.py",
-            "python target/tools/benchmark_see_ordering.py",
+            "python trusted-policy/tools/benchmark_tt_history.py",
+            "python trusted-policy/tools/benchmark_see_ordering.py",
         ):
             position = next(i for i, line in enumerate(lines) if name in line)
             step_start = max(
@@ -94,6 +95,37 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
             )
             step_block = "\\n".join(lines[step_start:position + 1])
             self.assertIn("if: steps.authorization.outputs.run == 'true'", step_block)
+
+    def test_measurement_entry_points_require_a_runtime_authorization_guard(self):
+        for path in (
+            ROOT / "tools" / "benchmark_tt_history.py",
+            ROOT / "tools" / "benchmark_see_ordering.py",
+        ):
+            source = path.read_text(encoding="utf-8")
+            self.assertIn("require_authorized_measurement", source)
+
+    def test_trusted_guard_is_imported_before_target_path_is_added(self):
+        for path in (
+            ROOT / "tools" / "benchmark_tt_history.py",
+            ROOT / "tools" / "benchmark_see_ordering.py",
+        ):
+            source = path.read_text(encoding="utf-8")
+            self.assertLess(
+                source.index("from benchmark_runtime_guard import require_authorized_measurement"),
+                source.index("sys.path.insert(0, str(TARGET_ROOT))"),
+            )
+            self.assertLess(
+                source.index('require_authorized_measurement("tt")') if "benchmark_tt_history" in path.name else source.index('require_authorized_measurement("see")'),
+                source.index("from pychess_engine import"),
+            )
+
+    def test_controller_executes_trusted_runner_not_target_branch_script(self):
+        self.assertIn("python trusted-policy/tools/benchmark_tt_history.py", self.trusted)
+        self.assertIn("python trusted-policy/tools/benchmark_see_ordering.py", self.trusted)
+        self.assertNotIn("python target/tools/benchmark_tt_history.py", self.trusted)
+        self.assertNotIn("python target/tools/benchmark_see_ordering.py", self.trusted)
+        self.assertIn("PYCHESS_TT_SEE_AUTHORIZATION_VERIFIED", self.trusted)
+        self.assertIn("PYCHESS_TARGET_ROOT", self.trusted)
 
     def test_immutable_action_references_are_full_commit_shas(self):
         for action in ("actions/checkout@", "actions/setup-python@"):
