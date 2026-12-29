@@ -96,6 +96,8 @@ class _InProcessUCIProcess:
     """Small Popen-compatible adapter around pychess_engine.uci.uci_loop."""
 
     def __init__(self):
+        from pychess_engine.uci import EngineState
+        self._engine = EngineState()
         self._input_items = queue.Queue()
         self._output_items = queue.Queue()
         self.stdin = _QueueWriter(self._input_items, _INPUT_END)
@@ -112,21 +114,38 @@ class _InProcessUCIProcess:
         )
         self._thread.start()
 
+    def _join_search_workers(self):
+        # uci_loop can return after SearchStopTimeout while the underlying
+        # Python search thread is still executing. A Popen-like process must
+        # remain alive until those threads really exit; otherwise EngineBridge
+        # can drop the session and launch a second engine over shared state.
+        with self._engine.lock:
+            workers = tuple(self._engine.worker_threads)
+        for worker in workers:
+            if worker is not threading.current_thread():
+                worker.join()
+        with self._engine.lock:
+            self._engine.worker_threads.difference_update(workers)
+
     def _run(self):
         try:
             from pychess_engine.uci import uci_loop
             input_stream = _QueueReader(self._input_items, _INPUT_END)
             uci_loop(
+                engine=self._engine,
                 input_stream=input_stream,
                 output_stream=self._stdout_writer,
                 error_stream=sys.stderr,
             )
-            self._returncode = 0
+            self._returncode = 1 if self._engine.shutdown_timed_out else 0
         except BaseException as exc:
             self._failure = exc
             self._returncode = 1
             print(f"Embedded UCI stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
         finally:
+            # Do not set _finished, close stdout, or let poll() report exit
+            # while a timed-out search worker remains alive.
+            self._join_search_workers()
             self._stdout_writer.close()
             self._finished.set()
 
