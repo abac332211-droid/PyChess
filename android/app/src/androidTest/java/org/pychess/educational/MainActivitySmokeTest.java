@@ -644,12 +644,19 @@ public final class MainActivitySmokeTest {
             String methodName,
             WebView view,
             String url
-    ) throws Exception {
-        Method method = MainActivity.class.getDeclaredMethod(
-            methodName, WebView.class, String.class
-        );
-        method.setAccessible(true);
-        method.invoke(activity, view, url);
+    ) {
+        try {
+            Method method = MainActivity.class.getDeclaredMethod(
+                methodName, WebView.class, String.class
+            );
+            method.setAccessible(true);
+            method.invoke(activity, view, url);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(
+                "Unable to invoke WebView callback handler " + methodName,
+                error
+            );
+        }
     }
 
     private static boolean hasVisibleFailureMessage(View view) {
