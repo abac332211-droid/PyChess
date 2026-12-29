@@ -536,8 +536,22 @@ public final class MainActivitySmokeTest {
 
             assertTrue("Could not terminate the first WebView renderer",
                 terminateActiveRenderer(scenario));
-            assertTrue("Replacement WebView did not load after renderer termination",
-                awaitRendererRecovery(scenario, firstWebView, 60, TimeUnit.SECONDS));
+            // This wait starts before onRenderProcessGone is delivered and includes
+            // emulator scheduling latency. The app keeps its independent 60s
+            // recovery timeout, which starts only after the replacement is attached.
+            boolean replacementRecovered = awaitRendererRecovery(
+                scenario, firstWebView, 120, TimeUnit.SECONDS
+            );
+            AtomicReference<String> recoveryState =
+                new AtomicReference<>("Activity state unavailable");
+            scenario.onActivity(currentActivity ->
+                recoveryState.set(describeActivity(currentActivity))
+            );
+            assertTrue(
+                "Replacement WebView did not load after renderer termination ("
+                    + recoveryState.get() + ")",
+                replacementRecovered
+            );
 
             WebView replacementWebView = getActiveWebView(scenario);
             assertNotNull("Renderer recovery did not install a replacement WebView",
