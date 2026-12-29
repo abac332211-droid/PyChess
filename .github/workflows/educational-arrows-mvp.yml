@@ -93,6 +93,15 @@ jobs:
           EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
           WORKFLOW_SHA: ${{ github.sha }}
         run: python tools/benchmark_execution_authorization.py
+      - name: Run unittest suite
+        run: python -m unittest discover -v
+      - name: Run engine selftest
+        run: python engine.py selftest
+      - name: Run full evaluation and Zobrist verification
+        run: python engine.py verify
+      - name: Run perft suite
+
+      # Keep all performance measurements strictly after functional validation.
       - name: TT history benchmark (baseline or post-fix)
         if: steps.benchmark_scope.outputs.run == 'true'
         env:
@@ -109,18 +118,11 @@ jobs:
           PYCHESS_PR_NUMBER: ${{ steps.provenance.outputs.pr_number }}
           PYCHESS_PR_METADATA_SOURCE: ${{ steps.provenance.outputs.pr_metadata_source }}
         run: python tools/benchmark_tt_history.py
-      - name: Run unittest suite
-        run: python -m unittest discover -v
       - name: SEE capture-ordering benchmark (Python 3.12 only)
         if: matrix.python-version == '3.12' && steps.benchmark_scope.outputs.run == 'true'
         env:
           GITHUB_SHA: ${{ github.sha }}
         run: python tools/benchmark_see_ordering.py
-      - name: Run engine selftest
-        run: python engine.py selftest
-      - name: Run full evaluation and Zobrist verification
-        run: python engine.py verify
-      - name: Run perft suite
         run: python engine.py perft
 
   browser-evidence:
