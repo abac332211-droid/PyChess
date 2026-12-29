@@ -23,6 +23,7 @@ import org.junit.runner.RunWith;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -245,15 +246,18 @@ public final class MainActivitySmokeTest {
             // The stale callback must not overwrite the new URL or mark it loaded.
             scenario.onActivity(currentActivity -> {
                 WebView activeView = currentActivity.getGameWebView();
-                currentActivity.handleMainFramePageStarted(activeView, appUrl);
-                currentActivity.handleMainFramePageFinished(activeView, failedUrl);
+                invokeMainFrameCallback(currentActivity, "handleMainFramePageStarted",
+                    activeView, appUrl);
+                invokeMainFrameCallback(currentActivity, "handleMainFramePageFinished",
+                    activeView, failedUrl);
                 assertFalse("A stale page-finished callback marked the new page loaded",
                     currentActivity.isPageLoaded());
                 assertEquals("A stale callback overwrote the current navigation URL",
                     appUrl, currentActivity.getCurrentPageUrl());
                 assertNull("A stale callback changed the new navigation's error state",
                     currentActivity.getPageLoadError());
-                currentActivity.handleMainFramePageFinished(activeView, appUrl);
+                invokeMainFrameCallback(currentActivity, "handleMainFramePageFinished",
+                    activeView, appUrl);
                 assertTrue("The current page-finished callback was not accepted",
                     currentActivity.isPageLoaded());
             });
@@ -633,6 +637,19 @@ public final class MainActivitySmokeTest {
             Thread.sleep(250);
         }
         return false;
+    }
+
+    private static void invokeMainFrameCallback(
+            MainActivity activity,
+            String methodName,
+            WebView view,
+            String url
+    ) throws Exception {
+        Method method = MainActivity.class.getDeclaredMethod(
+            methodName, WebView.class, String.class
+        );
+        method.setAccessible(true);
+        method.invoke(activity, view, url);
     }
 
     private static boolean hasVisibleFailureMessage(View view) {

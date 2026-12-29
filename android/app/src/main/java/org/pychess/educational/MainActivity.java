@@ -245,7 +245,7 @@ public final class MainActivity extends Activity {
     }
 
 
-    void handleMainFramePageStarted(WebView currentView, String url) {
+    private void handleMainFramePageStarted(WebView currentView, String url) {
         if (currentView != webView) {
             return;
         }
@@ -266,7 +266,7 @@ public final class MainActivity extends Activity {
         Log.i(TAG, "webview:onPageStarted url=" + currentPageUrl);
     }
 
-    void handleMainFramePageFinished(WebView currentView, String url) {
+    private void handleMainFramePageFinished(WebView currentView, String url) {
         if (currentView != webView) {
             return;
         }
