@@ -38,6 +38,31 @@ class TestHttpHandler(unittest.TestCase):
         result = response.status, response.getheaders(), response.read()
         connection.close()
         return result
+    def raw_post(self, content_length=None, body=b""):
+        """Send a raw POST so malformed and oversized length headers reach Handler."""
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        headers = [
+            "POST /api/legal HTTP/1.1",
+            f"Host: 127.0.0.1:{self.port}",
+            "Content-Type: application/json",
+        ]
+        if content_length is not None:
+            headers.append(f"Content-Length: {content_length}")
+        headers.append("Connection: close")
+        request = ("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body
+        try:
+            sock.sendall(request)
+            response = bytearray()
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                response.extend(chunk)
+        finally:
+            sock.close()
+        response_header, response_body = bytes(response).split(b"\r\n\r\n", 1)
+        status_line = response_header.split(b"\r\n", 1)[0]
+        return int(status_line.split()[1]), response_body
 
     def test_valid_json_legal_endpoint_and_nosniff(self):
         status, headers, body = self.request(
@@ -83,18 +108,69 @@ class TestHttpHandler(unittest.TestCase):
                 self.assertEqual(status, expected)
 
     def test_request_body_limit_returns_413_before_reading(self):
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
-        request = (
-            f"POST /api/legal HTTP/1.1\r\n"
-            f"Host: 127.0.0.1:{self.port}\r\n"
-            "Content-Type: application/json\r\n"
-            f"Content-Length: {app.MAX_REQUEST_BYTES + 1}\r\n"
-            "Connection: close\r\n\r\n"
+        status, response_body = self.raw_post(str(app.MAX_REQUEST_BYTES + 1))
+        self.assertEqual(status, 413)
+        self.assertEqual(
+            json.loads(response_body),
+            {"error": "Request body is too large"},
         )
-        sock.sendall(request.encode("ascii"))
-        response = sock.recv(4096).decode("latin-1")
-        sock.close()
-        self.assertIn(" 413 ", response)
+
+    def test_request_body_exactly_at_limit_is_accepted(self):
+        body = json.dumps({"fen": app.START_FEN, "from": "e2"}).encode("utf-8")
+        body += b" " * (app.MAX_REQUEST_BYTES - len(body))
+        status, response_body = self.raw_post(str(app.MAX_REQUEST_BYTES), body)
+        self.assertEqual(status, 200, response_body.decode("utf-8"))
+        self.assertEqual(
+            [move["uci"] for move in json.loads(response_body)["moves"]],
+            ["e2e3", "e2e4"],
+        )
+
+    def test_many_leading_zeroes_are_normalized_for_a_valid_request(self):
+        body = json.dumps({"fen": app.START_FEN, "from": "e2"}).encode("utf-8")
+        content_length = "0" * 5000 + str(len(body))
+        status, response_body = self.raw_post(content_length, body)
+        self.assertEqual(status, 200, response_body.decode("utf-8"))
+        self.assertEqual(
+            [move["uci"] for move in json.loads(response_body)["moves"]],
+            ["e2e3", "e2e4"],
+        )
+
+    def test_invalid_content_length_syntax_is_rejected_over_http(self):
+        for value in ("not-a-number", "-1", "+1", "1 0", "1.0"):
+            with self.subTest(content_length=value):
+                status, response_body = self.raw_post(value)
+                self.assertEqual(status, 400, response_body.decode("utf-8"))
+                self.assertEqual(
+                    json.loads(response_body),
+                    {"error": "Invalid request size"},
+                )
+
+    def test_missing_content_length_preserves_http_400_behavior(self):
+        status, response_body = self.raw_post()
+        self.assertEqual(status, 400)
+        self.assertEqual(
+            json.loads(response_body),
+            {"error": "Invalid request size"},
+        )
+
+    def test_extremely_long_content_length_is_rejected_and_server_remains_usable(self):
+        status, response_body = self.raw_post("9" * 5000)
+        self.assertEqual(status, 413, response_body.decode("utf-8"))
+        self.assertEqual(
+            json.loads(response_body),
+            {"error": "Request body is too large"},
+        )
+
+        # A rejected oversized header must not poison the local HTTP server.
+        status, _, body = self.request(
+            "POST", "/api/legal",
+            {"fen": app.START_FEN, "from": "e2"},
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        self.assertEqual(
+            [move["uci"] for move in json.loads(body)["moves"]],
+            ["e2e3", "e2e4"],
+        )
 
     def test_partial_request_body_times_out_with_408(self):
         sock = None
