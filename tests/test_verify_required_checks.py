@@ -48,6 +48,7 @@ def successful_workflow_runs(sha=SHA):
                 "conclusion": "success",
                 "check_suite_id": suite_id,
                 "run_attempt": 1,
+                "workflow_sha": MERGE_SHA,
                 "referenced_workflows": [],
                 "repository": {"id": TRUSTED_REPOSITORY_ID, "full_name": TRUSTED_REPOSITORY},
                 "pull_requests": [
@@ -73,7 +74,7 @@ def successful_runs(sha=SHA):
             "conclusion": "success",
             "started_at": f"2026-12-29T05:{index:02d}:00Z",
             "app": {"id": REQUIRED_INTEGRATION_ID},
-            "check_suite": {"id": suite_ids[REQUIRED_WORKFLOW_SOURCES[name]]},
+            "check_suite": {"id": suite_ids[REQUIRED_WORKFLOW_SOURCES[name]], "head_sha": sha},
         }
         for index, name in enumerate(REQUIRED_CHECKS, start=1)
     ]
@@ -562,6 +563,24 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         workflow_runs[0]["conclusion"] = None
         with self.assertRaises(CheckValidationError):
             evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_workflow_run_without_platform_workflow_sha_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0].pop("workflow_sha")
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_workflow_run_with_unrelated_workflow_sha_is_rejected(self):
+        workflow_runs = successful_workflow_runs()
+        workflow_runs[0]["workflow_sha"] = "f" * 40
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(successful_runs(), workflow_runs, SHA)
+
+    def test_check_suite_head_sha_must_match_target(self):
+        checks = successful_runs()
+        checks[0]["check_suite"]["head_sha"] = "c" * 40
+        with self.assertRaises(CheckValidationError):
+            evaluate_required_checks(checks, successful_workflow_runs(), SHA)
 
     def test_missing_workflow_run_attempt_is_rejected(self):
         workflow_runs = successful_workflow_runs()

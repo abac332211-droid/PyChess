@@ -338,7 +338,13 @@ def _trusted_workflow_run_for_check(
     if not isinstance(check_suite, dict):
         return None
     suite_id = check_suite.get("id")
-    if not isinstance(suite_id, int) or isinstance(suite_id, bool):
+    suite_head_sha = str(check_suite.get("head_sha") or "").lower()
+    if (
+        not isinstance(suite_id, int)
+        or isinstance(suite_id, bool)
+        or not SHA_RE.fullmatch(suite_head_sha)
+        or suite_head_sha != target_sha.lower()
+    ):
         return None
     matches = [
         run for run in workflow_runs
@@ -350,8 +356,14 @@ def _trusted_workflow_run_for_check(
     run = matches[0]
     workflow_id, workflow_path = expected_source
     attempt = run.get("run_attempt")
+    workflow_sha = str(run.get("workflow_sha") or "").lower()
     if (
-        not _trusted_repository_object(run.get("repository"))
+        not SHA_RE.fullmatch(workflow_sha)
+        or workflow_sha not in {
+            str((workflow_fingerprints.get(workflow_path) or {}).get("protected_base_sha") or "").lower(),
+            str((workflow_fingerprints.get(workflow_path) or {}).get("merge_commit_sha") or "").lower(),
+        }
+        or not _trusted_repository_object(run.get("repository"))
         or run.get("workflow_id") != workflow_id
         or run.get("path") != workflow_path
         or str(run.get("head_sha") or "").lower() != target_sha.lower()
@@ -391,6 +403,10 @@ def _trusted_workflow_run_for_check(
     if (
         str(fingerprint.get("protected_base_sha") or "").lower() != protected_main_sha.lower()
         or str(fingerprint.get("target_head_sha") or "").lower() != target_sha.lower()
+        or workflow_sha not in {
+            str(fingerprint.get("protected_base_sha") or "").lower(),
+            str(fingerprint.get("merge_commit_sha") or "").lower(),
+        }
         or not SHA_RE.fullmatch(str(fingerprint.get("merge_commit_sha") or ""))
         or not SHA256_RE.fullmatch(str(fingerprint.get("protected_sha256") or ""))
         or not SHA256_RE.fullmatch(str(fingerprint.get("merge_sha256") or ""))
