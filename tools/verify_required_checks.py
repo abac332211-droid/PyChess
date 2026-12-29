@@ -233,7 +233,7 @@ def validate_independent_approval(
             review_sha = str(review.get("commit_id") or "").lower()
             if (
                 not reviewer
-                or reviewer_type.casefold() == "bot"
+                or reviewer_type.casefold() != "user"
                 or reviewer.casefold() == author.casefold()
                 or reviewer.casefold() == repository_owner.casefold()
                 or review_sha != target_sha.lower()
