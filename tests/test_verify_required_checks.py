@@ -331,6 +331,25 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         with self.assertRaises(CheckValidationError):
             validate_independent_approval([pr], {81: [valid_approval()]}, SHA, OWNER)
 
+    def test_change_request_on_any_associated_pr_blocks_same_sha_approval(self):
+        second_pr = valid_pr()
+        second_pr["number"] = 82
+        second_pr["user"] = {"login": "second-author"}
+        second_request = {
+            "id": 4,
+            "user": {"login": "second-reviewer", "type": "User"},
+            "state": "CHANGES_REQUESTED",
+            "commit_id": SHA,
+            "submitted_at": "2026-12-29T06:15:00Z",
+        }
+        with self.assertRaises(CheckValidationError):
+            validate_independent_approval(
+                [valid_pr(), second_pr],
+                {81: [valid_approval()], 82: [second_request]},
+                SHA,
+                OWNER,
+            )
+
     def test_merged_pr_can_be_measurement_target_with_exact_independent_approval(self):
         pr = valid_pr()
         pr["state"] = "closed"
