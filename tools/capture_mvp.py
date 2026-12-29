@@ -1050,8 +1050,23 @@ def main():
               ))?.uci || null;
             }""")
             assert clickable in moves, f"No naturally clickable arrow hit target: {moves}"
+            page.evaluate("""() => {
+              window.__studyArrowClickUci = null;
+              document.addEventListener("click", event => {
+                const hit = event.target.closest?.("#arrows .arrow-hit");
+                window.__studyArrowClickUci = hit?.dataset.uci || null;
+              }, {capture: true, once: true});
+            }""")
             arrow = page.locator('#arrows .arrow-hit[data-uci="' + clickable + '"]')
             arrow.click()  # Native pointer interaction: open the selected study detail.
+            actual_hit_uci = page.evaluate("() => window.__studyArrowClickUci")
+            assert actual_hit_uci == clickable, (
+                f"Pointer click did not reach the SVG hit target: expected {clickable}, "
+                f"got {actual_hit_uci!r}"
+            )
+            assert page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot().selectedMove"
+            ) == clickable
             assert page.locator("#move-detail h2").inner_text() == clickable
             assert page.locator(".detail-line").inner_text().startswith(clickable)
             assert page.locator("#move-detail .alternative").count() == 1
