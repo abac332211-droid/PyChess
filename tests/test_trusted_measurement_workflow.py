@@ -73,8 +73,12 @@ class TrustedMeasurementWorkflowTests(unittest.TestCase):
             "python target/tools/benchmark_see_ordering.py",
         ):
             position = next(i for i, line in enumerate(lines) if name in line)
-            previous = lines[position - 1].strip()
-            self.assertEqual(previous, "if: steps.authorization.outputs.run == 'true'")
+            step_start = max(
+                i for i in range(position + 1)
+                if lines[i].lstrip().startswith("- name:")
+            )
+            step_block = "\\n".join(lines[step_start:position + 1])
+            self.assertIn("if: steps.authorization.outputs.run == 'true'", step_block)
 
     def test_immutable_action_references_are_full_commit_shas(self):
         for action in ("actions/checkout@", "actions/setup-python@"):
