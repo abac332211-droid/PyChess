@@ -112,3 +112,15 @@ This amendment supersedes the earlier plan text that preserved measurement execu
 - The controller will not be operational until its workflow file has been independently reviewed and merged to the protected default branch. Do not invoke the repository-dispatch API as part of PR validation or implementation work.
 
 No Ruleset changes, benchmark dispatches, measurements, matches, Fastchess, SPRT, or Elo runs are included in this plan amendment.
+
+## Implementation detail — independent source, CI verifier, and review gate
+
+The PR branch implementation now separates validation and measurement:
+
+- `.github/workflows/educational-arrows-mvp.yml` keeps its normal PR/push and validation-only manual trigger, but contains no TT/SEE scripts and no benchmark-authorization helper.
+- `.github/workflows/tt-see-authorized-measurements.yml` is triggered only by `repository_dispatch: authorized_tt_see_measurements`. The event must run from protected `main`; the workflow checks out its own policy at `github.workflow_sha` before it looks at target source.
+- The authorization helper denies unless repository, owner, protected ref, workflow path/ref, both actor identities, explicit phrase, and full target SHA all match the trusted contract.
+- The required-check verifier reads the live Ruleset and then requires the latest GitHub Actions check run for each exact required context, app ID, and target SHA to be completed/success. It also requires an independent human APPROVED review of a PR targeting main whose head SHA is exactly the target; author/owner/bot/stale reviews and unresolved current change requests do not qualify.
+- Target checkout and measurement steps occur only after authorization, live Ruleset validation, four exact-SHA required checks, and the independent review gate. Tree SHA and script SHA-256 values are recorded before measurements; results include trusted workflow source SHA and target SHA/tree provenance.
+
+**Important rollout condition:** the controller is inert while it exists only on this PR branch. It will not become the trusted default-branch controller until this PR is independently reviewed and merged. The current main workflow was read and still contains the previous TT/SEE measurement steps; no direct change to main or Ruleset is made in this task. This makes timely independent review of PR #81 important, but does not justify skipping that review.
