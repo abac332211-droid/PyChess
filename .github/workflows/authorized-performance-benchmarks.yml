@@ -1,6 +1,6 @@
 name: authorized-performance-benchmarks
 
-# Sole manual entry point for TT/SEE and Search-depth measurements.
+# Search-depth entry point. TT/SEE measurements use the separate trusted controller.
 # The job is main-only, defaults to DENY, and pins execution to the selected main SHA.
 
 on:
@@ -20,7 +20,6 @@ on:
         type: choice
         options:
           - NONE
-          - TT_SEE
           - SEARCH_DEPTH
         default: NONE
 
@@ -62,21 +61,6 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-
-      - name: TT-history measurement
-        if: inputs.scope == 'TT_SEE'
-        env:
-          PYCHESS_EVENT_SHA: ${{ github.sha }}
-          PYCHESS_CHECKED_OUT_SHA: ${{ github.sha }}
-          PYCHESS_TESTED_REF_KIND: main-workflow-dispatch
-          PYCHESS_PR_METADATA_SOURCE: none
-        run: python tools/benchmark_tt_history.py
-
-      - name: SEE ordering measurement
-        if: inputs.scope == 'TT_SEE'
-        env:
-          GITHUB_SHA: ${{ github.sha }}
-        run: python tools/benchmark_see_ordering.py
 
       - name: Prepare Search-depth artifacts
         if: inputs.scope == 'SEARCH_DEPTH'

@@ -73,19 +73,18 @@ class BenchmarkWorkflowGovernanceTests(unittest.TestCase):
         )
         self.assertIn("ref: ${{ github.sha }}", text)
         self.assertIn('test "$GITHUB_REF" = "refs/heads/main"', text)
-        self.assertIn("benchmark_tt_history.py", text)
-        self.assertIn("benchmark_see_ordering.py", text)
+        self.assertNotIn("benchmark_tt_history.py", text)
+        self.assertNotIn("benchmark_see_ordering.py", text)
         self.assertIn("benchmark_quiescence_ab.py", text)
         self.assertIn("benchmark_quiescence_generation_ab.py", text)
         self.assertIn("benchmark_quiescence_full_search_ab.py", text)
         self.assertNotIn("tools/benchmark_engine_ab.py", text)
         self.assertNotIn("tools/benchmark_opponent_strength.py", text)
 
-    def test_manual_measurements_require_a_separate_scope_choice(self):
+    def test_search_depth_measurements_require_an_explicit_scope_choice(self):
         text = read(".github/workflows/authorized-performance-benchmarks.yml")
-        self.assertIn("if: inputs.scope == 'TT_SEE'", text)
+        self.assertNotIn("TT_SEE", text)
         self.assertIn("if: inputs.scope == 'SEARCH_DEPTH'", text)
-        self.assertEqual(text.count("if: inputs.scope == 'TT_SEE'"), 2)
         self.assertEqual(text.count("if: inputs.scope == 'SEARCH_DEPTH'"), 4)
 
 
