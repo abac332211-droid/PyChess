@@ -1335,8 +1335,15 @@ class EducationalArrowsTests(unittest.TestCase):
     def test_play_payload_level_search_preserves_fifty_move_draw_claim(self):
         fen = "5r1k/8/5n2/8/4K3/2B5/8/8 w - - 99 1"
         position = Position(fen, strict_fen=True)
-        human_move = uci_to_move(position, "c3b4")
-        self.assertIsNotNone(human_move)
+        quiet_legal_moves = [
+            move for move in position.legal_moves()
+            if position.board[move[0]].upper() != "P"
+            and position.board[move[1]] == "."
+            and move[2] is None
+        ]
+        self.assertTrue(quiet_legal_moves)
+        human_move = quiet_legal_moves[0]
+        human_uci = move_to_uci(human_move)
         position.make_move(human_move)
         self.assertTrue(any(
             option["claim"] == "fifty_moves"
@@ -1360,7 +1367,7 @@ class EducationalArrowsTests(unittest.TestCase):
         ) as run:
             result = play_payload({
                 "fen": fen,
-                "move": "c3b4",
+                "move": human_uci,
                 "opponentLevel": 3,
             })
 
@@ -1369,7 +1376,6 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertEqual(result["status"], "draw_claimed_by_engine")
         self.assertIsNone(result["engineMove"])
         self.assertIsNotNone(result["drawClaimedByEngine"])
-
     def test_unrestricted_root_search_probes_and_stores_root_transposition_table(self):
         position = Position(START, strict_fen=True)
         table = TranspositionTable(1)
