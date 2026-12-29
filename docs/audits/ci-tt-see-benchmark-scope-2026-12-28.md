@@ -253,3 +253,58 @@ The trusted workflow is not manually dispatched with `workflow_dispatch`. An aut
 ### Governance decision
 
 This PR changes the benchmark authorization source and workflow governance itself. It remains ineligible for Issue #80's exceptional no-independent-review path. Keep PR #81 Draft/HOLD until fresh required CI on the exact final HEAD, actual independent review of this trust-boundary design, and explicit PR-specific approval are recorded. A changed HEAD invalidates all prior CI and review evidence.
+
+## Addendum 5 — Ruleset-bound CI provenance and independent approval verification
+
+**Date:** 2026-12-29  
+**Status:** IMPLEMENTED ON PR BRANCH; AWAITING FRESH CI AND INDEPENDENT REVIEW
+
+### Required-check verification
+
+The trusted verifier now reads the live Ruleset ID `30610450` and fails closed unless all of the following remain true:
+
+- The Ruleset exists, is active, targets branches, and includes `refs/heads/main`.
+- It has no bypass actors.
+- Strict required-status-check policy is enabled.
+- Its required contexts and GitHub Actions integration ID match the exact four reviewed entries:
+  - `Validate Python 3.11`
+  - `Validate Python 3.12`
+  - `Browser integration and evidence (Python 3.12)`
+  - `Build PyChess APK and test on Android emulator`
+- For the requested target SHA, the newest check run for each context must originate from GitHub Actions integration ID `15368`, carry that exact `head_sha`, be `completed`, and conclude `success`. Missing, spoofed-app, stale-SHA, queued, in-progress, skipped, cancelled, timed-out, or failed results deny measurement.
+
+The verifier records each check-run ID, status, conclusion, and app ID. It does not interpret SKIPPED as success.
+
+### Independent review verification
+
+Before target source checkout or measurement, the trusted verifier also:
+
+- Finds a PR targeting `main` whose head SHA exactly equals the target SHA.
+- Reads the PR review submissions.
+- Requires a current `APPROVED` review by a GitHub `User` other than the PR author and repository owner, with the review's `commit_id` equal to the target SHA.
+- Rejects bot reviews, author/owner self-approval, stale-SHA approvals, and approvals superseded by a later review from the same reviewer. A current independent `CHANGES_REQUESTED` review also blocks measurement.
+
+This measurement-controller check is not an independent review itself and does not substitute for the human reviewer who must review PR #81.
+
+### Regression coverage added
+
+- Authorization-source tests: 24 cases covering event, actor, owner, repository, branch, workflow identity, protection signal, authorization phrase, and target/workflow SHA separation.
+- Required-check / Ruleset / reviewer tests: 29 cases covering exact SHA and Actions app identity, latest-run precedence, skipped/in-progress/failure, active Ruleset and strict contexts, no bypass actors, independent human review, stale approval, bot/self-approval, and outstanding change requests.
+- Workflow-structure tests: 9 cases proving that ordinary validation has no TT/SEE or authorization-helper command, the measurement controller is repository-dispatch-only, trusted policy checkout and authorization precede target checkout, all four checks and independent review are verified first, and benchmark commands are gated.
+- No benchmark helper unit test or workflow-structure test invokes the engine, measurement scripts, matches, Fastchess, SPRT, or Elo.
+
+### Explicit governance limitation
+
+The live Ruleset read on 2026-12-29 showed `required_approving_review_count = 0`, while all four required Actions checks are active, strict, and have no bypass actors. No Ruleset change is made here, as required by scope. Consequently, GitHub's existing Ruleset does not itself enforce a human approval count for merging. PR #81 must remain Draft/HOLD, and a repository owner must not mark it ready or merge it until an actual independent reviewer has approved the exact final HEAD. The trusted measurement controller independently enforces an exact-SHA reviewer approval before any authorized measurement.
+
+### Deployment boundary and remaining risks
+
+- The ordinary validation workflow on the PR branch contains no TT/SEE measurement commands. The new controller and trusted policy source are on this PR branch and are not active on `main` until independently reviewed and merged.
+- The current `main` version of `.github/workflows/educational-arrows-mvp.yml` was read and still has the earlier unguarded TT/SEE steps. This pre-existing default-branch exposure remains until the corrective PR is accepted and merged; no change was made directly to `main`.
+- Other benchmark workflows (including Fastchess/SPRT-related workflows) were not modified or invoked. Their availability is outside the scope of this TT/SEE gate; they remain subject to their own authorization requirements.
+- No `repository_dispatch` was sent. No target commit was checked out by the trusted controller. No TT History or SEE measurement, game, match, Fastchess, SPRT, or Elo run was executed.
+- This PR's latest code changes invalidate all previous CI and review evidence. Fresh checks must complete on the new exact HEAD. Zero independent reviews are currently recorded.
+
+### Decision
+
+**HOLD — DO NOT MERGE.** The trust-boundary design is materially stronger but is not deployed on `main`, is not yet independently reviewed, and has not yet passed fresh CI on the final HEAD. This PR is ineligible for Issue #80's no-independent-review exception.
