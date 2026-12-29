@@ -322,3 +322,68 @@ Both TT and SEE evidence payloads now carry `workflow_run_id` and `workflow_run_
 Run `52459960639` failed in both Python 3.11 and 3.12 at `tests.test_verify_required_checks.RequiredCheckVerificationTests.test_exact_sha_independent_human_approval_is_accepted`. The test PR fixture represented a valid open PR but omitted GitHub's `state: open` metadata; the new fail-closed verifier correctly rejected that incomplete fixture. The production predicate was not weakened. The fixture was corrected to include `state: open`, `merged: false`, and `merged_at: null`; the corrected test passed in the later full educational workflow run `52460077534` on SHA `1c60087aac1f45a5af63a9d181e7610389fdc352`. The same logic now has explicit closed-unmerged and merged-PR tests.
 
 The review gate was then strengthened to evaluate every associated PR for the exact SHA and to block if any associated PR has a current human change request. A regression test now proves that a change request in a second associated PR blocks an approval in the first. This additional test brings the verifier suite to 36 cases; it requires fresh CI on the latest HEAD.
+
+
+## Addendum 6 — PR #81 execution on exact implementation HEAD
+
+**Recorded:** 2026-12-29  
+**Branch:** \`ci/tt-see-benchmark-scope-2026-12-28\`  
+**Parent HEAD before implementation:** \`54fe72508af62c17d92635f66d0d8e5345bc6e1a\`  
+**Tree SHA before implementation:** \`1e9df6ffb89a8b4fa6a6721b166384833cdfe2a7\`  
+**Implementation commit:** \`f5eca7766c6f03f8ae21c8d8baef698eca775a11\`  
+**Tree SHA after implementation:** \`a2cab519ddd4b8fc484d0b43978e09830028002a\`
+
+### Committed changes
+
+| File | Reason |
+|---|---|
+| \`tools/verify_required_checks.py\` | Verify each newest same-name check against its exact Check Suite and approved Actions workflow ID/path, repository, PR head/base and SHA; fail closed for missing, ambiguous, stale, incomplete and failed evidence. |
+| \`tests/test_verify_required_checks.py\` | Add spoofed-workflow, wrong-path, unmatched/duplicate suite, wrong-SHA/repository/event, failed-workflow, latest-failure, and pagination cases; verifier module now has 47 tests. |
+| \`tests/test_trusted_measurement_workflow.py\` | Assert required-check allowlist includes explicit workflow IDs/paths and Check Suite binding; workflow-structure module now has 10 tests. |
+
+No workflow permissions, branch protection, Rulesets, repository permissions, secrets, or default-branch files were changed in the implementation commit.
+
+### Checks on implementation SHA
+
+- [Run 52469554669](https://github.com/abac332211-droid/PyChess/actions/runs/52469554669): completed \`success\` on the exact implementation SHA.
+  - Python 3.11 job 162317650536: success; logs show 574 tests passed, compile/selftest/verify/perft completed.
+  - Python 3.12 job 162317650812: success; logs show 574 tests passed, compile/selftest/verify/perft completed.
+  - Browser job 162318782075: success; browser integration and evidence upload completed. Artifact ID \`18123715683\`.
+  - No TT/SEE script step exists in this PR workflow version.
+- [Run 52469554650](https://github.com/abac332211-droid/PyChess/actions/runs/52469554650): Android APK build, Android test APK build, 16 KiB alignment check, checksum and artifact upload succeeded; emulator instrumentation remained in progress at the record timestamp. Do not record this as a completed Android pass.
+- The exact-SHA check-run list showed Python 3.11, Python 3.12 and Browser succeeded; Android remained in progress. The original SHA's successful checks are not carried forward as proof for this implementation SHA.
+- Unit/static tests were executed as part of the PR's GitHub Actions run; no separate local execution is claimed.
+- No TT/SEE measurement, Fastchess download, match/tournament, SPRT, Elo, \`repository_dispatch\`, or trusted controller workflow was invoked.
+
+### Historical workflow exposure and rerun evidence
+
+Current \`main\` still contains unguarded TT History and SEE commands in \`.github/workflows/educational-arrows-mvp.yml\` (lines 75/89/92/96 at inspection). The updated PR branch's corresponding workflow file contains neither benchmark command. This does not deactivate the old main definition.
+
+Confirmed old executions:
+- [Run 49369285568](https://github.com/abac332211-droid/PyChess/actions/runs/49369285568): on 2026-12-14, old educational workflow on \`559a128c660142498c34baf918503d50c98a4740\`. Step logs prove TT history passed under Python 3.11 and Python 3.12; SEE passed under Python 3.12.
+- [Run 49369285532](https://github.com/abac332211-droid/PyChess/actions/runs/49369285532): same push/ref/SHA. Step logs prove Fastchess was downloaded and a fixed-node/fixed-time SPRT tournament ran successfully.
+
+These are verified examples and not a complete enumeration of all historical run IDs. The records expose rerun endpoints; GitHub's documented 30-day rerun window means they may still be rerunnable on this record date. No rerun was invoked. A user with sufficient GitHub write access can re-execute an old workflow definition; a branch-only edit does not retroactively change that run's definition or erase its evidence.
+
+### Workflow inventory reviewed on main
+
+- \`educational-arrows-mvp.yml\`: TT history and SEE measurements; PR, selected push branches, manual dispatch.
+- \`engine-ab-benchmark.yml\`: Fastchess and SPRT paired tournaments; selected push branch and manual dispatch.
+- \`opponent-strength-calibration.yml\`: real-engine paired matches and full-matrix calibration; selected push branches/manual dispatch.
+- \`opponent-strength-tuning.yml\`: exploratory and independent-confirmation matches; selected push branches/manual dispatch.
+- \`search-depth-benchmark.yml\`: Quiescence and full-search A/B measurements; selected push branches, selected PR code paths and manual dispatch.
+- \`tt-see-authorized-measurements.yml\`: intended new repository-dispatch-only controller on PR branch; not deployed on main.
+- \`tt01-postmerge-validation.yml\`: exact-commit functional/perft validation; no match/TT/SEE command identified.
+- \`android-apk.yml\`: APK build and Android instrumentation; no Fastchess, TT/SEE or engine match.
+
+No historical run list was asserted exhaustive. No identified legacy run was deleted or rerun.
+
+### AI reviewer and Ruleset state
+
+Live review submissions for PR #81 are empty. The live Ruleset ID \`30610450\` is active and still requires the four check contexts from GitHub Actions integration \`15368\`, but its pull-request approval count is \`0\`. Thus no reviewer approval—human or AI—is enforced by current Ruleset configuration. No separate GitHub App or AI reviewer identity has actually submitted an approval for this PR.
+
+GitHub Copilot code review may be configured as an independent reviewer if the account/repository has the feature: enable \`Allow Copilot to approve pull requests\` and \`Allow Copilot approvals to count toward merge requirements\` under repository \`Settings → Copilot → Code review\`, then set the main-branch Ruleset to require an approval and request Copilot review on the final SHA. These are owner-side actions and were not made. The review must be recorded by GitHub against the exact current commit; a new commit invalidates old review evidence. Copilot approvals are an opt-in/public-preview feature, so account availability still needs to be checked.
+
+### Decision
+
+**BLOCKED — DO NOT MERGE.** The check-source verification repair is committed; Python and browser CI passed on the implementation SHA. Android instrumentation and all required contexts had not yet completed at the record timestamp. Independent AI approval is absent and not enforced, the trusted controller is not active on main, and the old main-branch TT/SEE commands plus verified rerunnable historical runs remain. This PR is excluded from Issue #80's no-independent-review path because it changes the project's measurement authorization source itself.

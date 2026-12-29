@@ -1,6 +1,6 @@
 # Plan: Scope TT/SEE CI Measurements to Relevant Changes
 
-**Status:** EXECUTION IN PROGRESS  
+**Status:** BLOCKED — IMPLEMENTED ON PR BRANCH; FINAL MERGE GATES REMAIN  
 **Date:** 2026-12-28  
 **Repository:** `abac332211-droid/PyChess`  
 **Target branch:** `ci/tt-see-benchmark-scope-2026-12-28`  
@@ -124,3 +124,77 @@ The PR branch implementation now separates validation and measurement:
 - Target checkout and measurement steps occur only after authorization, live Ruleset validation, four exact-SHA required checks, and the independent review gate. Tree SHA and script SHA-256 values are recorded before measurements; results include trusted workflow source SHA and target SHA/tree provenance.
 
 **Important rollout condition:** the controller is inert while it exists only on this PR branch. It will not become the trusted default-branch controller until this PR is independently reviewed and merged. The current main workflow was read and still contains the previous TT/SEE measurement steps; no direct change to main or Ruleset is made in this task. This makes timely independent review of PR #81 important, but does not justify skipping that review.
+
+
+## Execution addendum — exact workflow provenance, legacy exposure, and review blockers
+
+**Recorded:** 2026-12-29  
+**Implementation commit:** \`f5eca7766c6f03f8ae21c8d8baef698eca775a11\`  
+**Implementation tree:** \`a2cab519ddd4b8fc484d0b43978e09830028002a\`
+
+### Required-check source verification
+
+The required-check verifier now binds the newest same-name / same-SHA / GitHub Actions-app check run to exactly one Actions workflow run using the check run's \`check_suite.id\` and the workflow run's \`check_suite_id\`. It then requires the live, reviewed workflow ID and path for each required context, the canonical repository ID, the exact target SHA, \`pull_request\` event, successful completed workflow run, and the exact PR head SHA targeting \`main\`. Missing, duplicate, ambiguous, untrusted, stale, failed, incomplete, or newer failing evidence denies the check. Public Actions run metadata is read without expanding \`GITHUB_TOKEN\` permissions.
+
+Allowlisted sources read from GitHub:
+- Python 3.11, Python 3.12, Browser evidence: workflow ID \`445295036\`, \`.github/workflows/educational-arrows-mvp.yml\`.
+- Android APK/emulator: workflow ID \`446603194\`, \`.github/workflows/android-apk.yml\`.
+- Repository ID: \`1488040509\`; GitHub Actions integration ID: \`15368\`.
+
+Files changed in implementation commit:
+- \`tools/verify_required_checks.py\`: source allowlist, Check Suite ↔ workflow-run binding, PR/repository/SHA checks, strict latest-run handling, workflow-run pagination and richer provenance output.
+- \`tests/test_verify_required_checks.py\`: 11 additional fail-closed / pagination scenarios; 47 verifier tests in this module.
+- \`tests/test_trusted_measurement_workflow.py\`: explicit assertion of workflow-source binding; 10 workflow-structure tests in this module.
+
+### Verification evidence on implementation HEAD
+
+- GitHub Actions run [52469554669](https://github.com/abac332211-droid/PyChess/actions/runs/52469554669), workflow \`educational-arrows-mvp.yml\`, head \`f5eca7766c6f03f8ae21c8d8baef698eca775a11\`: completed successfully. Both Python jobs passed; each log reports \`Ran 574 tests\` and \`OK\`. Compile, selftest, evaluation/Zobrist verification and perft passed in Python 3.11 and 3.12. Browser integration/evidence job also completed successfully and uploaded artifact ID \`18123715683\`.
+- Android run [52469554650](https://github.com/abac332211-droid/PyChess/actions/runs/52469554650), same head: APK and Android test APK builds passed; 16 KiB native-library alignment passed; APK checksum and upload passed. Emulator instrumentation was still in progress at the time of this record. This is not a completed Android pass.
+- The four check contexts were all present on the exact implementation SHA. At the recorded time, Python 3.11, Python 3.12, and Browser were completed/success; Android was still in progress. Previous-HEAD checks are stale and are not treated as evidence for a newer SHA.
+- The changed PR version of \`educational-arrows-mvp.yml\` contains neither TT nor SEE measurement commands. No TT/SEE, Fastchess, match, SPRT, Elo, benchmark, \`repository_dispatch\`, or measurement controller was run by this task.
+- The workflow-structure tests and unit tests were executed by GitHub Actions. No separate local run is claimed.
+
+### Main-branch and historical rerun finding
+
+The live \`main\` file \`.github/workflows/educational-arrows-mvp.yml\` still contains unguarded commands:
+- \`python tools/benchmark_tt_history.py\`
+- \`python tools/benchmark_see_ordering.py\`
+
+Therefore the change on this PR branch does not remove the main-branch trigger path or the old workflow definition. A successful push on a selected research branch can still run the old workflow definition. A run started under the old definition can be re-run without changing its original commit/ref while GitHub's rerun window remains open.
+
+Verified historical examples:
+- [Actions run 49369285568](https://github.com/abac332211-droid/PyChess/actions/runs/49369285568), 2026-12-14, old educational workflow at SHA \`559a128c660142498c34baf918503d50c98a4740\`: TT History step succeeded in Python 3.11 and 3.12; SEE step succeeded in Python 3.12.
+- [Actions run 49369285532](https://github.com/abac332211-droid/PyChess/actions/runs/49369285532), same commit/date, old \`engine-ab-benchmark.yml\`: Fastchess download and paired fixed-node/fixed-time SPRT tournament steps completed successfully.
+
+These are confirmed examples, not a claim that every historical run ID has been exhaustively enumerated. Both run records expose GitHub rerun URLs. GitHub documents that a run may be re-run within 30 days; the above runs remain inside that window on 2026-12-29. No rerun was requested or executed. See [GitHub Actions: Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+
+Main workflow inventory reviewed:
+- \`educational-arrows-mvp.yml\`: TT/SEE steps; broad PR, selected push branches and manual dispatch.
+- \`engine-ab-benchmark.yml\`: Fastchess A/B and SPRT; selected push branch and manual dispatch.
+- \`opponent-strength-calibration.yml\`: paired real-engine calibration and full matrix; selected pushes and manual dispatch.
+- \`opponent-strength-tuning.yml\`: exploratory/confirmation paired matches; selected pushes and manual dispatch.
+- \`search-depth-benchmark.yml\`: Quiescence/search A/B measurements; selected pushes, relevant-code PR paths, and manual dispatch.
+- \`tt-see-authorized-measurements.yml\`: new isolated controller, repository-dispatch-only; not active until deployed on \`main\`.
+- \`tt01-postmerge-validation.yml\`: pinned functional/perft validation branch, no Fastchess or TT/SEE measurement command found.
+- \`android-apk.yml\`: Android build/instrumentation, not an engine strength/performance match.
+
+The legacy exposure cannot be closed from this PR branch alone. Safely disabling old triggers, removing old measurement steps on \`main\`, or restricting write/re-run capability requires an independently reviewed deployment and/or owner-side GitHub action. No such action was taken.
+
+### Independent AI review and deployment boundary
+
+No independent AI review identity or actual SHA-bound AI approval is recorded for PR #81. The available GitHub connection is not an independent reviewer identity. The PR has no review submissions. The live Ruleset has the four required check contexts but reports \`required_approving_review_count = 0\`; it does not currently enforce any human or AI review.
+
+GitHub Copilot code review is a possible native reviewer, but repository approval settings and account/plan eligibility were not verified or changed in this task. GitHub documents a separate setting to allow Copilot approvals to count toward merge requirements; this capability is opt-in/public-preview and must be deliberately enabled. A review request that only produces a comment is not equivalent to an approval. Until an actual independent approval on the exact final SHA is visible and enforced by repository settings, the AI review gate is not met.
+
+The measurement controller is still branch-only and cannot be trusted as a deployed main-branch policy source. No \`repository_dispatch\` was sent. Its default-branch trust behavior remains unproven at runtime until an independent review and controlled deployment make it present on \`main\`; this does not authorize an early merge.
+
+### Decision and remaining work
+
+**BLOCKED — DO NOT MERGE.** The source-verification repair is committed, and Python/browser validation passed on the implementation SHA, but the Android emulator job was still running at record time. More importantly, the independent AI review/approval gate is not configured or enforced, the default-branch controller is not deployed, and the old \`main\` TT/SEE commands and rerunnable historical runs remain.
+
+Before this PR can be reconsidered:
+1. An independent reviewer (preferably Copilot with approval capability enabled and configured for all files) must review the exact final SHA.
+2. The owner must configure GitHub to require an approval for PRs to \`main\` if this is to be an enforced merge gate; the current Ruleset approval count is zero. This is an owner action, not performed here.
+3. The legacy measurement routes and old rerun window must be contained through a separately reviewed and controlled main-branch deployment. Do not re-run the listed historical runs.
+4. All four required checks must finish successfully on the final post-documentation HEAD.
+5. Only after the above can the trusted controller's main-source behavior be tested through an explicitly authorized, separately approved operational process. This task intentionally does not do so.
