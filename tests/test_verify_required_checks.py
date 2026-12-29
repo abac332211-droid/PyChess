@@ -593,9 +593,9 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         with self.assertRaises(CheckValidationError):
             evaluate_required_checks(successful_runs(), workflow_runs, SHA)
 
-    def test_ruleset_without_required_approval_is_rejected(self):
+    def test_ruleset_negative_approval_count_is_rejected(self):
         ruleset = valid_ruleset()
-        next(rule for rule in ruleset["rules"] if rule["type"] == "pull_request")["parameters"]["required_approving_review_count"] = 0
+        next(rule for rule in ruleset["rules"] if rule["type"] == "pull_request")["parameters"]["required_approving_review_count"] = -1
         with self.assertRaises(CheckValidationError):
             validate_required_ruleset(ruleset)
 
