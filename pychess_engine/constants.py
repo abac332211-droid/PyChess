@@ -11,12 +11,13 @@ MATE = 100000
 MATE_THRESHOLD = MATE - 1000
 MAX_PLY = 128
 
-# Keep every static evaluation strictly below the mate-score band. The limits
-# below also bound a worst-case 64-square board with two kings:
-# 62 * (1200 piece + 200 PST) + 2 * 200 king PST = 87,200 CP.
+# Keep every static evaluation strictly below the mate-score band. In addition
+# to the piece/PST ceiling (87,200 CP), passed-pawn bonuses can add at most
+# 62 * 150 = 9,300 CP on an intentionally adversarial 64-square test board.
+# The resulting 96,500 CP ceiling remains below MATE_THRESHOLD (99,000).
 MAX_PIECE_VALUE_CP = 1200
 MAX_PST_VALUE_CP = 200
-MAX_STATIC_EVAL_CP = 90000
+MAX_STATIC_EVAL_CP = 98000
 MAX_KING_VALUE_CP = 20000  # retained for EvalFile compatibility; king material is not evaluated
 
 # A tablebase win/loss is not checkmate. Keep its internal ordering score below
