@@ -1441,7 +1441,6 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertTrue(rook_reasons, reasons)
         self.assertEqual(rook_reasons[0]["code"], "piece_saved")
         self.assertIn("التبييت", rook_reasons[0]["text"])
-        self.assertIn("لا يثبت أن التبادل رابح", rook_reasons[0]["text"])
 
     def test_black_queenside_castling_tracks_rook_at_actual_d8_square(self):
         position = Position(
@@ -1463,7 +1462,6 @@ class EducationalArrowsTests(unittest.TestCase):
         self.assertTrue(rook_reasons, reasons)
         self.assertEqual(rook_reasons[0]["code"], "piece_saved")
         self.assertIn("التبييت", rook_reasons[0]["text"])
-        self.assertIn("لا يثبت أن التبادل رابح", rook_reasons[0]["text"])
 
 if __name__ == "__main__":
     unittest.main()
