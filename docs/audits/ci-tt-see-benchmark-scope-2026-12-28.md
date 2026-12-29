@@ -387,3 +387,36 @@ GitHub Copilot code review may be configured as an independent reviewer if the a
 ### Decision
 
 **BLOCKED — DO NOT MERGE.** The check-source verification repair is committed; Python and browser CI passed on the implementation SHA. Android instrumentation and all required contexts had not yet completed at the record timestamp. Independent AI approval is absent and not enforced, the trusted controller is not active on main, and the old main-branch TT/SEE commands plus verified rerunnable historical runs remain. This PR is excluded from Issue #80's no-independent-review path because it changes the project's measurement authorization source itself.
+
+
+## Addendum 7 — Corrections after live CI failures
+
+**Date:** 2026-12-29  
+**Reviewed PR HEAD before this documentation-only commit:** `615d30d4188599acf091d1b1da26d36da82c1726`
+
+### Verified code and test corrections
+
+The latest CI runs exposed concrete issues; they were not waived:
+
+1. The independent-review loop previously stopped at the first acceptable approval. That could prevent it from seeing a later `CHANGES_REQUESTED` review by another reviewer or the PR author. The early exit was removed. The verifier now continues scanning all recognized current reviews and gives any current change request precedence over an approval.
+2. The mocked GitHub API test built `Mock.side_effect` by appending to an iterator. It now builds a response list and assigns it once.
+3. The PR metadata fixture now includes the required GitHub author identity.
+4. The live Ruleset has `required_approving_review_count = 0`. The verifier no longer requires a duplicate Ruleset approval threshold: it validates that the value is a non-negative integer, while the separate exact-PR/exact-HEAD review check remains mandatory before measurements. No Ruleset or repository setting was changed.
+5. A negative Ruleset approval count remains rejected by a regression test.
+
+The exact-SHA review check recognizes an independent GitHub User or the exact GitHub Copilot reviewer account `copilot-pull-request-reviewer[bot]`. It rejects author/owner approval, stale-SHA approval, and any latest recognized `CHANGES_REQUESTED` review, including one from the PR author or owner. This is a measurement-time check; it is **not** a merge-required GitHub check.
+
+### CI evidence and remaining status
+
+- Earlier HEAD `6f337be173bc9c9432f25b62e011bf507e184ddd`: Python 3.11 and 3.12 failed on three test issues; Android was cancelled and Browser was skipped.
+- HEAD `5a233894cd0888bbbaece41c66b04041ac904780`: rerun-attempt denial was added; the earlier test failures remained.
+- HEAD `d61793ba0e00a8ab6e84d98e7389f20e00b7b1a2`: reviewer scanning and mock side-effect handling were corrected; CI then exposed the missing PR-author fixture.
+- HEAD `44bfd18c364ec4b3746abd646c3e974f4b37f068`: PR-author fixture was corrected; CI then exposed a stale test that still expected zero Ruleset approvals to be rejected.
+- HEAD `cac08e7b89a0615d2fb779c2a3f3428a44e5d23e`: redundant Ruleset approval-count requirement was removed; the stale negative test was corrected in the next commit.
+- HEAD `615d30d4188599acf091d1b1da26d36da82c1726`: latest test correction. Fresh educational CI run `52479501952` and Android run `52479501975` were in progress when this record was prepared. No PASS is claimed for this HEAD yet.
+
+No `repository_dispatch`, TT/SEE measurement, Fastchess, match, SPRT, Elo run, or other performance measurement was started during these corrections.
+
+### Current decision
+
+**HOLD — NOT READY TO MERGE.** The latest code addresses the observed defects, but the final exact-HEAD CI has not completed. No independent review is currently recorded on PR #81, and the AI approval is not configured as a merge-required Ruleset check. The trusted controller is still only on this PR branch until it is merged; this addendum does not claim it is active on `main`.
