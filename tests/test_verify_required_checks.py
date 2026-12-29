@@ -60,6 +60,8 @@ def valid_ruleset():
 def valid_pr():
     return {
         "number": 81,
+        "state": "open",
+        "merged": False,
         "head": {"sha": SHA},
         "base": {"ref": "main"},
         "user": {"login": OWNER},
@@ -284,6 +286,36 @@ class RequiredCheckVerificationTests(unittest.TestCase):
             validate_independent_approval(
                 [valid_pr()], {81: [approval, change_request]}, SHA, OWNER
             )
+    def test_pr_author_change_request_blocks_independent_approval(self):
+        approval = valid_approval()
+        author_request = {
+            "id": 3,
+            "user": {"login": OWNER, "type": "User"},
+            "state": "CHANGES_REQUESTED",
+            "commit_id": SHA,
+            "submitted_at": "2026-12-29T06:05:00Z",
+        }
+        with self.assertRaises(CheckValidationError):
+            validate_independent_approval(
+                [valid_pr()], {81: [approval, author_request]}, SHA, OWNER
+            )
+
+    def test_closed_unmerged_pr_is_not_a_measurement_target(self):
+        pr = valid_pr()
+        pr["state"] = "closed"
+        pr["merged"] = False
+        with self.assertRaises(CheckValidationError):
+            validate_independent_approval([pr], {81: [valid_approval()]}, SHA, OWNER)
+
+    def test_merged_pr_can_be_measurement_target_with_exact_independent_approval(self):
+        pr = valid_pr()
+        pr["state"] = "closed"
+        pr["merged"] = True
+        number, reviewer = validate_independent_approval(
+            [pr], {81: [valid_approval()]}, SHA, OWNER
+        )
+        self.assertEqual(number, 81)
+        self.assertEqual(reviewer, "independent-reviewer")
 
 
 if __name__ == "__main__":
