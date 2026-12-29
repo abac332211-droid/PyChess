@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Verify the four active main-branch Ruleset checks on one exact target SHA."""
+"""Verify live Ruleset checks and an independent exact-SHA PR approval."""
 from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +14,8 @@ from urllib.request import Request, urlopen
 from tools.benchmark_execution_authorization import TRUSTED_REPOSITORY, SHA_RE
 
 
+REQUIRED_RULESET_ID = 30610450
+REQUIRED_INTEGRATION_ID = 15368
 REQUIRED_CHECKS = (
     "Validate Python 3.11",
     "Validate Python 3.12",
@@ -29,14 +30,80 @@ class CheckResult:
     check_run_id: int | None
     status: str
     conclusion: str
+    app_id: int | None
 
 
 class CheckValidationError(RuntimeError):
     pass
 
 
+def _request_json(url: str, token: str = "", *, timeout: int = 20) -> Any:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "PyChess-trusted-TT-SEE-verifier",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(url, headers=headers)
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+        raise CheckValidationError(f"GitHub API read failed for {url}: {exc}") from exc
+
+
+def validate_required_ruleset(ruleset: dict[str, Any]) -> None:
+    """Fail closed unless the live active main Ruleset matches reviewed policy."""
+    if ruleset.get("id") != REQUIRED_RULESET_ID:
+        raise CheckValidationError("Expected Ruleset ID is not present.")
+    if ruleset.get("enforcement") != "active" or ruleset.get("target") != "branch":
+        raise CheckValidationError("Expected main Ruleset is not actively enforced.")
+
+    conditions = ruleset.get("conditions") or {}
+    ref_names = (conditions.get("ref_name") or {})
+    included = ref_names.get("include") or []
+    excluded = ref_names.get("exclude") or []
+    if "refs/heads/main" not in included or "refs/heads/main" in excluded:
+        raise CheckValidationError("Ruleset does not unambiguously protect refs/heads/main.")
+
+    if ruleset.get("bypass_actors") not in ([], None):
+        raise CheckValidationError("Ruleset has bypass actors; measurement source trust is not established.")
+
+    rules = ruleset.get("rules") or []
+    required_rules = [rule for rule in rules if rule.get("type") == "required_status_checks"]
+    if len(required_rules) != 1:
+        raise CheckValidationError("Ruleset must contain exactly one required-status-check rule.")
+
+    parameters = required_rules[0].get("parameters") or {}
+    if parameters.get("strict_required_status_checks_policy") is not True:
+        raise CheckValidationError("Strict required-status-check policy is not enabled.")
+
+    expected = {(name, REQUIRED_INTEGRATION_ID) for name in REQUIRED_CHECKS}
+    actual = {
+        (item.get("context"), item.get("integration_id"))
+        for item in parameters.get("required_status_checks", [])
+    }
+    if actual != expected:
+        raise CheckValidationError(
+            "Live Ruleset contexts or GitHub Actions integration IDs differ from the reviewed required-check set."
+        )
+
+
+def fetch_required_ruleset(*, timeout: int = 20) -> dict[str, Any]:
+    """Read the live Ruleset and fail closed if it cannot be inspected."""
+    url = (
+        f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/rulesets/"
+        f"{REQUIRED_RULESET_ID}?includes_parents=true"
+    )
+    payload = _request_json(url, timeout=timeout)
+    if not isinstance(payload, dict):
+        raise CheckValidationError("GitHub returned an invalid Ruleset document.")
+    return payload
+
+
 def _latest_check(checks: list[dict[str, Any]]) -> dict[str, Any]:
-    """Choose the newest attempt so an older success cannot hide a newer failure."""
+    """Choose newest attempt so an older success cannot hide a newer failure."""
     return max(
         checks,
         key=lambda check: (
@@ -49,36 +116,43 @@ def _latest_check(checks: list[dict[str, Any]]) -> dict[str, Any]:
 def evaluate_required_checks(
     check_runs: list[dict[str, Any]], target_sha: str
 ) -> list[CheckResult]:
-    """Require the latest run of each required context to succeed on target_sha."""
+    """Require latest Actions check run for every context on exact target SHA."""
     if not SHA_RE.fullmatch(target_sha or ""):
         raise CheckValidationError("Target SHA must be a full 40-character commit SHA.")
 
     results: list[CheckResult] = []
     failures: list[str] = []
-
     for name in REQUIRED_CHECKS:
         exact = [
-            check
-            for check in check_runs
-            if check.get("name") == name and
-            str(check.get("head_sha") or "").lower() == target_sha.lower()
+            check for check in check_runs
+            if check.get("name") == name
+            and str(check.get("head_sha") or "").lower() == target_sha.lower()
+            and int((check.get("app") or {}).get("id") or 0) == REQUIRED_INTEGRATION_ID
         ]
         if not exact:
-            result = CheckResult(name, None, "missing", "missing")
-            results.append(result)
-            failures.append(f"{name}: no check run bound to {target_sha}")
+            results.append(CheckResult(name, None, "missing", "missing", None))
+            failures.append(
+                f"{name}: no check run from GitHub Actions integration {REQUIRED_INTEGRATION_ID} bound to {target_sha}"
+            )
             continue
 
         latest = _latest_check(exact)
         status = str(latest.get("status") or "unknown").lower()
         conclusion = str(latest.get("conclusion") or "none").lower()
+        app_id = int((latest.get("app") or {}).get("id") or 0)
         run_id = latest.get("id")
-        result = CheckResult(name, int(run_id) if run_id is not None else None, status, conclusion)
-        results.append(result)
-
+        results.append(
+            CheckResult(
+                name,
+                int(run_id) if run_id is not None else None,
+                status,
+                conclusion,
+                app_id,
+            )
+        )
         if status != "completed" or conclusion != "success":
             failures.append(
-                f"{name}: latest run id={run_id} is {status}/{conclusion}, not completed/success"
+                f"{name}: latest Actions check run id={run_id} is {status}/{conclusion}, not completed/success"
             )
 
     if failures:
@@ -87,13 +161,9 @@ def evaluate_required_checks(
 
 
 def fetch_check_runs(
-    repository: str,
-    target_sha: str,
-    token: str,
-    *,
-    timeout: int = 20,
+    repository: str, target_sha: str, token: str, *, timeout: int = 20
 ) -> list[dict[str, Any]]:
-    """Fetch every check-run page for target_sha using the GitHub REST API."""
+    """Fetch every check-run page for the exact target SHA."""
     if repository.casefold() != TRUSTED_REPOSITORY.casefold():
         raise CheckValidationError("Refusing to query check runs for an untrusted repository.")
     if not SHA_RE.fullmatch(target_sha or ""):
@@ -109,56 +179,121 @@ def fetch_check_runs(
             f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/commits/"
             f"{target_sha}/check-runs?{query}"
         )
-        request = Request(
-            url,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "PyChess-trusted-TT-SEE-check-verifier",
-            },
-        )
-        try:
-            with urlopen(request, timeout=timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except (HTTPError, URLError, TimeoutError, ValueError) as exc:
-            raise CheckValidationError(f"Could not fetch GitHub check runs: {exc}") from exc
-
-        page_runs = payload.get("check_runs")
-        if not isinstance(page_runs, list):
+        payload = _request_json(url, token, timeout=timeout)
+        if not isinstance(payload, dict) or not isinstance(payload.get("check_runs"), list):
             raise CheckValidationError("GitHub check-runs response has no check_runs array.")
-        results.extend(page_runs)
+        results.extend(payload["check_runs"])
         total_count = payload.get("total_count")
         if not isinstance(total_count, int):
             raise CheckValidationError("GitHub check-runs response has no valid total_count.")
-        if len(results) >= total_count or not page_runs:
+        if len(results) >= total_count or not payload["check_runs"]:
             return results
         page += 1
+    raise CheckValidationError("Check-run pagination exceeded 50 pages; refusing to proceed.")
 
-    raise CheckValidationError("GitHub check-runs pagination exceeded 50 pages; refusing to proceed.")
+
+def fetch_associated_pull_requests(
+    target_sha: str, token: str, *, timeout: int = 20
+) -> list[dict[str, Any]]:
+    """Find PRs containing the exact target commit."""
+    if not SHA_RE.fullmatch(target_sha or ""):
+        raise CheckValidationError("Target SHA must be a full 40-character commit SHA.")
+    url = (
+        f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/commits/"
+        f"{target_sha}/pulls?per_page=100"
+    )
+    payload = _request_json(url, token, timeout=timeout)
+    if not isinstance(payload, list):
+        raise CheckValidationError("GitHub associated-pull-requests response is invalid.")
+    return payload
+
+
+def validate_independent_approval(
+    pull_requests: list[dict[str, Any]],
+    reviews_by_pr: dict[int, list[dict[str, Any]]],
+    target_sha: str,
+    repository_owner: str,
+) -> tuple[int, str]:
+    """Require an APPROVED review on target SHA by someone other than PR author/owner."""
+    candidates = [
+        pr for pr in pull_requests
+        if str((pr.get("head") or {}).get("sha") or "").lower() == target_sha.lower()
+    ]
+    if not candidates:
+        raise CheckValidationError("No pull request with this exact target SHA was found.")
+
+    for pr in candidates:
+        number = int(pr.get("number") or 0)
+        author = str((pr.get("user") or {}).get("login") or "")
+        for review in reviews_by_pr.get(number, []):
+            reviewer = str((review.get("user") or {}).get("login") or "")
+            review_sha = str(review.get("commit_id") or "").lower()
+            state = str(review.get("state") or "").upper()
+            if (
+                state == "APPROVED"
+                and reviewer
+                and reviewer.casefold() != author.casefold()
+                and reviewer.casefold() != repository_owner.casefold()
+                and review_sha == target_sha.lower()
+            ):
+                return number, reviewer
+
+    raise CheckValidationError(
+        "No independent APPROVED review is bound to this exact target SHA. "
+        "The PR author and repository owner do not count as independent reviewers."
+    )
+
+
+def fetch_independent_approval(
+    target_sha: str, repository_owner: str, token: str, *, timeout: int = 20
+) -> tuple[int, str]:
+    prs = fetch_associated_pull_requests(target_sha, token, timeout=timeout)
+    reviews_by_pr: dict[int, list[dict[str, Any]]] = {}
+    for pr in prs:
+        number = int(pr.get("number") or 0)
+        url = (
+            f"https://api.github.com/repos/{TRUSTED_REPOSITORY}/pulls/"
+            f"{number}/reviews?per_page=100"
+        )
+        payload = _request_json(url, token, timeout=timeout)
+        if not isinstance(payload, list):
+            raise CheckValidationError(f"GitHub returned invalid review data for PR #{number}.")
+        reviews_by_pr[number] = payload
+    return validate_independent_approval(prs, reviews_by_pr, target_sha, repository_owner)
 
 
 def main() -> int:
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     target_sha = os.environ.get("TARGET_SHA", "")
+    repository_owner = os.environ.get("REPOSITORY_OWNER", "")
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "")
 
     try:
+        validate_required_ruleset(fetch_required_ruleset())
         runs = fetch_check_runs(repository, target_sha, token)
         results = evaluate_required_checks(runs, target_sha)
+        pr_number, reviewer = fetch_independent_approval(
+            target_sha, repository_owner, token
+        )
     except CheckValidationError as exc:
-        print(f"Required CI verification DENIED: {exc}", file=sys.stderr)
+        print(f"Required CI/review verification DENIED: {exc}", file=sys.stderr)
         return 1
 
     lines = [
-        f"Required CI checks verified for exact target SHA {target_sha.lower()}:",
-        "| Required check | Check Run ID | Status | Conclusion |",
-        "|---|---:|---|---|",
+        f"CI and independent review verified for exact target SHA {target_sha.lower()}:",
+        "| Required check | Check Run ID | Status | Conclusion | App ID |",
+        "|---|---:|---|---|---:|",
     ]
     for result in results:
         lines.append(
-            f"| {result.name} | {result.check_run_id} | {result.status} | {result.conclusion} |"
+            f"| {result.name} | {result.check_run_id} | {result.status} | "
+            f"{result.conclusion} | {result.app_id} |"
         )
+    lines.extend([
+        "",
+        f"Independent approval: PR #{pr_number}, reviewer @{reviewer}, exact target SHA {target_sha.lower()}.",
+        f"Live Ruleset verified: ID {REQUIRED_RULESET_ID}, active on refs/heads/main, strict checks enabled, no bypass actors.",
+    ])
 
     report = "\n".join(lines) + "\n"
     print(report, end="")
