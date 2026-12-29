@@ -390,6 +390,10 @@ public final class MainActivity extends Activity {
             rendererRestartCount++;
             pageProgress = 0;
             currentPageUrl = "";
+            // The replacement WebView is a new callback source. Old callbacks
+            // are fenced by currentView != webView, so do not carry the old
+            // WebView's failed-URL fence into the replacement navigation.
+            failedMainFrameUrl = "";
             pageLoadError = null;
             showRendererRestarting();
 

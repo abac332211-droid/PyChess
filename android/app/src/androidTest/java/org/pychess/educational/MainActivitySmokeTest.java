@@ -513,6 +513,27 @@ public final class MainActivitySmokeTest {
             WebView firstWebView = retainedWebView.get();
             assertNotNull("Initial WebView reference was lost", firstWebView);
 
+            // Seed a failure for the active APP_URL before renderer death.
+            // The replacement WebView must not inherit this old instance's
+            // failed-URL fence, otherwise its successful APP_URL load is rejected.
+            scenario.onActivity(currentActivity -> {
+                WebView activeView = currentActivity.getGameWebView();
+                assertNotNull("Active WebView was lost before renderer recovery", activeView);
+                invokeMainFrameError(
+                    currentActivity,
+                    activeView,
+                    appUrl,
+                    "WebView main-frame HTTP 503 renderer-recovery-smoke"
+                );
+                assertFalse("Injected main-frame failure unexpectedly left the page loaded",
+                    currentActivity.isPageLoaded());
+                assertTrue("Injected main-frame failure was not recorded",
+                    currentActivity.getPageLoadError() != null
+                        && currentActivity.getPageLoadError().contains("renderer-recovery-smoke"));
+                assertEquals("Failed WebView should be hidden before renderer replacement",
+                    View.GONE, activeView.getVisibility());
+            });
+
             assertTrue("Could not terminate the first WebView renderer",
                 terminateActiveRenderer(scenario));
             assertTrue("Replacement WebView did not load after renderer termination",
@@ -637,6 +658,27 @@ public final class MainActivitySmokeTest {
             Thread.sleep(250);
         }
         return false;
+    }
+
+    private static void invokeMainFrameError(
+            MainActivity activity,
+            WebView view,
+            String url,
+            String message
+    ) {
+        try {
+            Method method = MainActivity.class.getDeclaredMethod(
+                "handleMainFrameNavigationError",
+                WebView.class, String.class, String.class
+            );
+            method.setAccessible(true);
+            method.invoke(activity, view, url, message);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(
+                "Unable to invoke WebView main-frame error handler",
+                error
+            );
+        }
     }
 
     private static void invokeMainFrameCallback(
