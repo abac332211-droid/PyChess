@@ -62,6 +62,7 @@ def valid_pr():
         "number": 81,
         "state": "open",
         "merged": False,
+        "merged_at": None,
         "head": {"sha": SHA},
         "base": {"ref": "main"},
         "user": {"login": OWNER},
@@ -311,6 +312,7 @@ class RequiredCheckVerificationTests(unittest.TestCase):
         pr = valid_pr()
         pr["state"] = "closed"
         pr["merged"] = True
+        pr["merged_at"] = "2026-12-29T06:10:00Z"
         number, reviewer = validate_independent_approval(
             [pr], {81: [valid_approval()]}, SHA, OWNER
         )
