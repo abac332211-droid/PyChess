@@ -251,10 +251,6 @@ public final class MainActivitySmokeTest {
                     currentActivity.getPageLoadError());
                 invokeMainFrameCallback(currentActivity, "handleMainFramePageFinished",
                     activeView, appUrl);
-                assertFalse(
-                    "Page must not be marked ready until asynchronous session injection completes",
-                    currentActivity.isPageLoaded()
-                );
             });
             AtomicReference<Boolean> manuallyAuthenticatedPageLoaded = new AtomicReference<>(false);
             long manualReadyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

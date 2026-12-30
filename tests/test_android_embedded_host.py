@@ -19,6 +19,12 @@ TEST_SESSION_TOKEN = "A" * 43
 
 
 class TestAndroidEmbeddedHost(unittest.TestCase):
+    def test_start_rejects_missing_or_malformed_session_token(self):
+        for token in (None, "", "short", "A" * 42, "A" * 44, "A" * 42 + "!"):
+            with self.subTest(token=token):
+                with self.assertRaises(ValueError):
+                    android_host.start("/does/not/need/to/exist", 0, token)
+
     def test_start_waits_until_concurrent_stop_finishes_engine_teardown(self):
         android_host.stop()
         close_entered = threading.Event()
