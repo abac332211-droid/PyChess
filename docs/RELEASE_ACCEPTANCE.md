@@ -274,11 +274,7 @@ coverage, or hardware behavior on a physical Android device.
 
 ## Android release policy
 
-The latest emulator smoke workflow for the reviewed application source tree
-(run #337 on 14 December 2026) passed one Android instrumentation test,
-including embedded-engine analysis. This is evidence for that emulator and
-that test only; it is not physical-device coverage and does not exercise a
-deliberately non-cooperative embedded UCI thread.
+The latest exact-head Android emulator evidence is [workflow run #52688113048](https://github.com/abac332211-droid/PyChess/actions/runs/52688113048), triggered for PR #88 at head `f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1` (`run_attempt=1`). The Android instrumentation step completed successfully. Its single instrumentation test covers embedded-engine/API behavior, visible main-frame HTTP 404 handling, stale callback isolation, retrying the same URL in a fresh WebView, one successful renderer replacement, and a second renderer termination reaching the bounded failure state without another retry. This is emulator evidence for the exercised test only; it is not physical-device coverage and does not exercise a deliberately non-cooperative embedded UCI thread.
 
 An APK produced while this gate is under review is experimental. It must not
 be relabelled stable solely because Android Gradle tasks or the Python CI
@@ -289,7 +285,12 @@ workflow succeed. Any stable release remains blocked until:
 2. a human reviewer examines the implementation and the known limitations;
 3. remaining dead-position and GHI limitations are either accepted explicitly
    or closed with additional proof/tests; and
-4. a separately authorized release process signs and publishes the stable
+4. the project's distribution rights and applicable license obligations for
+   first-party, reconstructed, and bundled third-party material are documented
+   and approved; the current repository tree contains no `LICENSE`, `LICENCE`,
+   `COPYING`, or `NOTICE` file, and the README's historical-source provenance
+   note does not itself establish redistribution rights; and
+5. a separately authorized release process signs and publishes the stable
    package.
 
 No human review approval is implied by branch creation, PR creation or CI
