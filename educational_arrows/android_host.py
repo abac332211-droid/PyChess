@@ -295,32 +295,48 @@ def start(web_root: str, port: int, session_token: str) -> str:
 def stop():
     """Stop the embedded HTTP server and UCI worker before allowing a restart."""
     global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT, _PREVIOUS_WEB_ROOT
-    # Keep the same lock across startup and the *entire* teardown. Clearing
-    # _HTTPD and releasing the lock before EngineBridge.close() allowed a new
-    # Activity to start another server while the old host was still closing.
+    # Keep startup excluded for the entire teardown. Clear the dead HTTP endpoint
+    # before closing the engine, but retain the in-process adapter and timeout if
+    # EngineBridge.close() fails: the embedded worker may still be alive.
     with _SERVER_LOCK:
         httpd, thread = _HTTPD, _HTTP_THREAD
+        shutdown_error = None
         try:
             if httpd is not None:
                 try:
                     httpd.shutdown()
                 finally:
                     httpd.server_close()
+        except Exception as exc:
+            shutdown_error = exc
         finally:
-            try:
-                app.ENGINE.close()
-            finally:
-                if httpd is not None:
-                    httpd.session_token = None
-                    httpd.require_session_token = True
-                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-                if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
-                    app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
-                    _PREVIOUS_HANDSHAKE_TIMEOUT = None
-                if _PREVIOUS_WEB_ROOT is not None:
-                    app.WEB_ROOT = _PREVIOUS_WEB_ROOT
-                    _PREVIOUS_WEB_ROOT = None
-                _HTTPD = None
-                _HTTP_THREAD = None
-                if thread is not None and thread is not threading.current_thread():
+            if httpd is not None:
+                httpd.session_token = None
+                httpd.require_session_token = True
+            _HTTPD = None
+            _HTTP_THREAD = None
+            if thread is not None and thread is not threading.current_thread():
+                try:
                     thread.join(timeout=2.0)
+                except Exception as exc:
+                    if shutdown_error is None:
+                        shutdown_error = exc
+
+        try:
+            app.ENGINE.close()
+        except Exception as close_error:
+            if shutdown_error is not None:
+                raise close_error from shutdown_error
+            raise
+
+        # Restore desktop state only after the embedded engine closed cleanly.
+        app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+        if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
+            app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
+            _PREVIOUS_HANDSHAKE_TIMEOUT = None
+        if _PREVIOUS_WEB_ROOT is not None:
+            app.WEB_ROOT = _PREVIOUS_WEB_ROOT
+            _PREVIOUS_WEB_ROOT = None
+
+        if shutdown_error is not None:
+            raise shutdown_error
