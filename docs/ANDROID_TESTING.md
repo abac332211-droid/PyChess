@@ -11,9 +11,27 @@ Python executable or a network service.
 
 The dedicated workflow is .github/workflows/android-apk.yml. It builds a debug
 APK and an Android test APK, uploads the installable APK with its SHA-256, and
-then runs an instrumentation smoke test on an Android emulator. The test opens
-the real WebView interface, checks the local health endpoint, requests a
-depth-1 analysis for the e2 pawn, and verifies the engine response.
+then runs `MainActivitySmokeTest` on an Android emulator. The integrated
+PR #92/#93 source verifies that unauthenticated Android API health requests are
+denied and token-authenticated requests succeed; exercises WebView HTTP 404
+failure display, stale-callback isolation, and retrying the same URL in a fresh
+WebView; terminates the renderer to verify one replacement and a bounded
+failure after a second renderer termination; and checks that renderer-restart
+status/progress overlays remain visible above the replacement WebView and have
+`isClickable=false`. The embedded-engine API checks include selected-piece
+analysis at requested depth 8, legal moves for the e2 pawn, and a separate
+depth-1 best-move request.
+
+The latest exact integrated-source evidence is [Android workflow run
+52769242797](https://github.com/abac332211-droid/PyChess/actions/runs/52769242797)
+on tested head `ed109d9c94aaeebefc490c52042fe0d776a22b1d` (tree
+`b9f5c1f59ba028eedd4d9906160cf81ddb57977e`), with AndroidJUnitRunner result `OK (1 test)` on attempt 2.
+This is one instrumentation test method containing the scenarios described
+above. Its overlay assertion inspects view visibility, child ordering, and
+clickability; it does not dispatch a touch event. The result is emulator
+evidence, not physical-device coverage. Attempt 1 failed before instrumentation
+after ADB reported `device offline` and the Package Manager service was
+unavailable during APK installation.
 
 GitHub's hosted Linux runner may have no KVM device. In that case the workflow
 sets ANDROID_I_WANT_MY_TCG=yes to explicitly allow the emulator's software CPU
