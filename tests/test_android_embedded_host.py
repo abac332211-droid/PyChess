@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -355,6 +356,43 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             self.assertEqual(
                 app.ENGINE.HANDSHAKE_TIMEOUT, previous_handshake_timeout
             )
+
+
+    def test_stop_keeps_in_process_adapter_and_clears_httpd_on_engine_close_failure(self):
+        original_ensure = app.EngineBridge._ensure_started
+        original_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
+        original_httpd = android_host._HTTPD
+        original_thread = android_host._HTTP_THREAD
+        original_prev_timeout = android_host._PREVIOUS_HANDSHAKE_TIMEOUT
+        fake_httpd = mock.MagicMock()
+        app.EngineBridge._ensure_started = android_host._ensure_started_in_process
+        android_host._HTTPD = fake_httpd
+        android_host._HTTP_THREAD = None
+        android_host._PREVIOUS_HANDSHAKE_TIMEOUT = 10.0
+        try:
+            with mock.patch.object(
+                app.ENGINE,
+                "close",
+                side_effect=app.ProcessTerminationError("stuck worker"),
+            ):
+                with self.assertRaises(app.ProcessTerminationError):
+                    android_host.stop()
+            fake_httpd.shutdown.assert_called_once()
+            fake_httpd.server_close.assert_called_once()
+            self.assertIsNone(android_host._HTTPD)
+            self.assertIsNone(android_host._HTTP_THREAD)
+            self.assertIs(
+                app.EngineBridge._ensure_started,
+                android_host._ensure_started_in_process,
+            )
+            self.assertEqual(android_host._PREVIOUS_HANDSHAKE_TIMEOUT, 10.0)
+        finally:
+            app.EngineBridge._ensure_started = original_ensure
+            app.ENGINE.HANDSHAKE_TIMEOUT = original_timeout
+            android_host._HTTPD = original_httpd
+            android_host._HTTP_THREAD = original_thread
+            android_host._PREVIOUS_HANDSHAKE_TIMEOUT = original_prev_timeout
+
 
 
 if __name__ == "__main__":
