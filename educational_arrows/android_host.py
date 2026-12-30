@@ -6,8 +6,10 @@ executable with subprocess.Popen.
 """
 from __future__ import annotations
 
+import hmac
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -25,6 +27,13 @@ _HTTP_THREAD = None
 _ORIGINAL_ENSURE_STARTED = app.EngineBridge._ensure_started
 _PREVIOUS_HANDSHAKE_TIMEOUT = None
 _ANDROID_HANDSHAKE_TIMEOUT = 60.0
+_SESSION_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43}$")
+
+
+def _validate_session_token(session_token: str) -> str:
+    if not isinstance(session_token, str) or _SESSION_TOKEN_PATTERN.fullmatch(session_token) is None:
+        raise ValueError("Android host requires a 256-bit URL-safe session token")
+    return session_token
 
 
 class _QueueReader:
@@ -224,11 +233,18 @@ def _ensure_started_in_process(self):
         raise
 
 
-def start(web_root: str, port: int = 18765) -> str:
-    """Start the loopback app only after the embedded UCI engine is ready."""
+def start(web_root: str, port: int, session_token: str) -> str:
+    """Start the loopback app with an Android-only session token."""
     global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
+    session_token = _validate_session_token(session_token)
     with _SERVER_LOCK:
         if _HTTPD is not None:
+            active_token = getattr(_HTTPD, "session_token", None)
+            if (
+                not isinstance(active_token, str)
+                or not hmac.compare_digest(active_token, session_token)
+            ):
+                raise RuntimeError("Android host is already running under a different session")
             return f"http://127.0.0.1:{_HTTPD.server_address[1]}/"
 
         root = Path(web_root).resolve()
@@ -258,6 +274,8 @@ def start(web_root: str, port: int = 18765) -> str:
             app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
             app.ENGINE.HANDSHAKE_TIMEOUT = previous_handshake_timeout
             raise
+        httpd.session_token = session_token
+        httpd.require_session_token = True
         _PREVIOUS_HANDSHAKE_TIMEOUT = previous_handshake_timeout
         httpd.daemon_threads = True
         thread = threading.Thread(
@@ -288,6 +306,9 @@ def stop():
             try:
                 app.ENGINE.close()
             finally:
+                if httpd is not None:
+                    httpd.session_token = None
+                    httpd.require_session_token = True
                 app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
                 if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
                     app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT

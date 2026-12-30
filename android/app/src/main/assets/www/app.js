@@ -1,3 +1,30 @@
+let resolvePyChessSessionReady;
+const pyChessSessionReady = new Promise(resolve => {
+  resolvePyChessSessionReady = resolve;
+});
+let pyChessSessionToken = null;
+
+window.__pyChessSetSessionToken = token => {
+  if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return false;
+  }
+  if (pyChessSessionToken !== null) {
+    return pyChessSessionToken === token;
+  }
+  pyChessSessionToken = token;
+  resolvePyChessSessionReady(token);
+  return true;
+};
+
+async function authenticatedFetch(url, options = {}) {
+  const token = await pyChessSessionReady;
+  const headers = new Headers(options.headers || {});
+  headers.set("X-PyChess-Token", token);
+  return fetch(url, { ...options, headers });
+}
+
+window.__pyChessAuthenticatedFetch = authenticatedFetch;
+
 "use strict";
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -332,7 +359,7 @@ function formatMoveCount(count) {
 }
 
 async function postJson(url, payload, signal) {
-  const response = await fetch(url, {
+  const response = await authenticatedFetch(url, {
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify(payload),
@@ -1890,7 +1917,7 @@ if (
   Array.isArray(state.history)
 ) refreshGameStatus();
 if (state.playAnalysisEnabled) scheduleEnabledAnalyses();
-fetch("/api/health").then(response => response.json()).then(data => {
+authenticatedFetch("/api/health").then(response => response.json()).then(data => {
   if (!data.ok) $("status").textContent = "تعذر الوصول إلى محرك PyChess";
 }).catch(() => {
   $("status").textContent = "تعذر الوصول إلى خادم PyChess المحلي";

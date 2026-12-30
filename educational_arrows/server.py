@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -2495,10 +2496,29 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return False
 
+    def _session_token_allowed(self) -> bool:
+        if not getattr(self.server, "require_session_token", False):
+            return True
+        expected = getattr(self.server, "session_token", None)
+        supplied_values = self.headers.get_all("X-PyChess-Token", [])
+        if (
+            not isinstance(expected, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{43}", expected) is None
+            or len(supplied_values) != 1
+        ):
+            return False
+        supplied = supplied_values[0]
+        if not isinstance(supplied, str) or re.fullmatch(r"[A-Za-z0-9_-]{43}", supplied) is None:
+            return False
+        return hmac.compare_digest(supplied, expected)
+
     def do_GET(self):
         path = urlparse(self.path).path
         if not self._local_headers_allowed():
             self._json(403, {"error": "Host or Origin is not permitted"})
+            return
+        if path.startswith("/api/") and not self._session_token_allowed():
+            self._json(403, {"error": "A valid local session token is required"})
             return
         static = {
             "/": ("index.html", "text/html; charset=utf-8"),
@@ -2537,6 +2557,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._local_headers_allowed():
             self._json(403, {"error": "Host or Origin is not permitted"})
+            return
+        if not self._session_token_allowed():
+            self._json(403, {"error": "A valid local session token is required"})
             return
         if self.headers.get_content_type() != "application/json":
             self._json(415, {"error": "Content-Type must be application/json"})

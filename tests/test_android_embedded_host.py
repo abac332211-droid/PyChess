@@ -15,6 +15,9 @@ from educational_arrows import server as app
 from educational_arrows.android_host import _InProcessUCIProcess, _OUTPUT_END, _QueueReader
 
 
+TEST_SESSION_TOKEN = "A" * 43
+
+
 class TestAndroidEmbeddedHost(unittest.TestCase):
     def test_start_waits_until_concurrent_stop_finishes_engine_teardown(self):
         android_host.stop()
@@ -57,7 +60,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             def start_host():
                 start_attempted.set()
                 try:
-                    start_result.append(android_host.start(tmp, 0))
+                    start_result.append(android_host.start(tmp, 0, TEST_SESSION_TOKEN))
                 except Exception as exc:
                     start_errors.append(exc)
                 finally:
@@ -90,6 +93,8 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                 self.assertFalse(start_errors, start_errors)
                 self.assertTrue(start_returned.is_set())
                 self.assertEqual(start_result, ["http://127.0.0.1:19001/"])
+                with self.assertRaisesRegex(RuntimeError, "different session"):
+                    android_host.start(tmp, 0, "B" * 43)
                 android_host.stop()
 
     def test_queue_reader_close_unblocks_a_waiting_consumer(self):
@@ -273,7 +278,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
         previous_handshake_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
-        base_url = android_host.start(str(web_root), 0)
+        base_url = android_host.start(str(web_root), 0, TEST_SESSION_TOKEN)
         session = app.ENGINE.session
         self.assertIsNotNone(session, "Android host startup must prepare the embedded UCI engine")
         self.assertTrue(session["ready"], "Android host must not report ready before UCI handshake")
@@ -281,8 +286,31 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         self.assertIsInstance(android_host._HTTPD, app.BoundedThreadingHTTPServer)
         port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
         try:
+            self.assertTrue(android_host._HTTPD.require_session_token)
+            self.assertEqual(android_host._HTTPD.session_token, TEST_SESSION_TOKEN)
+
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
             connection.request("GET", "/api/health")
+            unauthorized = connection.getresponse()
+            unauthorized_body = unauthorized.read()
+            connection.close()
+            self.assertEqual(unauthorized.status, 403, unauthorized_body.decode("utf-8"))
+
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            connection.request(
+                "GET", "/api/health",
+                headers={"X-PyChess-Token": "B" * 43},
+            )
+            wrong = connection.getresponse()
+            wrong_body = wrong.read()
+            connection.close()
+            self.assertEqual(wrong.status, 403, wrong_body.decode("utf-8"))
+
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            connection.request(
+                "GET", "/api/health",
+                headers={"X-PyChess-Token": TEST_SESSION_TOKEN},
+            )
             health_response = connection.getresponse()
             health = json.loads(health_response.read())
             connection.close()
@@ -302,7 +330,10 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                 "POST",
                 "/api/analyze",
                 body=payload,
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PyChess-Token": TEST_SESSION_TOKEN,
+                },
             )
             response = connection.getresponse()
             result = json.loads(response.read())

@@ -27,6 +27,7 @@ import org.junit.runner.RunWith;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -45,7 +46,7 @@ public final class MainActivitySmokeTest {
     private static final long UI_CLICK_TIMEOUT_SECONDS = 30;
     private static final long UI_RENDER_TIMEOUT_SECONDS = 120;
 
-    private static String probeLocalHealthEndpoint() throws Exception {
+    private static String probeLocalHealthEndpoint(String sessionToken) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(
             "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/api/health"
         ).openConnection();
@@ -53,6 +54,9 @@ public final class MainActivitySmokeTest {
         connection.setConnectTimeout(10000);
         connection.setReadTimeout(10000);
         connection.setInstanceFollowRedirects(false);
+        if (sessionToken != null) {
+            connection.setRequestProperty("X-PyChess-Token", sessionToken);
+        }
         try {
             int status = connection.getResponseCode();
             InputStream stream = status >= 400
@@ -69,14 +73,24 @@ public final class MainActivitySmokeTest {
                 }
             }
             String response = new String(body.toByteArray(), StandardCharsets.UTF_8);
+            int expectedStatus = sessionToken == null ? 403 : 200;
             assertTrue(
                 "Local Android HTTP health endpoint returned HTTP " + status + ": " + response,
-                status == 200 && response.contains("\"ok\": true")
+                status == expectedStatus
+                    && (sessionToken == null || response.contains("\"ok\": true"))
             );
             return response;
         } finally {
             connection.disconnect();
         }
+    }
+
+    private static String hostSessionToken() throws Exception {
+        Field field = MainActivity.class.getDeclaredField("hostSessionToken");
+        field.setAccessible(true);
+        String token = (String) field.get(null);
+        assertNotNull("Android host session token was not initialized", token);
+        return token;
     }
 
     @Test
@@ -128,8 +142,11 @@ public final class MainActivitySmokeTest {
                 hostStarted.get()
             );
 
-            String health = probeLocalHealthEndpoint();
-            assertTrue("Local HTTP health response was empty", !health.isEmpty());
+            String deniedHealth = probeLocalHealthEndpoint(null);
+            assertTrue("Unauthenticated local health probe should be denied",
+                deniedHealth.contains("session token"));
+            String health = probeLocalHealthEndpoint(hostSessionToken());
+            assertTrue("Authenticated local HTTP health response was empty", !health.isEmpty());
 
             while (System.nanoTime() < deadline && !activity.isPageLoaded()) {
                 pageLoadError.set(activity.getPageLoadError());
@@ -234,9 +251,25 @@ public final class MainActivitySmokeTest {
                     currentActivity.getPageLoadError());
                 invokeMainFrameCallback(currentActivity, "handleMainFramePageFinished",
                     activeView, appUrl);
-                assertTrue("The current page-finished callback was not accepted",
-                    currentActivity.isPageLoaded());
+                assertFalse(
+                    "Page must not be marked ready until asynchronous session injection completes",
+                    currentActivity.isPageLoaded()
+                );
             });
+            AtomicReference<Boolean> manuallyAuthenticatedPageLoaded = new AtomicReference<>(false);
+            long manualReadyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < manualReadyDeadline
+                    && !Boolean.TRUE.equals(manuallyAuthenticatedPageLoaded.get())) {
+                scenario.onActivity(currentActivity -> manuallyAuthenticatedPageLoaded.set(
+                    currentActivity.isPageLoaded()
+                    && currentActivity.getPageLoadError() == null
+                ));
+                if (!Boolean.TRUE.equals(manuallyAuthenticatedPageLoaded.get())) Thread.sleep(100);
+            }
+            assertTrue(
+                "The current page-finished callback was not accepted after token injection",
+                Boolean.TRUE.equals(manuallyAuthenticatedPageLoaded.get())
+            );
             scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
 
             AtomicReference<String> result = new AtomicReference<>(null);
@@ -252,22 +285,22 @@ public final class MainActivitySmokeTest {
                 activeWebView.evaluateJavascript(
                     "window.__PYCHESS_ANDROID_SMOKE_RESULT__ = null;" +
                     "(async () => {" +
-                    " const health = await fetch('/api/health').then(r => r.json());" +
+                    " const health = await window.__pyChessAuthenticatedFetch('/api/health').then(r => r.json());" +
                     " const fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';" +
-                    " const analysisResponse = await fetch('/api/analyze', {" +
+                    " const analysisResponse = await window.__pyChessAuthenticatedFetch('/api/analyze', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
                     "   body: JSON.stringify({fen, history: [], from: 'e2', depth: 8," +
                     "     clientId: 'android-emulator-smoke', requestId: 1})" +
                     " });" +
                     " const analysis = await analysisResponse.json();" +
-                    " const legalResponse = await fetch('/api/legal', {" +
+                    " const legalResponse = await window.__pyChessAuthenticatedFetch('/api/legal', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
                     "   body: JSON.stringify({fen, from: 'e2'})" +
                     " });" +
                     " const legal = await legalResponse.json();" +
-                    " const bestMoveResponse = await fetch('/api/best-move', {" +
+                    " const bestMoveResponse = await window.__pyChessAuthenticatedFetch('/api/best-move', {" +
                     "   method: 'POST'," +
                     "   headers: {'Content-Type': 'application/json'}," +
                     "   body: JSON.stringify({fen, history: [], depth: 1," +
@@ -518,7 +551,10 @@ public final class MainActivitySmokeTest {
             );
 
             startEmbeddedHostForRetry(activity);
-            String restartedHealth = probeLocalHealthEndpoint();
+            String restartedDeniedHealth = probeLocalHealthEndpoint(null);
+            assertTrue("Restarted host should still reject unauthenticated health probes",
+                restartedDeniedHealth.contains("session token"));
+            String restartedHealth = probeLocalHealthEndpoint(hostSessionToken());
             assertTrue("Embedded host did not become healthy after restart",
                 restartedHealth.contains("\"ok\": true"));
 
@@ -665,7 +701,9 @@ public final class MainActivitySmokeTest {
         File webRoot = new File(activity.getFilesDir(), "pychess-web");
         String localUrl = Python.getInstance()
             .getModule("educational_arrows.android_host")
-            .callAttr("start", webRoot.getAbsolutePath(), MainActivity.SERVER_PORT)
+            .callAttr(
+                "start", webRoot.getAbsolutePath(), MainActivity.SERVER_PORT, hostSessionToken()
+            )
             .toString();
         assertEquals(
             "Embedded host restart must retain the exact loopback APP_URL",
