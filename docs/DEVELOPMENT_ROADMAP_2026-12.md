@@ -8,7 +8,7 @@ This dated snapshot supersedes the historical "current state" statements below; 
 - PR #88 (`f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`) merged at 2026-12-30 06:07:30 UTC as `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. Its tested tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` matches the current `main` tree.
 - The exact PR #88 head has successful check runs: Python 3.11, Python 3.12, Browser integration/evidence, and Android APK/emulator instrumentation. These are checks on the PR head, not Check Runs attached to the final merge commit.
 - WebView main-frame failure handling and bounded renderer recovery are merged; they are not current open defects. Physical-device compatibility and release signing remain separate release gates.
-- The verify command's evaluation corpus currently contains 22 FENs. The stale fixed 18/18 output is corrected in the current documentation/verification follow-up branch; do not treat that correction as merged until its PR passes the required checks.
+- The verify command's evaluation corpus contains 22 FENs. PR #89 is merged; the stale fixed 18/18 output has been replaced with counts derived from the actual evaluation corpus and execution results.
 - Depth distinction: educational analysis selector is 2–8 (default 3); server accepts 1–8 (default 3); live-play opponent levels 1–5 use independent fixed profiles with search depths 2, 3, 3, 4, and 5. README's 2–5 statement refers to play-mode depth, not the educational analysis selector.
 
 # PyChess — خطة التطوير الهندسية | ديسمبر 2026
