@@ -50,6 +50,8 @@ public final class MainActivity extends Activity {
     private static final Object WEB_ASSET_COPY_LOCK = new Object();
     private static final Object HOST_SESSION_LOCK = new Object();
     private static String hostSessionToken;
+    private static long latestActivityGeneration;
+    private long activityGeneration;
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean hostStopRequested = new AtomicBoolean(false);
@@ -106,6 +108,9 @@ public final class MainActivity extends Activity {
         long startedAt = SystemClock.elapsedRealtime();
         Log.i(TAG, "activity:onCreate begin");
         super.onCreate(savedInstanceState);
+        synchronized (HOST_SESSION_LOCK) {
+            activityGeneration = ++latestActivityGeneration;
+        }
         buildLoadingView();
         Log.i(TAG, "activity:loading-view-ready elapsedMs="
                 + (SystemClock.elapsedRealtime() - startedAt));
@@ -690,6 +695,10 @@ public final class MainActivity extends Activity {
         if (!hostStarted || !hostStopRequested.compareAndSet(false, true)) return;
         Thread shutdownThread = new Thread(() -> {
             synchronized (HOST_SESSION_LOCK) {
+                if (activityGeneration != latestActivityGeneration) {
+                    Log.i(TAG, "android-host:shutdown skipped; a newer Activity owns the session");
+                    return;
+                }
                 try {
                     if (Python.isStarted()) {
                         Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
