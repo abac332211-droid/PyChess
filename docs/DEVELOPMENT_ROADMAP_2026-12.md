@@ -1,3 +1,16 @@
+# Current verified state — 30 December 2026
+
+This dated snapshot supersedes the historical "current state" statements below; the dated 15 December record is retained as historical evidence and has not been rewritten.
+
+- Current `main` commit: `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`.
+- Current `main` tree: `d68e46cdd189662901c43619e4b7ab0e08d8710f`.
+- Ruleset `30610450`: Active for `refs/heads/main`; pull request, four required checks, branch-up-to-date, resolved review conversations, no force-push/deletion, squash-only; zero required human approvals; no bypass actors.
+- PR #88 (`f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`) merged at 2026-12-30 06:07:30 UTC as `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. Its tested tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` matches the current `main` tree.
+- The exact PR #88 head has successful check runs: Python 3.11, Python 3.12, Browser integration/evidence, and Android APK/emulator instrumentation. These are checks on the PR head, not Check Runs attached to the final merge commit.
+- WebView main-frame failure handling and bounded renderer recovery are merged; they are not current open defects. Physical-device compatibility and release signing remain separate release gates.
+- The verify command's evaluation corpus currently contains 22 FENs. The stale fixed 18/18 output is corrected in the current documentation/verification follow-up branch; do not treat that correction as merged until its PR passes the required checks.
+- Depth distinction: educational analysis selector is 2–8 (default 3); server accepts 1–8 (default 3); live-play opponent levels 1–5 use independent fixed profiles with search depths 2, 3, 3, 4, and 5. README's 2–5 statement refers to play-mode depth, not the educational analysis selector.
+
 # PyChess — خطة التطوير الهندسية | ديسمبر 2026
 
 > **English summary:** This roadmap prioritizes correctness and release integrity before playing-strength work. It records the current PR/release-gate state, defines a reproducible strength baseline, then sequences SEE, evaluation, Syzygy coverage, performance work, NNUE and true multithreading. Passing CI is not proof of playing strength or human release approval.
