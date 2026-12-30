@@ -912,30 +912,41 @@ def main():
             page.evaluate("""() => {
               const original = window.fetch.bind(window);
               window.__bestMoveCancelTest = {
-                original, hold: true, intercepted: false, released: null, cancelPosted: false
+                original, hold: true, intercepted: false, released: null, cancelPosted: false,
+                interceptedUrl: null, cancelUrl: null
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const requestUrl = new URL(
+                  typeof args[0] === 'string' ? args[0] : args[0].url,
+                  window.location.href
+                );
+                const url = requestUrl.pathname;
                 if (url === '/api/best-move' && window.__bestMoveCancelTest.hold) {
                   window.__bestMoveCancelTest.hold = false;
                   window.__bestMoveCancelTest.intercepted = true;
+                  window.__bestMoveCancelTest.interceptedUrl = requestUrl.href;
                   await new Promise(resolve => {
                     window.__bestMoveCancelTest.released = resolve;
                   });
                 }
                 const response = await original(...args);
-                if (url === '/api/cancel') window.__bestMoveCancelTest.cancelPosted = true;
+                if (url === '/api/cancel') {
+                  window.__bestMoveCancelTest.cancelPosted = true;
+                  window.__bestMoveCancelTest.cancelUrl = requestUrl.href;
+                }
                 return response;
               };
             }""")
             page.locator("#best-move-button").click()
             page.wait_for_function(
-                "() => window.__bestMoveCancelTest.intercepted === true", timeout=10000
+                "() => window.__bestMoveCancelTest.intercepted === true && window.__bestMoveCancelTest.interceptedUrl === new URL('/api/best-move', location.href).href",
+                timeout=10000,
             )
             assert page.locator("#best-move-button").inner_text() == "إلغاء تحليل أفضل نقلة"
             page.locator("#best-move-button").click()
             page.wait_for_function(
-                "() => window.__bestMoveCancelTest.cancelPosted === true", timeout=10000
+                "() => window.__bestMoveCancelTest.cancelPosted === true && window.__bestMoveCancelTest.cancelUrl === new URL('/api/cancel', location.href).href",
+                timeout=10000,
             )
             page.evaluate("""() => {
               const test = window.__bestMoveCancelTest;
@@ -967,7 +978,7 @@ def main():
                 hold: true, intercepted: false, release: null, cancelPosted: false
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/best-move' && window.__bestMoveDuringPlay.hold) {
                   window.__bestMoveDuringPlay.hold = false;
                   window.__bestMoveDuringPlay.intercepted = true;
@@ -1248,7 +1259,7 @@ def main():
                 engineBusy: false, release: null
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/analyze') {
                   window.__serialAnalysis.paths.push('study');
                   const pending = original(...args);
@@ -1321,7 +1332,7 @@ def main():
                 original, paths: [], captured: false, engineBusy: false, release: null
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/analyze') window.__toggleIsolation.paths.push('study');
                 if (url === '/api/best-move') {
                   window.__toggleIsolation.paths.push('play');
@@ -1395,7 +1406,7 @@ def main():
                 httpResponse: null, httpError: null
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/analyze') {
                   window.__reverseIsolation.paths.push('study');
                   const pending = original(...args);
@@ -1476,7 +1487,7 @@ def main():
               window.__statusResponseError = null;
               window.__releaseDelayedStatus = null;
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url !== '/api/status' || !window.__delayNextStatus) {
                   return originalFetch(...args);
                 }
@@ -1597,7 +1608,7 @@ def main():
                 original, captured: false, engineBusy: false, release: null
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/best-move') {
                   const pending = original(...args);
                   if (!window.__invalidTap.captured) {
@@ -1660,7 +1671,7 @@ def main():
                 playRequest: null, playSearchId: null
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/analyze') {
                   const pending = original(...args);
                   window.__mixedTap.paths.push('study');
@@ -1897,7 +1908,7 @@ def main():
               window.__releaseDelayedAnalysis = null;
               window.fetch = async (...args) => {
                 const response = await originalFetch(...args);
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/analyze' && window.__delayNextAnalysis) {
                   window.__delayNextAnalysis = false;
                   window.__analysisResponseCaptured = true;
@@ -1946,7 +1957,7 @@ def main():
                 hold: true, intercepted: false, release: null, cancelPosted: false
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/analyze' && window.__playDuringPieceAnalysis.hold) {
                   window.__playDuringPieceAnalysis.hold = false;
                   window.__playDuringPieceAnalysis.intercepted = true;
@@ -1998,7 +2009,7 @@ def main():
                   window.__pendingAnalyzes = [];
                   window.__pendingCancels = [];
                   window.fetch = (input, init = {}) => {
-                    const url = typeof input === 'string' ? input : input.url;
+                    const url = new URL(typeof input === 'string' ? input : input.url, window.location.href).pathname;
                     if (url === '/api/analyze') {
                       const body = JSON.parse(init.body || '{}');
                       return new Promise(resolve => {
@@ -2118,7 +2129,7 @@ def main():
               window.__terminalPayload = null;
               window.__originalFetchForTerminal = originalFetch;
               window.fetch = (input, init = {}) => {
-                const url = typeof input === 'string' ? input : input.url;
+                const url = new URL(typeof input === 'string' ? input : input.url, window.location.href).pathname;
                 if (url === '/api/play' && window.__terminalPayload) {
                   return Promise.resolve(new Response(
                     JSON.stringify(window.__terminalPayload),
@@ -2272,7 +2283,7 @@ def main():
               };
               window.fetch = async (...args) => {
                 const response = await originalFetch(...args);
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/claim' && window.__claimRaceTest.hold) {
                   window.__claimRaceTest.hold = false;
                   window.__claimRaceTest.intercepted = true;
@@ -2615,7 +2626,7 @@ def main():
                 response: null, error: null
               };
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/play') {
                   window.__playMoveDiagnostics.requestStarted = true;
                   try {
@@ -3071,7 +3082,7 @@ def main():
               const originalFetch = window.fetch.bind(window);
               window.__studyArrowProbe = {originalFetch, playRequests: []};
               window.fetch = async (...args) => {
-                const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 if (url === '/api/play') {
                   window.__studyArrowProbe.playRequests.push({
                     url, method: args[1]?.method || 'GET', body: args[1]?.body || null
@@ -3265,7 +3276,7 @@ def main():
                 },true);
               }
               window.fetch=async (...args)=>{
-                const url=typeof args[0]==='string'?args[0]:args[0].url;
+                const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
                 const method=args[1]?.method||'GET';
                 window.__playTouchProbe.calls.push({url,method});
                 if(url==='/api/play') {
