@@ -26,6 +26,7 @@ _HTTPD = None
 _HTTP_THREAD = None
 _ORIGINAL_ENSURE_STARTED = app.EngineBridge._ensure_started
 _PREVIOUS_HANDSHAKE_TIMEOUT = None
+_PREVIOUS_WEB_ROOT = None
 _ANDROID_HANDSHAKE_TIMEOUT = 60.0
 _SESSION_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
@@ -235,7 +236,7 @@ def _ensure_started_in_process(self):
 
 def start(web_root: str, port: int, session_token: str) -> str:
     """Start the loopback app with an Android-only session token."""
-    global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
+    global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT, _PREVIOUS_WEB_ROOT
     session_token = _validate_session_token(session_token)
     with _SERVER_LOCK:
         if _HTTPD is not None:
@@ -251,6 +252,7 @@ def start(web_root: str, port: int, session_token: str) -> str:
         if not root.is_dir() or not (root / "index.html").is_file():
             raise FileNotFoundError(f"PyChess web assets not found in {root}")
 
+        previous_web_root = app.WEB_ROOT
         app.WEB_ROOT = root
         app.EngineBridge._ensure_started = _ensure_started_in_process
         previous_handshake_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
@@ -273,7 +275,9 @@ def start(web_root: str, port: int, session_token: str) -> str:
                 pass
             app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
             app.ENGINE.HANDSHAKE_TIMEOUT = previous_handshake_timeout
+            app.WEB_ROOT = previous_web_root
             raise
+        _PREVIOUS_WEB_ROOT = previous_web_root
         httpd.session_token = session_token
         httpd.require_session_token = True
         _PREVIOUS_HANDSHAKE_TIMEOUT = previous_handshake_timeout
@@ -290,7 +294,7 @@ def start(web_root: str, port: int, session_token: str) -> str:
 
 def stop():
     """Stop the embedded HTTP server and UCI worker before allowing a restart."""
-    global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT
+    global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT, _PREVIOUS_WEB_ROOT
     # Keep the same lock across startup and the *entire* teardown. Clearing
     # _HTTPD and releasing the lock before EngineBridge.close() allowed a new
     # Activity to start another server while the old host was still closing.
@@ -313,6 +317,9 @@ def stop():
                 if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
                     app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
                     _PREVIOUS_HANDSHAKE_TIMEOUT = None
+                if _PREVIOUS_WEB_ROOT is not None:
+                    app.WEB_ROOT = _PREVIOUS_WEB_ROOT
+                    _PREVIOUS_WEB_ROOT = None
                 _HTTPD = None
                 _HTTP_THREAD = None
                 if thread is not None and thread is not threading.current_thread():

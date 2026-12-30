@@ -285,10 +285,15 @@ class TestHttpHandler(unittest.TestCase):
                 )
                 self.assertEqual(status, 200, body.decode("utf-8"))
 
-        for path in ("/", "/app.js", "/style.css"):
-            with self.subTest(path=path):
-                status, _, _ = self.request("GET", path)
-                self.assertEqual(status, 200)
+        previous_web_root = app.WEB_ROOT
+        app.WEB_ROOT = app.ROOT / "web"
+        try:
+            for path in ("/", "/app.js", "/style.css"):
+                with self.subTest(path=path):
+                    status, _, _ = self.request("GET", path)
+                    self.assertEqual(status, 200)
+        finally:
+            app.WEB_ROOT = previous_web_root
 
     def test_invalid_session_token_is_rejected_before_endpoint_execution(self):
         self.httpd.require_session_token = True

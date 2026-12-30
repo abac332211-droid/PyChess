@@ -693,7 +693,7 @@ public final class MainActivitySmokeTest {
             .callAttr("stop");
     }
 
-    private static void startEmbeddedHostForRetry(MainActivity activity) {
+    private static void startEmbeddedHostForRetry(MainActivity activity) throws Exception {
         File webRoot = new File(activity.getFilesDir(), "pychess-web");
         String localUrl = Python.getInstance()
             .getModule("educational_arrows.android_host")
