@@ -274,22 +274,61 @@ coverage, or hardware behavior on a physical Android device.
 
 ## Android release policy
 
-The latest emulator smoke workflow for the reviewed application source tree
-(run #337 on 14 December 2026) passed one Android instrumentation test,
-including embedded-engine analysis. This is evidence for that emulator and
-that test only; it is not physical-device coverage and does not exercise a
-deliberately non-cooperative embedded UCI thread.
+The latest exact integrated-source Android evidence is [workflow run
+52769242797](https://github.com/abac332211-droid/PyChess/actions/runs/52769242797),
+triggered for PR #93 at tested head
+`ed109d9c94aaeebefc490c52042fe0d776a22b1d` (tree
+`b9f5c1f59ba028eedd4d9906160cf81ddb57977e`). This tree is identical to
+current `main` at merge commit
+`53fb49728cefa907a86299952dbad90ae2986855`. The Android workflow passed on
+`run_attempt=2`; AndroidJUnitRunner reported `OK (1 test)`.
+
+Attempt 1 of the same workflow failed before instrumentation. Its log records
+repeated `adb: device offline` responses and then
+`Can't find service: package` when installing the APK. The build, alignment,
+checksum and artifact-upload steps had completed, but the instrumentation
+test did not run successfully in that attempt. Attempt 2 passed; keep both
+attempts in the evidence history rather than presenting the run as an
+unqualified first-attempt success.
+
+The single instrumentation test method covers the integrated scenarios:
+Android API session-token denial/acceptance (introduced by PR #92), WebView
+main-frame HTTP 404 failure visibility, stale callback isolation, retrying
+the same URL in a fresh WebView, one successful renderer replacement, and a
+second renderer termination reaching the bounded failure state without
+another retry. It also checks that restart status/progress views are visible
+above the replacement WebView and report `isClickable=false`. The overlay
+assertion does not dispatch a touch event; it is not direct proof that a real
+tap cannot be intercepted. The engine API smoke checks include selected-piece
+analysis at requested depth 8, legal moves for the e2 pawn, and a separate
+depth-1 best-move request.
+
+PR #92's exact tested head was
+`76c3f02c47b67531ef40e7a6341d87a9c3fad13e`; its Android run
+[52747751547](https://github.com/abac332211-droid/PyChess/actions/runs/52747751547)
+succeeded. PR #93's exact tested head is the source-tree proof cited above.
+These results are emulator evidence for the executed test only. They do not
+establish physical-device compatibility, exhaustive lifecycle behavior on
+all devices, or recovery from a deliberately non-cooperative embedded UCI
+worker.
 
 An APK produced while this gate is under review is experimental. It must not
 be relabelled stable solely because Android Gradle tasks or the Python CI
 workflow succeed. Any stable release remains blocked until:
 
-1. all CI jobs for the reviewed commit pass and their artifacts/hashes are
-   retained, including the APK native-library 16 KiB ZIP/ELF alignment audit;
-2. a human reviewer examines the implementation and the known limitations;
-3. remaining dead-position and GHI limitations are either accepted explicitly
-   or closed with additional proof/tests; and
-4. a separately authorized release process signs and publishes the stable
+1. all CI jobs for the exact reviewed commit pass and their artifacts/hashes
+   are retained, including the APK native-library 16 KiB ZIP/ELF alignment audit;
+2. the debug APK is installed and exercised on at least one physical Android
+   device, with device model/API level and observed results recorded;
+3. a human reviewer examines the implementation and the known limitations;
+4. remaining dead-position and GHI limitations are either accepted explicitly
+   or closed with additional proof/tests;
+5. the project's distribution rights and applicable license obligations for
+   first-party, reconstructed, and bundled third-party material are documented
+   and approved. The current repository tree contains no `LICENSE`,
+   `LICENCE`, `COPYING`, or `NOTICE` file, and the README's historical-source
+   provenance note does not itself establish redistribution rights; and
+6. a separately authorized release process signs and publishes the stable
    package.
 
 No human review approval is implied by branch creation, PR creation or CI
