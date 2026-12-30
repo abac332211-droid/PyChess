@@ -1721,6 +1721,8 @@ def game_state_payload(payload: dict) -> dict:
         "threefold_repetition", "fifty_moves",
         "draw_claimed_by_engine",
     }
+    if engine_claim_status and claim is None:
+        raise ValueError("A saved engine draw claim record is required")
     if claim is None and payload.get("status") in claimed_statuses:
         raise ValueError("A saved draw claim record is required")
     if claim is None and announced_move is not None:
@@ -1728,8 +1730,6 @@ def game_state_payload(payload: dict) -> dict:
 
     validated_claim = None
     restored_announced_move = None
-    if engine_claim_status and claim is None:
-        raise ValueError("A saved engine draw claim record is required")
     if claim is not None:
         translated, restored_announced_move = _saved_draw_claim_details(
             pos,
