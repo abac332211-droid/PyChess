@@ -689,5 +689,72 @@ class TestHttpHandler(unittest.TestCase):
         self.assertIn("بيانات البحث لم تجتز", result["message"])
 
 
+    def test_claim_api_announced_move_restores_state_and_blocks_play(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        status, _, body = self.request(
+            "POST", "/api/claim",
+            {"fen": fen, "claim": "fifty_moves", "move": "d2d3"},
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        claim = json.loads(body)
+        self.assertEqual(claim["claim"], "fifty_moves")
+        self.assertEqual(claim["announcedMove"], "d2d3")
+        self.assertEqual(claim["fen"], fen)
+
+        status, _, body = self.request(
+            "POST", "/api/game-state",
+            {
+                "fen": claim["fen"],
+                "claim": claim["claim"],
+                "announcedMove": claim["announcedMove"],
+            },
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        restored = json.loads(body)
+        self.assertEqual(restored["status"], "fifty_moves_claim")
+        self.assertEqual(restored["announcedMove"], "d2d3")
+        self.assertEqual(restored["fen"], fen)
+
+        status, _, body = self.request(
+            "POST", "/api/play",
+            {
+                "fen": fen,
+                "move": "e1d1",
+                "claim": claim["claim"],
+                "announcedMove": claim["announcedMove"],
+            },
+        )
+        self.assertEqual(status, 400, body.decode("utf-8"))
+        self.assertIn("previously claimed draw", json.loads(body)["error"])
+
+    def test_claim_api_rejects_illegal_announced_move_and_unavailable_claim(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        status, _, body = self.request(
+            "POST", "/api/claim",
+            {"fen": fen, "claim": "fifty_moves", "move": "d2d9"},
+        )
+        self.assertEqual(status, 409, body.decode("utf-8"))
+        self.assertIn("not legal", json.loads(body)["error"])
+
+        status, _, body = self.request(
+            "POST", "/api/claim",
+            {"fen": app.START_FEN, "claim": "threefold_repetition"},
+        )
+        self.assertEqual(status, 409, body.decode("utf-8"))
+        self.assertIn("not available", json.loads(body)["error"])
+
+    def test_game_state_api_rejects_human_claim_on_black_turn(self):
+        position = Position()
+        move = uci_to_move(position, "e2e4")
+        position.make_move(move)
+        status, _, body = self.request(
+            "POST", "/api/game-state",
+            {"fen": position.to_fen(), "claim": "threefold_repetition"},
+        )
+        self.assertEqual(status, 400, body.decode("utf-8"))
+        self.assertIn("White's turn", json.loads(body)["error"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
