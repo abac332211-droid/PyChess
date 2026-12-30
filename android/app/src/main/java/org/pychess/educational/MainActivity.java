@@ -498,6 +498,11 @@ public final class MainActivity extends Activity {
                     ));
                     replacement.setVisibility(View.VISIBLE);
 
+                    // The new WebView is now the topmost FrameLayout child.
+                    // Keep renderer-restart feedback above it until the page is ready.
+                    if (statusText != null) statusText.bringToFront();
+                    if (progressBar != null) progressBar.bringToFront();
+
                     Runnable timeout = () -> {
                         if (!activityDestroyed && webView == replacement && !pageLoaded) {
                             pageLoadError = "WebView renderer recovery timed out after "
