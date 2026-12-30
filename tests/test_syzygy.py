@@ -292,7 +292,7 @@ class TestRealSyzygyFixtures(unittest.TestCase):
 
 
     def test_real_root_probe_returns_the_only_legal_kqvk_move(self):
-        fen = "k7/8/8/Q7/8/1K6/8/8 b - - 0 1"
+        fen = "k7/8/2K5/Q7/8/8/8/8 b - - 0 1"
         pos = Position(fen, strict_fen=True)
         legal = pos.legal_moves()
         self.assertEqual([move_to_uci(move) for move in legal], ["a8b8"])
@@ -327,7 +327,7 @@ class TestRealSyzygyFixtures(unittest.TestCase):
                     syzygy=self.manager,
                     multipv=2,
                 )
-                best, pv = searcher.search_with_pv(max_depth=1, silent=True)
+                best, pv = searcher.search_with_pv(max_depth=2, silent=True)
         self.assertIsNotNone(best)
         self.assertIn(best, pos.legal_moves())
         self.assertTrue(pv)

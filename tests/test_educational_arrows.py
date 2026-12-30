@@ -295,7 +295,7 @@ class EducationalArrowsTests(unittest.TestCase):
         })
 
     def test_best_move_payload_accepts_verified_syzygy_depth_zero_line(self):
-        single_move_fen = "k7/8/8/Q7/8/1K6/8/8 b - - 0 1"
+        single_move_fen = "k7/8/2K5/Q7/8/8/8/8 b - - 0 1"
         pos = Position(single_move_fen, strict_fen=True)
         legal_uci = [move_to_uci(move) for move in pos.legal_moves()]
         self.assertEqual(legal_uci, ["a8b8"])

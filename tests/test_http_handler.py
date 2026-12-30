@@ -599,7 +599,7 @@ class TestHttpHandler(unittest.TestCase):
                 self.assertIn("آخر عمق مكتمل هو 0", result["warning"])
 
     def test_best_move_accepts_only_explicit_root_syzygy_depth_zero(self):
-        single_move_fen = "k7/8/8/Q7/8/1K6/8/8 b - - 0 1"
+        single_move_fen = "k7/8/2K5/Q7/8/8/8/8 b - - 0 1"
         position = app.Position(single_move_fen, strict_fen=True)
         legal_uci = [app.move_to_uci(move) for move in position.legal_moves()]
         self.assertEqual(legal_uci, ["a8b8"])
