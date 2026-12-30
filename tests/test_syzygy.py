@@ -291,6 +291,50 @@ class TestRealSyzygyFixtures(unittest.TestCase):
         self.assertIsInstance(self.manager.probe_wdl_leaf(pos), int)
 
 
+    def test_real_root_probe_returns_the_only_legal_kqvk_move(self):
+        fen = "k7/8/2K5/Q7/8/8/8/8 b - - 0 1"
+        pos = Position(fen, strict_fen=True)
+        legal = pos.legal_moves()
+        self.assertEqual([move_to_uci(move) for move in legal], ["a8b8"])
+
+        move, score = self.manager.probe_root(pos)
+        self.assertIsNotNone(move)
+        self.assertEqual(move_to_uci(move), "a8b8")
+        self.assertIsInstance(score, int)
+        self.assertLess(score, 0)  # Black is losing in this genuine KQvK position.
+
+        output = io.StringIO()
+        searcher = Searcher(
+            Position(fen, strict_fen=True),
+            TranspositionTable(1),
+            syzygy=self.manager,
+            output_stream=output,
+        )
+        best, pv = searcher.search_with_pv(max_depth=2, silent=False)
+        self.assertEqual(move_to_uci(best), "a8b8")
+        self.assertEqual([move_to_uci(item) for item in pv], ["a8b8"])
+        self.assertIn("pychess-root-tablebase", output.getvalue())
+        self.assertIn("info depth 0 score cp ", output.getvalue())
+
+    def test_real_multipv_bypasses_root_probe_but_uses_leaf_wdl(self):
+        fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"
+        pos = Position(fen, strict_fen=True)
+        with patch.object(self.manager, "probe_root", wraps=self.manager.probe_root) as root_probe:
+            with patch.object(self.manager, "probe_wdl_leaf", wraps=self.manager.probe_wdl_leaf) as leaf_probe:
+                searcher = Searcher(
+                    pos,
+                    TranspositionTable(1),
+                    syzygy=self.manager,
+                    multipv=2,
+                )
+                best, pv = searcher.search_with_pv(max_depth=2, silent=True)
+        self.assertIsNotNone(best)
+        self.assertIn(best, pos.legal_moves())
+        self.assertTrue(pv)
+        self.assertEqual(pv[0], best)
+        root_probe.assert_not_called()
+        self.assertGreater(leaf_probe.call_count, 0)
+
     def test_missing_dtz_never_fabricates_a_mate_distance(self):
         mgr = SyzygyManager()
         def missing_dtz(board):

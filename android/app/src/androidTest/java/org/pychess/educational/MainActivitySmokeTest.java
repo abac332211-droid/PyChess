@@ -642,8 +642,31 @@ public final class MainActivitySmokeTest {
                     View.GONE, activeView.getVisibility());
             });
 
+            AtomicReference<Boolean> rendererOverlayVisibleAbove =
+                new AtomicReference<>(false);
+            AtomicReference<String> rendererOverlayState =
+                new AtomicReference<>("replacement not observed");
+            CountDownLatch rendererOverlayChecked = new CountDownLatch(1);
+            scenario.onActivity(currentActivity -> watchRendererRestartOverlay(
+                currentActivity,
+                firstWebView,
+                rendererOverlayVisibleAbove,
+                rendererOverlayState,
+                rendererOverlayChecked
+            ));
+
             assertTrue("Could not terminate the first WebView renderer",
                 terminateActiveRenderer(scenario));
+            assertTrue(
+                "Renderer replacement was not observed by the overlay probe: "
+                    + rendererOverlayState.get(),
+                rendererOverlayChecked.await(30, TimeUnit.SECONDS)
+            );
+            assertTrue(
+                "Renderer restart feedback must remain visible above the replacement WebView: "
+                    + rendererOverlayState.get(),
+                Boolean.TRUE.equals(rendererOverlayVisibleAbove.get())
+            );
             // This wait starts before onRenderProcessGone is delivered and includes
             // emulator scheduling latency. The app keeps its independent 60s
             // recovery timeout, which starts only after the replacement is attached.
@@ -723,6 +746,96 @@ public final class MainActivitySmokeTest {
             }
         }
         return null;
+    }
+
+    private static void watchRendererRestartOverlay(
+            MainActivity activity,
+            WebView previousView,
+            AtomicReference<Boolean> visibleAbove,
+            AtomicReference<String> state,
+            CountDownLatch checked
+    ) {
+        try {
+            Field rootField = MainActivity.class.getDeclaredField("rootView");
+            Field statusField = MainActivity.class.getDeclaredField("statusText");
+            Field progressField = MainActivity.class.getDeclaredField("progressBar");
+            rootField.setAccessible(true);
+            statusField.setAccessible(true);
+            progressField.setAccessible(true);
+
+            ViewGroup root = (ViewGroup) rootField.get(activity);
+            View status = (View) statusField.get(activity);
+            View progress = (View) progressField.get(activity);
+            if (root == null || status == null || progress == null) {
+                state.set("root/status/progress view was missing");
+                checked.countDown();
+                return;
+            }
+
+            root.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+                @Override
+                public void onChildViewAdded(View parent, View child) {
+                    if (!(child instanceof WebView) || child == previousView) return;
+                    ViewGroup container = (ViewGroup) parent;
+                    boolean posted = container.post(() -> {
+                        try {
+                            int replacementIndex = container.indexOfChild(child);
+                            int statusIndex = container.indexOfChild(status);
+                            int progressIndex = container.indexOfChild(progress);
+                            boolean statusVisible = status.getVisibility() == View.VISIBLE;
+                            boolean progressVisible = progress.getVisibility() == View.VISIBLE;
+                            boolean statusClickable = status.isClickable();
+                            boolean progressClickable = progress.isClickable();
+                            boolean statusAbove = statusIndex > replacementIndex;
+                            boolean progressAbove = progressIndex > replacementIndex;
+                            boolean restartMessage = status instanceof TextView
+                                    && ((TextView) status).getText().toString()
+                                            .contains("جارٍ إعادة تشغيله");
+
+                            visibleAbove.set(
+                                    statusVisible
+                                    && progressVisible
+                                    && statusAbove
+                                    && progressAbove
+                                    && !statusClickable
+                                    && !progressClickable
+                                    && restartMessage
+                            );
+                            state.set(
+                                    "statusVisible=" + statusVisible
+                                    + ", progressVisible=" + progressVisible
+                                    + ", statusAboveWebView=" + statusAbove
+                                    + ", progressAboveWebView=" + progressAbove
+                                    + ", statusClickable=" + statusClickable
+                                    + ", progressClickable=" + progressClickable
+                                    + ", restartMessage=" + restartMessage
+                                    + ", childIndices=[status:" + statusIndex
+                                    + ", progress:" + progressIndex
+                                    + ", webView:" + replacementIndex + "]"
+                            );
+                        } finally {
+                            container.setOnHierarchyChangeListener(null);
+                            checked.countDown();
+                        }
+                    });
+                    if (!posted) {
+                        state.set("could not post renderer-overlay inspection");
+                        container.setOnHierarchyChangeListener(null);
+                        checked.countDown();
+                    }
+                }
+
+                @Override
+                public void onChildViewRemoved(View parent, View child) {
+                    // Ignore removal of the failed WebView; inspect its replacement.
+                }
+            });
+        } catch (Throwable error) {
+            state.set("overlay probe setup failed: "
+                    + error.getClass().getSimpleName() + ": "
+                    + String.valueOf(error.getMessage()));
+            checked.countDown();
+        }
     }
 
     private static void awaitWebViewCallback(

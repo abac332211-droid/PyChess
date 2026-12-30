@@ -599,15 +599,20 @@ class TestHttpHandler(unittest.TestCase):
                 self.assertIn("آخر عمق مكتمل هو 0", result["warning"])
 
     def test_best_move_accepts_only_explicit_root_syzygy_depth_zero(self):
+        single_move_fen = "k7/8/2K5/Q7/8/8/8/8 b - - 0 1"
+        position = app.Position(single_move_fen, strict_fen=True)
+        legal_uci = [app.move_to_uci(move) for move in position.legal_moves()]
+        self.assertEqual(legal_uci, ["a8b8"])
+        self.assertIsNotNone(uci_to_move(position, "a8b8"))
         tablebase_info = {
             "depth": 0,
-            "score": {"kind": "cp", "value": 25},
-            "pv": ["e2e4"],
+            "score": {"kind": "cp", "value": -25},
+            "pv": ["a8b8"],
             "multipv": 1,
             "source": "syzygy_root",
         }
         fake_search = {
-            "bestmove": "e2e4",
+            "bestmove": "a8b8",
             "info": tablebase_info,
             "infos": {1: tablebase_info},
             "nodes": None,
@@ -615,16 +620,16 @@ class TestHttpHandler(unittest.TestCase):
             "elapsedMs": 1,
             "stopReason": "depth_zero_result",
         }
-        with patch.object(app, "MAX_BEST_MOVE_COMPARISON_LINES", 1):
-            with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
-                status, _, body = self.request(
-                    "POST", "/api/best-move",
-                    {"fen": app.START_FEN, "depth": 2},
-                )
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search) as mock_search:
+            status, _, body = self.request(
+                "POST", "/api/best-move",
+                {"fen": single_move_fen, "depth": 2},
+            )
+        self.assertEqual(mock_search.call_args.kwargs["multipv"], 1)
         self.assertEqual(status, 200, body.decode("utf-8"))
         result = json.loads(body)
         self.assertFalse(result.get("noRecommendation", False), result)
-        self.assertEqual(result["bestMove"], "e2e4")
+        self.assertEqual(result["bestMove"], "a8b8")
         self.assertEqual(result["depth"], 0)
         self.assertFalse(result["depthReached"])
         self.assertEqual(result["source"], "Syzygy tablebase")
@@ -682,6 +687,73 @@ class TestHttpHandler(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertTrue(result["claimOptions"])
         self.assertIn("بيانات البحث لم تجتز", result["message"])
+
+
+    def test_claim_api_announced_move_restores_state_and_blocks_play(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        status, _, body = self.request(
+            "POST", "/api/claim",
+            {"fen": fen, "claim": "fifty_moves", "move": "d2d3"},
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        claim = json.loads(body)
+        self.assertEqual(claim["claim"], "fifty_moves")
+        self.assertEqual(claim["announcedMove"], "d2d3")
+        self.assertEqual(claim["fen"], fen)
+
+        status, _, body = self.request(
+            "POST", "/api/game-state",
+            {
+                "fen": claim["fen"],
+                "claim": claim["claim"],
+                "announcedMove": claim["announcedMove"],
+            },
+        )
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        restored = json.loads(body)
+        self.assertEqual(restored["status"], "fifty_moves_claim")
+        self.assertEqual(restored["announcedMove"], "d2d3")
+        self.assertEqual(restored["fen"], fen)
+
+        status, _, body = self.request(
+            "POST", "/api/play",
+            {
+                "fen": fen,
+                "move": "e1d1",
+                "claim": claim["claim"],
+                "announcedMove": claim["announcedMove"],
+            },
+        )
+        self.assertEqual(status, 400, body.decode("utf-8"))
+        self.assertIn("previously claimed draw", json.loads(body)["error"])
+
+    def test_claim_api_rejects_illegal_announced_move_and_unavailable_claim(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        status, _, body = self.request(
+            "POST", "/api/claim",
+            {"fen": fen, "claim": "fifty_moves", "move": "d2d9"},
+        )
+        self.assertEqual(status, 409, body.decode("utf-8"))
+        self.assertIn("not legal", json.loads(body)["error"])
+
+        status, _, body = self.request(
+            "POST", "/api/claim",
+            {"fen": app.START_FEN, "claim": "threefold_repetition"},
+        )
+        self.assertEqual(status, 409, body.decode("utf-8"))
+        self.assertIn("not available", json.loads(body)["error"])
+
+    def test_game_state_api_rejects_human_claim_on_black_turn(self):
+        position = Position()
+        move = uci_to_move(position, "e2e4")
+        position.make_move(move)
+        status, _, body = self.request(
+            "POST", "/api/game-state",
+            {"fen": position.to_fen(), "claim": "threefold_repetition"},
+        )
+        self.assertEqual(status, 400, body.decode("utf-8"))
+        self.assertIn("White's turn", json.loads(body)["error"])
+
 
 
 if __name__ == "__main__":

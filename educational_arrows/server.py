@@ -1634,6 +1634,71 @@ def _game_status(pos):
     }
 
 
+def _saved_draw_claim_details(
+    pos: Position,
+    claim_record,
+    announced_move=None,
+    *,
+    engine_claim: bool = False,
+):
+    """Normalize and revalidate a persisted draw claim without changing position."""
+    if claim_record is None:
+        if announced_move is not None:
+            raise ValueError("announcedMove requires a saved draw claim")
+        return None, None
+
+    if isinstance(claim_record, str):
+        kind = claim_record
+        move = announced_move
+    elif isinstance(claim_record, dict):
+        kind = claim_record.get("kind", claim_record.get("claim"))
+        recorded_move = claim_record.get(
+            "intendedMove", claim_record.get("move")
+        )
+        if (
+            announced_move is not None
+            and recorded_move is not None
+            and announced_move != recorded_move
+        ):
+            raise ValueError("Saved draw claim has conflicting announced moves")
+        move = announced_move if announced_move is not None else recorded_move
+    else:
+        raise ValueError("Saved draw claim is invalid")
+
+    if not isinstance(kind, str):
+        raise ValueError("Saved draw claim is invalid")
+    normalized = {
+        "threefold": "threefold_repetition",
+        "threefold_repetition": "threefold_repetition",
+        "fiftyMove": "fifty_moves",
+        "fifty_moves": "fifty_moves",
+    }.get(kind)
+    if normalized is None or (move is not None and not isinstance(move, str)):
+        raise ValueError("Saved draw claim is invalid")
+
+    if engine_claim:
+        if pos.turn != "b":
+            raise ValueError("An engine draw claim can only be restored on the engine's turn")
+    elif pos.turn != "w":
+        raise ValueError("A human draw claim can only be restored on White's turn")
+
+    if move is not None:
+        parsed_move = uci_to_move(pos, move)
+        if parsed_move is None:
+            raise ValueError("Invalid saved draw claim move")
+        move = move_to_uci(parsed_move)
+
+    if automatic_game_status(pos) is not None:
+        raise ValueError("Saved draw claim is invalid in an automatically finished game")
+    available = any(
+        option["claim"] == normalized and option["move"] == move
+        for option in pos.draw_claim_options()
+    )
+    if not available:
+        raise ValueError("Saved claimed draw is no longer available in this position")
+    return normalized, move
+
+
 def game_state_payload(payload: dict) -> dict:
     """Compatibility endpoint shape used by clients predating /api/status."""
     fen = payload.get("fen", START_FEN)
@@ -1648,42 +1713,38 @@ def game_state_payload(payload: dict) -> dict:
         payload.get("drawClaimedByEngine", payload.get("claim"))
         if engine_claim_status else payload.get("claim")
     )
-    validated_claim = None
-    if engine_claim_status and pos.turn != "b":
-        raise ValueError("An engine draw claim can only be restored on the engine's turn")
+    announced_move = payload.get("announcedMove")
+    if engine_claim_status and announced_move is not None:
+        raise ValueError("Engine draw claims must keep their announced move in the claim record")
+    claimed_statuses = {
+        "threefold_claim", "fifty_moves_claim",
+        "threefold_repetition", "fifty_moves",
+        "draw_claimed_by_engine",
+    }
     if engine_claim_status and claim is None:
         raise ValueError("A saved engine draw claim record is required")
+    if claim is None and payload.get("status") in claimed_statuses:
+        raise ValueError("A saved draw claim record is required")
+    if claim is None and announced_move is not None:
+        raise ValueError("announcedMove requires a saved draw claim")
+
+    validated_claim = None
+    restored_announced_move = None
     if claim is not None:
-        if not isinstance(claim, dict):
-            raise ValueError("claim must be a claim record")
-        kind = claim.get("kind", claim.get("claim"))
-        move = claim.get("intendedMove", claim.get("move"))
-        if not isinstance(kind, str):
-            raise ValueError("Invalid saved draw claim")
-        translated = {
-            "threefold": "threefold_repetition",
-            "threefold_repetition": "threefold_repetition",
-            "fiftyMove": "fifty_moves",
-            "fifty_moves": "fifty_moves",
-        }.get(kind)
-        if translated is None or (move is not None and not isinstance(move, str)):
-            raise ValueError("Invalid saved draw claim")
-        if move is not None:
-            parsed_move = uci_to_move(pos, move)
-            if parsed_move is None:
-                raise ValueError("Invalid saved draw claim move")
-            move = move_to_uci(parsed_move)
-        options = pos.draw_claim_options()
-        if status is not None or not any(
-            option["claim"] == translated and option["move"] == move
-            for option in options
-        ):
-            raise ValueError("Saved claimed draw is not valid in this position")
-        validated_claim = {"claim": translated, "move": move}
+        translated, restored_announced_move = _saved_draw_claim_details(
+            pos,
+            claim,
+            announced_move,
+            engine_claim=engine_claim_status,
+        )
+        if status is not None:
+            raise ValueError("Saved claimed draw is invalid in an automatically finished game")
+        validated_claim = {"claim": translated, "move": restored_announced_move}
         status = (
             "draw_claimed_by_engine" if engine_claim_status else
             ("threefold_claim" if translated == "threefold_repetition" else "fifty_moves_claim")
         )
+
     legacy_claims = draw_claim_options(pos) if status is None else {
         "claimable": {"threefold": False, "fiftyMove": False},
         "claimMoves": {"threefold": [], "fiftyMove": []},
@@ -1708,6 +1769,7 @@ def game_state_payload(payload: dict) -> dict:
         "claimable": legacy_claims["claimable"],
         "claimMoves": legacy_claims["claimMoves"],
         "claim": claim,
+        "announcedMove": restored_announced_move,
         "drawClaimedByEngine": validated_claim if engine_claim_status else None,
     }
 
@@ -1962,6 +2024,10 @@ def best_move_payload(payload: dict) -> dict:
         }
 
     claim_options = pos.draw_claim_options()
+    # A position with one legal root move naturally uses MultiPV=1 and permits
+    # Syzygy root probing. Multi-line comparisons deliberately bypass root
+    # probing (Searcher gates it on multipv == 1); leaf WDL probing remains
+    # active inside the search for eligible child positions.
     requested_lines = min(MAX_BEST_MOVE_COMPARISON_LINES, len(legal_moves))
     search = ENGINE.best_move_analysis(
         pos.to_fen(), depth=depth, client_id=client_id,
@@ -2282,32 +2348,21 @@ def claim_draw_payload(payload: dict) -> dict:
         "claimOptions": [],
     }
 
-def _reject_continuation_after_claim(pos: Position, claim_record):
+def _reject_continuation_after_claim(
+    pos: Position,
+    claim_record,
+    announced_move=None,
+    *,
+    engine_claim: bool = False,
+):
     """Revalidate a saved claim and prevent moves after a claimed terminal draw."""
     if claim_record is None:
+        if announced_move is not None:
+            raise ValueError("announcedMove requires a saved draw claim")
         return
-    if not isinstance(claim_record, dict):
-        raise ValueError("Saved draw claim is invalid")
-    kind = claim_record.get("kind", claim_record.get("claim"))
-    move = claim_record.get("intendedMove", claim_record.get("move"))
-    if not isinstance(kind, str):
-        raise ValueError("Saved draw claim is invalid")
-    normalized = {
-        "threefold": "threefold_repetition",
-        "threefold_repetition": "threefold_repetition",
-        "fiftyMove": "fifty_moves",
-        "fifty_moves": "fifty_moves",
-    }.get(kind)
-    if normalized is None or (move is not None and not isinstance(move, str)):
-        raise ValueError("Saved draw claim is invalid")
-    if automatic_game_status(pos) is not None:
-        raise ValueError("Saved draw claim is invalid in an automatically finished game")
-    available = any(
-        option["claim"] == normalized and option["move"] == move
-        for option in pos.draw_claim_options()
+    _saved_draw_claim_details(
+        pos, claim_record, announced_move, engine_claim=engine_claim
     )
-    if not available:
-        raise ValueError("Saved claimed draw is no longer available in this position")
     raise ValueError("Cannot continue after a previously claimed draw")
 
 
@@ -2320,7 +2375,27 @@ def play_payload(payload: dict) -> dict:
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
-    _reject_continuation_after_claim(pos, payload.get("claim"))
+    engine_claim_status = payload.get("status") == "draw_claimed_by_engine"
+    claim_record = (
+        payload.get("drawClaimedByEngine", payload.get("claim"))
+        if engine_claim_status else payload.get("claim")
+    )
+    announced_move = payload.get("announcedMove")
+    if engine_claim_status and announced_move is not None:
+        raise ValueError("Engine draw claims must keep their announced move in the claim record")
+    claimed_statuses = {
+        "threefold_claim", "fifty_moves_claim",
+        "threefold_repetition", "fifty_moves",
+        "draw_claimed_by_engine",
+    }
+    if claim_record is None and payload.get("status") in claimed_statuses:
+        raise ValueError("A saved draw claim record is required")
+    _reject_continuation_after_claim(
+        pos,
+        claim_record,
+        announced_move,
+        engine_claim=engine_claim_status,
+    )
     terminal = pos.automatic_draw_status()
     if terminal is not None:
         raise GameFinishedError(terminal)

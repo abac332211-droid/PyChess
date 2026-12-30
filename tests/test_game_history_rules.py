@@ -257,5 +257,124 @@ class GameHistoryTests(unittest.TestCase):
         self.assertIsNone(result["status"])
 
 
+    def test_modern_claim_string_round_trips_and_blocks_play(self):
+        history = KNIGHT_LOOP * 2
+        pos, _ = replay_game_history(history)
+        claimed = claim_draw_payload({
+            "fen": pos.to_fen(),
+            "history": history,
+            "claim": "threefold_repetition",
+        })
+        self.assertEqual(claimed["claim"], "threefold_repetition")
+        self.assertIsNone(claimed["announcedMove"])
+
+        restored = game_state_payload({
+            "fen": pos.to_fen(),
+            "history": history,
+            "claim": claimed["claim"],
+            "announcedMove": claimed["announcedMove"],
+        })
+        self.assertEqual(restored["status"], "threefold_claim")
+        self.assertEqual(restored["fen"], pos.to_fen())
+        self.assertEqual(restored["history"], history)
+
+        with self.assertRaisesRegex(ValueError, "previously claimed draw"):
+            play_payload({
+                "fen": pos.to_fen(),
+                "history": history,
+                "move": "e2e4",
+                "claim": claimed["claim"],
+                "announcedMove": claimed["announcedMove"],
+            })
+
+    def test_announced_fifty_move_claim_round_trips_and_blocks_play(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 w - - 99 50"
+        claimed = claim_draw_payload({
+            "fen": fen,
+            "claim": "fifty_moves",
+            "move": "d2d3",
+        })
+        self.assertEqual(claimed["claim"], "fifty_moves")
+        self.assertEqual(claimed["announcedMove"], "d2d3")
+        self.assertEqual(claimed["fen"], fen)
+
+        restored = game_state_payload({
+            "fen": fen,
+            "claim": claimed["claim"],
+            "announcedMove": claimed["announcedMove"],
+        })
+        self.assertEqual(restored["status"], "fifty_moves_claim")
+        self.assertEqual(restored["announcedMove"], "d2d3")
+        self.assertEqual(restored["fen"], fen)
+        self.assertEqual(restored["history"], None)
+
+        with self.assertRaisesRegex(ValueError, "previously claimed draw"):
+            play_payload({
+                "fen": fen,
+                "move": "e1d1",
+                "claim": claimed["claim"],
+                "announcedMove": claimed["announcedMove"],
+            })
+
+    def test_legacy_claim_record_remains_restorable(self):
+        history = KNIGHT_LOOP * 2
+        pos, _ = replay_game_history(history)
+        claimed = claim_draw_payload({
+            "fen": pos.to_fen(),
+            "history": history,
+            "kind": "threefold",
+        })
+        self.assertIsInstance(claimed["claim"], dict)
+        restored = game_state_payload({
+            "fen": pos.to_fen(),
+            "history": history,
+            "claim": claimed["claim"],
+        })
+        self.assertEqual(restored["status"], "threefold_claim")
+        self.assertEqual(restored["claim"], claimed["claim"])
+
+    def test_human_claim_string_is_rejected_on_black_turn(self):
+        history = ["e2e4"]
+        pos, _ = replay_game_history(history)
+        unclaimed = game_state_payload({"fen": pos.to_fen(), "history": history})
+        self.assertIsNone(unclaimed["status"])
+        with self.assertRaisesRegex(ValueError, "White's turn"):
+            game_state_payload({
+                "fen": pos.to_fen(),
+                "history": history,
+                "claim": "threefold_repetition",
+            })
+
+
+
+    def test_engine_draw_claim_restores_only_on_black_turn_and_blocks_play(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 b - - 100 50"
+        engine_claim = {"claim": "fifty_moves", "move": None}
+        restored = game_state_payload({
+            "fen": fen,
+            "status": "draw_claimed_by_engine",
+            "drawClaimedByEngine": engine_claim,
+        })
+        self.assertEqual(restored["status"], "draw_claimed_by_engine")
+        self.assertEqual(restored["drawClaimedByEngine"], engine_claim)
+
+        with self.assertRaisesRegex(ValueError, "previously claimed draw"):
+            play_payload({
+                "fen": fen,
+                "status": "draw_claimed_by_engine",
+                "drawClaimedByEngine": engine_claim,
+                "move": "e8d8",
+            })
+
+        white_to_move = "4k3/8/8/8/8/8/3R4/4K3 w - - 100 50"
+        with self.assertRaisesRegex(ValueError, "engine's turn"):
+            game_state_payload({
+                "fen": white_to_move,
+                "status": "draw_claimed_by_engine",
+                "drawClaimedByEngine": engine_claim,
+            })
+
+
+
 if __name__ == "__main__":
     unittest.main()

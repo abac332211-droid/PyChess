@@ -295,23 +295,28 @@ class EducationalArrowsTests(unittest.TestCase):
         })
 
     def test_best_move_payload_accepts_verified_syzygy_depth_zero_line(self):
+        single_move_fen = "k7/8/2K5/Q7/8/8/8/8 b - - 0 1"
+        pos = Position(single_move_fen, strict_fen=True)
+        legal_uci = [move_to_uci(move) for move in pos.legal_moves()]
+        self.assertEqual(legal_uci, ["a8b8"])
+        self.assertIsNotNone(uci_to_move(pos, "a8b8"))
         info = {
             "depth": 0, "multipv": 1,
-            "score": {"kind": "cp", "value": 25},
-            "pv": ["e2e4"],
+            "score": {"kind": "cp", "value": -25},
+            "pv": ["a8b8"],
             "source": "syzygy_root",
         }
-        with patch("educational_arrows.server.MAX_BEST_MOVE_COMPARISON_LINES", 1):
-            with patch("educational_arrows.server.ENGINE") as engine:
-                engine.best_move_analysis.return_value = {
-                    "bestmove": "e2e4", "info": info,
-                }
-                result = best_move_payload({"fen": START, "depth": 4})
-        self.assertEqual(result["uci"], "e2e4")
+        with patch("educational_arrows.server.ENGINE") as engine:
+            engine.best_move_analysis.return_value = {
+                "bestmove": "a8b8", "info": info,
+            }
+            result = best_move_payload({"fen": single_move_fen, "depth": 4})
+        self.assertEqual(engine.best_move_analysis.call_args.kwargs["multipv"], 1)
+        self.assertEqual(result["uci"], "a8b8")
         self.assertEqual(result["source"], "Syzygy tablebase")
         self.assertEqual(result["depth"], 0)
-        self.assertEqual(result["score"], {"kind": "cp", "value": 25})
-        self.assertEqual(result["pv"], ["e2e4"])
+        self.assertEqual(result["score"], {"kind": "cp", "value": -25})
+        self.assertEqual(result["pv"], ["a8b8"])
         self.assertFalse(result["depthReached"])
         # An explicitly verified Syzygy root result is complete without iterative deepening.
         self.assertIsNone(result["warning"])
