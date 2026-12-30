@@ -262,6 +262,50 @@ class TestHttpHandler(unittest.TestCase):
             httpd.server_close()
             thread.join(timeout=2)
 
+    def test_android_session_auth_protects_api_but_not_static_assets(self):
+        token = "A" * 43
+        self.httpd.require_session_token = True
+        self.httpd.session_token = token
+
+        for method, path, payload in (
+            ("GET", "/api/health", None),
+            ("POST", "/api/legal", {"fen": app.START_FEN, "from": "e2"}),
+        ):
+            with self.subTest(method=method, path=path, case="missing"):
+                status, _, _ = self.request(method, path, payload)
+                self.assertEqual(status, 403)
+            with self.subTest(method=method, path=path, case="wrong"):
+                status, _, _ = self.request(
+                    method, path, payload, {"X-PyChess-Token": "B" * 43}
+                )
+                self.assertEqual(status, 403)
+            with self.subTest(method=method, path=path, case="correct"):
+                status, _, body = self.request(
+                    method, path, payload, {"X-PyChess-Token": token}
+                )
+                self.assertEqual(status, 200, body.decode("utf-8"))
+
+        previous_web_root = app.WEB_ROOT
+        app.WEB_ROOT = app.ROOT / "web"
+        try:
+            for path in ("/", "/app.js", "/style.css"):
+                with self.subTest(path=path):
+                    status, _, _ = self.request("GET", path)
+                    self.assertEqual(status, 200)
+        finally:
+            app.WEB_ROOT = previous_web_root
+
+    def test_invalid_session_token_is_rejected_before_endpoint_execution(self):
+        self.httpd.require_session_token = True
+        self.httpd.session_token = "A" * 43
+        with patch.object(app, "legal_payload", side_effect=AssertionError(
+            "unauthorized requests must not execute API handlers"
+        )):
+            status, _, body = self.request(
+                "POST", "/api/legal", {"fen": app.START_FEN, "from": "e2"}
+            )
+        self.assertEqual(status, 403, body.decode("utf-8"))
+
     def test_unknown_route_returns_404(self):
         status, _, _ = self.request("POST", "/api/no-such-route", {})
         self.assertEqual(status, 404)

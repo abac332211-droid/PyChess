@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -28,12 +29,16 @@ import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.security.SecureRandom;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class MainActivity extends Activity {
     private static final String TAG = "PyChessStartup";
@@ -44,6 +49,10 @@ public final class MainActivity extends Activity {
     // onPageStarted for the same navigation.
     private static final long PENDING_MAIN_FRAME_ERROR_TTL_MS = 10_000L;
     private static final Object WEB_ASSET_COPY_LOCK = new Object();
+    private static final Object HOST_SESSION_LOCK = new Object();
+    private static String hostSessionToken;
+    private static final AtomicLong HOST_ACTIVITY_GENERATION = new AtomicLong();
+    private long activityGeneration;
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean hostStopRequested = new AtomicBoolean(false);
@@ -71,12 +80,36 @@ public final class MainActivity extends Activity {
     private volatile String pendingMainFrameErrorMessage = null;
     private volatile long pendingMainFrameErrorAtMs = 0L;
     private volatile int pageProgress = 0;
+    private volatile long pageLoadGeneration = 0L;
+
+    private static String createHostSessionToken() {
+        byte[] randomBytes = new byte[32];
+        new SecureRandom().nextBytes(randomBytes);
+        return Base64.encodeToString(
+                randomBytes,
+                Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING
+        );
+    }
+
+    private static String ensureHostSessionTokenLocked() {
+        if (hostSessionToken == null) {
+            hostSessionToken = createHostSessionToken();
+        }
+        return hostSessionToken;
+    }
+
+    private static String currentHostSessionToken() {
+        synchronized (HOST_SESSION_LOCK) {
+            return hostSessionToken;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         long startedAt = SystemClock.elapsedRealtime();
         Log.i(TAG, "activity:onCreate begin");
         super.onCreate(savedInstanceState);
+        activityGeneration = HOST_ACTIVITY_GENERATION.incrementAndGet();
         buildLoadingView();
         Log.i(TAG, "activity:loading-view-ready elapsedMs="
                 + (SystemClock.elapsedRealtime() - startedAt));
@@ -161,6 +194,7 @@ public final class MainActivity extends Activity {
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setUserAgentString(settings.getUserAgentString() + " PyChessAndroidHost/1");
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setDatabaseEnabled(false);
@@ -298,6 +332,7 @@ public final class MainActivity extends Activity {
         if (currentView != webView) {
             return;
         }
+        pageLoadGeneration += 1L;
         String startedUrl = url == null ? "" : url;
         long pendingAgeMs = SystemClock.elapsedRealtime() - pendingMainFrameErrorAtMs;
         if (startedUrl.equals(pendingMainFrameErrorUrl)
@@ -356,22 +391,60 @@ public final class MainActivity extends Activity {
             return;
         }
         if (pageLoadError != null) {
-            // Some WebView versions call onPageFinished after a main-frame
-            // error. Do not let that late callback erase the visible failure.
             pageLoaded = false;
             Log.w(TAG, "webview:onPageFinished ignored after main-frame error url="
                     + finishedUrl + " error=" + pageLoadError);
             return;
         }
-        pageLoaded = APP_URL.equals(finishedUrl) || finishedUrl.startsWith(APP_URL);
-        Log.i(TAG, "webview:onPageFinished url=" + finishedUrl
-                + " pageLoaded=" + pageLoaded + " progress=" + pageProgress);
-        if (pageLoaded) {
-            pageLoadError = null;
-            cancelRendererRecoveryTimeout();
-            if (progressBar != null) progressBar.setVisibility(View.GONE);
-            if (statusText != null) statusText.setVisibility(View.GONE);
-            if (retryButton != null) retryButton.setVisibility(View.GONE);
+        if (!APP_URL.equals(finishedUrl)) {
+            pageLoaded = false;
+            Log.w(TAG, "webview:onPageFinished refused session injection for unexpected URL="
+                    + finishedUrl);
+            return;
+        }
+
+        String token = currentHostSessionToken();
+        if (token == null) {
+            pageLoadError = "Android host session token is unavailable";
+            Log.e(TAG, "webview:session-injection failed because host token is unavailable");
+            showWebViewFailure(pageLoadError);
+            return;
+        }
+
+        final long generation = pageLoadGeneration;
+        final String script = "(function(){"
+                + "if (typeof window.__pyChessSetSessionToken !== 'function') return false;"
+                + "return window.__pyChessSetSessionToken(" + JSONObject.quote(token) + ");"
+                + "})()";
+        pageLoaded = false;
+        try {
+            currentView.evaluateJavascript(script, result -> {
+                if (currentView != webView
+                        || generation != pageLoadGeneration
+                        || !finishedUrl.equals(currentPageUrl)
+                        || activityDestroyed) {
+                    return;
+                }
+                if (!"true".equals(result)) {
+                    pageLoadError = "WebView did not accept the Android session token";
+                    Log.e(TAG, "webview:session-injection rejected by page bootstrap");
+                    showWebViewFailure(pageLoadError);
+                    return;
+                }
+                pageLoaded = true;
+                pageLoadError = null;
+                Log.i(TAG, "webview:onPageFinished authenticated page ready url="
+                        + finishedUrl + " progress=" + pageProgress);
+                cancelRendererRecoveryTimeout();
+                if (progressBar != null) progressBar.setVisibility(View.GONE);
+                if (statusText != null) statusText.setVisibility(View.GONE);
+                if (retryButton != null) retryButton.setVisibility(View.GONE);
+            });
+        } catch (Throwable error) {
+            pageLoadError = "WebView session initialization failed: "
+                    + error.getClass().getSimpleName();
+            Log.e(TAG, "webview:session-injection evaluation failed", error);
+            showWebViewFailure(pageLoadError);
         }
     }
 
@@ -619,13 +692,22 @@ public final class MainActivity extends Activity {
     }
 
     private void stopEmbeddedHostAsync() {
-        if (!hostStarted || !Python.isStarted()
-                || !hostStopRequested.compareAndSet(false, true)) return;
+        if (!hostStarted || !hostStopRequested.compareAndSet(false, true)) return;
         Thread shutdownThread = new Thread(() -> {
-            try {
-                Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
-            } catch (Throwable ignored) {
-                // The host may already be stopped while the Activity is shutting down.
+            synchronized (HOST_SESSION_LOCK) {
+                if (activityGeneration != HOST_ACTIVITY_GENERATION.get()) {
+                    Log.i(TAG, "android-host:shutdown skipped; a newer Activity owns the session");
+                    return;
+                }
+                try {
+                    if (Python.isStarted()) {
+                        Python.getInstance().getModule("educational_arrows.android_host").callAttr("stop");
+                    }
+                } catch (Throwable error) {
+                    Log.w(TAG, "android-host:shutdown failed", error);
+                } finally {
+                    hostSessionToken = null;
+                }
             }
         }, "pychess-android-shutdown");
         shutdownThread.setDaemon(true);
@@ -660,7 +742,13 @@ public final class MainActivity extends Activity {
                         + (SystemClock.elapsedRealtime() - importStartedAt));
                 long hostStartedAt = SystemClock.elapsedRealtime();
                 Log.i(TAG, "startup:python-host-start begin");
-                PyObject result = host.callAttr("start", webRoot.getAbsolutePath(), SERVER_PORT);
+                PyObject result;
+                synchronized (HOST_SESSION_LOCK) {
+                    String sessionToken = ensureHostSessionTokenLocked();
+                    result = host.callAttr(
+                            "start", webRoot.getAbsolutePath(), SERVER_PORT, sessionToken
+                    );
+                }
                 Log.i(TAG, "startup:python-host-start complete elapsedMs="
                         + (SystemClock.elapsedRealtime() - hostStartedAt));
                 String localUrl = result.toString();
