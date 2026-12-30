@@ -1,45 +1,43 @@
 "use strict";
 
-(() => {
-  let resolvePyChessSessionReady;
-  const pyChessSessionReady = new Promise(resolve => {
-    resolvePyChessSessionReady = resolve;
-  });
-  let pyChessSessionToken = null;
+let resolvePyChessSessionReady;
+const pyChessSessionReady = new Promise(resolve => {
+  resolvePyChessSessionReady = resolve;
+});
+let pyChessSessionToken = null;
 
-  window.__pyChessSetSessionToken = token => {
-    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-      return false;
-    }
-    if (pyChessSessionToken !== null) {
-      return pyChessSessionToken === token;
-    }
-    pyChessSessionToken = token;
-    resolvePyChessSessionReady(token);
-    return true;
-  };
-
-  async function authenticatedFetch(url, options = {}) {
-    const target = new URL(url, window.location.href);
-    if (
-      target.origin !== window.location.origin ||
-      !target.pathname.startsWith("/api/")
-    ) {
-      throw new TypeError("Authenticated requests are restricted to this app's API");
-    }
-    const token = await pyChessSessionReady;
-    const headers = new Headers(options.headers || {});
-    headers.set("X-PyChess-Token", token);
-    return fetch(target.href, {
-      ...options,
-      headers,
-      credentials: "same-origin",
-      redirect: "error"
-    });
+window.__pyChessSetSessionToken = token => {
+  if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return false;
   }
+  if (pyChessSessionToken !== null) {
+    return pyChessSessionToken === token;
+  }
+  pyChessSessionToken = token;
+  resolvePyChessSessionReady(token);
+  return true;
+};
 
-  window.__pyChessAuthenticatedFetch = authenticatedFetch;
-})();
+async function authenticatedFetch(url, options = {}) {
+  const target = new URL(url, window.location.href);
+  if (
+    target.origin !== window.location.origin ||
+    !target.pathname.startsWith("/api/")
+  ) {
+    throw new TypeError("Authenticated requests are restricted to this app's API");
+  }
+  const token = await pyChessSessionReady;
+  const headers = new Headers(options.headers || {});
+  headers.set("X-PyChess-Token", token);
+  return fetch(target.href, {
+    ...options,
+    headers,
+    credentials: "same-origin",
+    redirect: "error"
+  });
+}
+
+window.__pyChessAuthenticatedFetch = authenticatedFetch;
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const PIECES = {
