@@ -1027,6 +1027,34 @@ def main():
             final_checkmate_ply = page.locator("#game-moves li").last.inner_text()
             assert final_checkmate_ply == "1. g6g7", final_checkmate_ply
             assert "…" not in final_checkmate_ply
+            checkmate_notice = page.locator("#game-notification")
+            checkmate_notice.wait_for(state="visible", timeout=5000)
+            assert page.locator("#game-notification-title").inner_text() == "كش مات!"
+            assert "فاز الأبيض" in page.locator("#game-notification-message").inner_text()
+            notice_geometry = checkmate_notice.evaluate("""notice => {
+              const board = document.querySelector(".board-wrap").getBoundingClientRect();
+              const overlay = notice.getBoundingClientRect();
+              const card = notice.querySelector(".game-notification-card").getBoundingClientRect();
+              return {
+                boardCenterX: board.left + board.width / 2,
+                boardCenterY: board.top + board.height / 2,
+                overlayCenterX: overlay.left + overlay.width / 2,
+                overlayCenterY: overlay.top + overlay.height / 2,
+                cardInsideBoard: card.left >= board.left && card.right <= board.right &&
+                  card.top >= board.top && card.bottom <= board.bottom
+              };
+            }""")
+            assert abs(notice_geometry["boardCenterX"] - notice_geometry["overlayCenterX"]) <= 2, notice_geometry
+            assert abs(notice_geometry["boardCenterY"] - notice_geometry["overlayCenterY"]) <= 2, notice_geometry
+            assert notice_geometry["cardInsideBoard"], notice_geometry
+            evidence["checkmate_notification_centered_on_board"] = notice_geometry
+            evidence["checkmate_notification"] = {
+                "title": page.locator("#game-notification-title").inner_text(),
+                "message": page.locator("#game-notification-message").inner_text(),
+                "dismissible": True,
+            }
+            page.locator("#dismiss-game-notification").click()
+            assert checkmate_notice.is_hidden()
             evidence["checkmate_message"] = page.locator("#status").inner_text()
             evidence["checkmate_terminal_ui_cleanup"] = {
                 "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
@@ -1043,6 +1071,8 @@ def main():
                 timeout=15000,
             )
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
+            assert page.locator("#game-notification").is_hidden(), "A saved terminal game must not repeat its end notification on reload"
+            evidence["terminal_notification_not_repeated_on_reload"] = True
             reloaded_final_ply = page.locator("#game-moves li").last.inner_text()
             assert reloaded_final_ply == "1. g6g7", reloaded_final_ply
             assert "…" not in reloaded_final_ply
@@ -1061,6 +1091,11 @@ def main():
             page.locator("#sq-b6 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-b6").click()
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
+            stalemate_notice = page.locator("#game-notification")
+            stalemate_notice.wait_for(state="visible", timeout=5000)
+            assert page.locator("#game-notification-title").inner_text() == "تعادل!"
+            assert "جمود" in page.locator("#game-notification-message").inner_text()
+            evidence["stalemate_notification"] = page.locator("#game-notification-message").inner_text()
             assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
             assert page.locator("#busy").is_hidden()
@@ -1305,6 +1340,10 @@ def main():
             )
             assert "التكرار الثلاثي" in page.locator("#status").inner_text()
             assert page.locator("#claim-draw").is_hidden()
+            page.locator("#game-notification").wait_for(state="visible", timeout=5000)
+            assert page.locator("#game-notification-title").inner_text() == "تعادل!"
+            assert "التكرار الثلاثي" in page.locator("#game-notification-message").inner_text()
+            evidence["threefold_draw_notification"] = page.locator("#game-notification-message").inner_text()
             evidence["ui_threefold_draw_claim"] = {
                 "history_plies": len(repetition_history),
                 "claim_accepted": True,
@@ -1353,6 +1392,10 @@ def main():
                 timeout=15000,
             )
             assert "الخمسين نقلة" in page.locator("#status").inner_text()
+            page.locator("#game-notification").wait_for(state="visible", timeout=5000)
+            assert page.locator("#game-notification-title").inner_text() == "تعادل!"
+            assert "الخمسين نقلة" in page.locator("#game-notification-message").inner_text()
+            evidence["fifty_move_draw_notification"] = page.locator("#game-notification-message").inner_text()
             evidence["ui_fifty_move_claim_by_announced_move"] = {
                 "announced_move": "d2d3",
                 "claim_accepted": True,
@@ -1390,6 +1433,10 @@ def main():
                 timeout=15000,
             )
             assert "وضعية ميتة" in page.locator("#status").inner_text()
+            page.locator("#game-notification").wait_for(state="visible", timeout=5000)
+            assert page.locator("#game-notification-title").inner_text() == "تعادل!"
+            assert "وضعية ميتة" in page.locator("#game-notification-message").inner_text()
+            evidence["dead_position_draw_notification"] = page.locator("#game-notification-message").inner_text()
             evidence["ui_dead_position_no_engine_reply"] = True
 
             # Verify opponent-level choice is independent from educational depth.

@@ -10,6 +10,7 @@ on:
       - feat/opponent-levels-undo-2026-12-11
       - research/engine-ab-baseline-2026-12-14
       - feature/search-depth-8-2026-12-14
+      - feature/game-end-notifications-2026-12-14
   pull_request:
     branches:
       - main
@@ -17,6 +18,7 @@ on:
       - feat/opponent-levels-undo-2026-12-11
       - fix/stale-claim-process-reaping-2026-12-11
       - hardening-http-admission-and-storage-2026-12-12
+      - feature/search-depth-8-2026-12-14
   workflow_dispatch:
 
 permissions:

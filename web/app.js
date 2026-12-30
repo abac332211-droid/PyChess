@@ -48,6 +48,7 @@ const arrowsEl = $("arrows");
 const arrowLayer = $("arrow-layer");
 const bestMoveLayer = $("best-move-layer");
 const promotionDialog = $("promotion-picker");
+let gameNotificationTimer = null;
 
 const GAME_STORAGE_KEY = "pychess.game.v2";
 const LEGACY_GAME_STORAGE_KEY = "pychess.game.v1";
@@ -1207,6 +1208,7 @@ async function playMove(uci) {
     if (result.engineMove) {
       state.lastMove = {from: result.engineMove.slice(0, 2), to: result.engineMove.slice(2, 4)};
     }
+    if (state.gameStatus) showGameEndNotification(state.gameStatus, state.fen);
     if (result.message) {
       $("status").textContent = result.message;
     } else if (result.engineMove) {
@@ -1279,6 +1281,7 @@ async function undoLastTurn() {
     state.history = result.history;
     state.gameStatus = result.status || null;
     state.gameClaim = null;
+    hideGameEndNotification();
     state.claimOptions = Array.isArray(result.claimOptions) ? result.claimOptions : [];
     const lastUci = state.history.length ? state.history[state.history.length - 1] : null;
     state.lastMove = lastUci
@@ -1309,6 +1312,65 @@ async function undoLastTurn() {
   }
 }
 
+
+function hideGameEndNotification() {
+  const notification = $("game-notification");
+  if (gameNotificationTimer !== null) {
+    window.clearTimeout(gameNotificationTimer);
+    gameNotificationTimer = null;
+  }
+  if (!notification) return;
+  notification.hidden = true;
+  notification.classList.remove("is-visible", "is-checkmate", "is-draw");
+}
+
+function showGameEndNotification(status, fen) {
+  const notification = $("game-notification");
+  const title = $("game-notification-title");
+  const message = $("game-notification-message");
+  const icon = $("game-notification-icon");
+  if (!notification || !title || !message || !icon) return;
+
+  let kind = "draw";
+  let heading = "تعادل!";
+  let details = null;
+  if (status === "checkmate") {
+    kind = "checkmate";
+    heading = "كش مات!";
+    const sideToMove = typeof fen === "string" ? fen.trim().split(/\s+/)[1] : null;
+    const winner = sideToMove === "w" ? "الأسود" : sideToMove === "b" ? "الأبيض" : null;
+    details = winner ? "فاز " + winner + "." : "انتهت المباراة بكش مات.";
+  } else {
+    const drawMessages = {
+      stalemate: "جمود: لا توجد نقلة قانونية والملك ليس في كش.",
+      dead_position: "الوضعية ميتة ولا يمكن لأي طرف فرض كش مات.",
+      fivefold_repetition: "تكررت الوضعية خمس مرات.",
+      seventyfive_moves: "اكتملت قاعدة الخمس والسبعين نقلة دون أخذ أو تحريك بيدق.",
+      threefold_repetition: "قُبلت مطالبة التعادل بالتكرار الثلاثي.",
+      fifty_moves: "قُبلت مطالبة التعادل بقاعدة الخمسين نقلة.",
+      draw_claimed_by_engine: "طالب المحرك بالتعادل وفق قواعد المباراة."
+    };
+    details = drawMessages[status] || null;
+  }
+  if (!details) return;
+
+  title.textContent = heading;
+  message.textContent = details;
+  icon.textContent = kind === "checkmate" ? "♚" : "½";
+  notification.classList.remove("is-visible", "is-checkmate", "is-draw");
+  notification.classList.add(kind === "checkmate" ? "is-checkmate" : "is-draw");
+  notification.hidden = false;
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(() => {
+      if (!notification.hidden) notification.classList.add("is-visible");
+    });
+  } else {
+    notification.classList.add("is-visible");
+  }
+
+  if (gameNotificationTimer !== null) window.clearTimeout(gameNotificationTimer);
+  gameNotificationTimer = window.setTimeout(hideGameEndNotification, 8000);
+}
 
 function terminalStatusText(status) {
   const labels = {
@@ -1475,6 +1537,7 @@ async function claimDraw() {
     state.gameStatus = result.status;
     state.gameStartFen = result.startFen || startFenAtStart;
     state.gameClaim = {claim: result.claim || claim, move: result.announcedMove || (move || null)};
+    showGameEndNotification(result.status, result.fen || state.fen);
     state.claimOptions = [];
     renderClaimOptions([]);
     setPieceAnalysisInactive("انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط.");
@@ -1524,6 +1587,7 @@ function setMode(mode) {
 }
 function resetBoard() {
   cancelActiveRequest();
+  hideGameEndNotification();
   if (promotionDialog && promotionDialog.open) promotionDialog.close();
   state.fen = START_FEN;
   state.gameStartFen = START_FEN;
@@ -1570,6 +1634,7 @@ $("opponent-level").addEventListener("change", () => {
   persistGameState();
 });
 $("claim-draw").addEventListener("click", claimDraw);
+$("dismiss-game-notification").addEventListener("click", hideGameEndNotification);
 $("best-move-button").addEventListener("click", analyzeBestMove);
 $("depth").addEventListener("change", () => {
   if (state.bestMoveBusy) cancelActiveRequest();
@@ -1581,6 +1646,7 @@ $("depth").addEventListener("change", () => {
 if (new URLSearchParams(window.location.search).get("test") === "1") {
   window.__PYCHESS_TEST__ = Object.freeze({
     setPosition(fen, mode = "teach") {
+      hideGameEndNotification();
       // Prime a self-contained test position before setMode(). The play-mode
       // guard requires a verified history array, even when this is a fresh
       // synthetic test position with no prior plies.
@@ -1596,6 +1662,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       setMode(mode);
     },
     setGameHistory(fen, history, mode = "play", startFen = START_FEN) {
+      hideGameEndNotification();
       // Seed the requested history before setMode() applies the same play
       // eligibility guard used by the real UI.
       state.fen = fen;
