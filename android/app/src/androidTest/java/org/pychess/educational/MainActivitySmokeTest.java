@@ -784,6 +784,8 @@ public final class MainActivitySmokeTest {
                             int progressIndex = container.indexOfChild(progress);
                             boolean statusVisible = status.getVisibility() == View.VISIBLE;
                             boolean progressVisible = progress.getVisibility() == View.VISIBLE;
+                            boolean statusClickable = status.isClickable();
+                            boolean progressClickable = progress.isClickable();
                             boolean statusAbove = statusIndex > replacementIndex;
                             boolean progressAbove = progressIndex > replacementIndex;
                             boolean restartMessage = status instanceof TextView
@@ -795,6 +797,8 @@ public final class MainActivitySmokeTest {
                                     && progressVisible
                                     && statusAbove
                                     && progressAbove
+                                    && !statusClickable
+                                    && !progressClickable
                                     && restartMessage
                             );
                             state.set(
@@ -802,6 +806,8 @@ public final class MainActivitySmokeTest {
                                     + ", progressVisible=" + progressVisible
                                     + ", statusAboveWebView=" + statusAbove
                                     + ", progressAboveWebView=" + progressAbove
+                                    + ", statusClickable=" + statusClickable
+                                    + ", progressClickable=" + progressClickable
                                     + ", restartMessage=" + restartMessage
                                     + ", childIndices=[status:" + statusIndex
                                     + ", progress:" + progressIndex
