@@ -520,7 +520,7 @@ public final class MainActivitySmokeTest {
             startEmbeddedHostForRetry(activity);
             String restartedHealth = probeLocalHealthEndpoint();
             assertTrue("Embedded host did not become healthy after restart",
-                restartedHealth.contains("\\"ok\\": true"));
+                restartedHealth.contains("\"ok\": true"));
 
             scenario.onActivity(currentActivity -> {
                 Button retry = findRetryButton(currentActivity.getWindow().getDecorView());
