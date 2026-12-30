@@ -1,14 +1,14 @@
 ## Current verified state — 30 December 2026
 
-PR #88 is merged into `main` at `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. The exact PR head was `f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`; its tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` is identical to the current `main` tree.
+PR #88 was merged as `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. Its exact tested head was `f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`, with tested tree `d68e46cdd189662901c43619e4b7ab0e08d8710f`. That tree was the complete `main` tree at the time of the PR #88 merge, not the current complete tree.
 
-The PR #88 change records main-frame failure URLs, prevents late `onPageFinished` callbacks from clearing a failure, supports retrying the same failed URL, and isolates replaced WebViews/renderer recovery. The exact PR head passed all four required checks:
+The PR #88 change records main-frame failure URLs, prevents late `onPageFinished` callbacks from clearing a failure, supports retrying the same failed URL, and isolates replaced WebViews/renderer recovery. Android workflow run [52688113048](https://github.com/abac332211-droid/PyChess/actions/runs/52688113048) completed successfully on the exact PR head (`run_attempt=1`); its Android Instrumentation step passed. The exact PR head passed all four required checks:
 - Python 3.11 — success.
 - Python 3.12 — success.
 - Browser integration and evidence (Python 3.12) — success.
 - Build PyChess APK and test on Android emulator — success; the Android Instrumentation job completed successfully.
 
-These results are PR-head Check Runs. They must not be described as Check Runs attached directly to the final merge commit; the current merge commit has no direct Check Runs. The matching tree SHA establishes that the tested source tree is the tree now on `main`.
+These results are PR-head Check Runs, not Check Runs attached directly to the PR #88 merge commit. PRs #89 and #90 subsequently advanced `main` to `454b39ed7df7a2825b2877826b0d5ec0ec356c8e` (tree `0cf89d26f99fd3c0c0bbc87919c8d2b5d5b9a2be`). Their changed-file lists contain no paths under `android/`; therefore the Android source paths in current `main` remain unchanged from the PR #88 tested tree. Do not claim that the complete current repository tree equals the PR #88 tree.
 
 This closes the previously identified WebView failure-UI defect for the tested source tree. It does not prove compatibility on every physical Android device, a release-signed stable APK, or recovery from every possible non-cooperative embedded UCI worker. Those remain separate release gates.
 
