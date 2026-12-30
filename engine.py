@@ -29,7 +29,7 @@ def run_perft():
 
 
 def run_verify(allow_partial=False):
-    print("=" * 60 + "\nVerify: Tapered Eval (18 FENs) + Forward/Backward Zobrist\n" + "=" * 60)
+    print("=" * 60 + f"\nVerify: Tapered Eval ({len(VERIFY_FENS)} FENs) + Forward/Backward Zobrist\n" + "=" * 60)
     executed = passed = failed = skipped = 0
     for i, fen in enumerate(VERIFY_FENS, 1):
         ok, data = verify_tapered_eval(Position, fen)
@@ -79,7 +79,10 @@ def run_verify(allow_partial=False):
     if skipped > 0 and not allow_partial:
         print("Verify STATUS: INCOMPLETE (missing dependency; re-run with --partial)")
         return False
-    print("Verify STATUS: " + ("PARTIAL" if skipped > 0 else "PASS (18/18 eval + Zobrist)"))
+    if skipped > 0:
+        print(f"Verify STATUS: PARTIAL (eval passed={passed}/{len(VERIFY_FENS)}, executed={executed}, skipped={skipped}; Zobrist checks={zob_checks})")
+    else:
+        print(f"Verify STATUS: PASS (eval passed={passed}/{len(VERIFY_FENS)}, executed={executed}, failed={failed}, skipped={skipped}; Zobrist checks={zob_checks})")
     return True
 
 
