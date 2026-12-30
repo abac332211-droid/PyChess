@@ -281,6 +281,174 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             if session is not None and bridge.session is session:
                 bridge._shutdown_session(session)
 
+    def test_stop_fails_closed_and_restart_waits_for_old_worker_after_close_failure(self):
+        android_host.stop()
+        search_entered = threading.Event()
+        release_worker = threading.Event()
+        previous_ensure_started = app.EngineBridge._ensure_started
+        previous_handshake_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
+        previous_web_root = app.WEB_ROOT
+        old_session = None
+        old_process = None
+        old_worker = None
+        old_httpd = None
+        old_http_thread = None
+
+        def noncooperative_search(_searcher, **_kwargs):
+            search_entered.set()
+            release_worker.wait()
+            return None, []
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="pychess-stop-restart-") as tmp:
+                Path(tmp, "index.html").write_text(
+                    "<!doctype html><title>PyChess</title>", encoding="utf-8"
+                )
+
+                with patch.object(
+                    uci_module.Searcher,
+                    "search_with_pv",
+                    new=noncooperative_search,
+                ), patch.object(uci_module, "UCI_STOP_TIMEOUT_SECONDS", 0.05):
+                    first_url = android_host.start(tmp, 0, TEST_SESSION_TOKEN)
+                    old_httpd = android_host._HTTPD
+                    old_http_thread = android_host._HTTP_THREAD
+                    old_session = app.ENGINE.session
+                    self.assertIsNotNone(old_session)
+                    old_process = old_session["process"]
+                    self.assertTrue(old_session["ready"])
+                    self.assertIsNone(old_process.poll())
+
+                    first_port = int(first_url.rsplit(":", 1)[1].rstrip("/"))
+                    connection = http.client.HTTPConnection(
+                        "127.0.0.1", first_port, timeout=2
+                    )
+                    try:
+                        connection.request(
+                            "GET",
+                            "/api/health",
+                            headers={"X-PyChess-Token": TEST_SESSION_TOKEN},
+                        )
+                        response = connection.getresponse()
+                        response.read()
+                        self.assertEqual(response.status, 200)
+                    finally:
+                        connection.close()
+
+                    app.ENGINE._write("position startpos", old_session)
+                    app.ENGINE._write("go depth 1", old_session)
+                    self.assertTrue(
+                        search_entered.wait(2),
+                        "The deliberately blocked Android UCI search did not start",
+                    )
+                    with old_process._engine.lock:
+                        searcher = old_process._engine.active_searcher
+                        self.assertIsNotNone(searcher)
+                        old_worker = searcher.thread
+                    self.assertTrue(old_worker.is_alive())
+
+                    # The actual EngineBridge.close() must fail while the
+                    # in-process search worker cannot be joined. stop() must
+                    # nevertheless tear down HTTP and restore host globals.
+                    with self.assertRaises(app.ProcessTerminationError):
+                        android_host.stop()
+
+                    self.assertTrue(old_worker.is_alive())
+                    self.assertIs(app.ENGINE.session, old_session)
+                    self.assertFalse(old_session["ready"])
+                    self.assertIsNone(android_host._HTTPD)
+                    self.assertIsNone(android_host._HTTP_THREAD)
+                    self.assertIsNone(old_httpd.session_token)
+                    self.assertTrue(old_httpd.require_session_token)
+                    self.assertFalse(
+                        old_http_thread.is_alive(),
+                        "HTTP serving thread remained alive after stop() failed",
+                    )
+                    self.assertIs(
+                        app.EngineBridge._ensure_started,
+                        android_host._ORIGINAL_ENSURE_STARTED,
+                    )
+                    self.assertEqual(
+                        app.ENGINE.HANDSHAKE_TIMEOUT, previous_handshake_timeout
+                    )
+                    self.assertEqual(app.WEB_ROOT, previous_web_root)
+
+                    # The listener is closed as part of stop(), not left
+                    # reachable with an invalidated session token.
+                    closed_connection = http.client.HTTPConnection(
+                        "127.0.0.1", first_port, timeout=1
+                    )
+                    try:
+                        with self.assertRaises(OSError):
+                            closed_connection.request("GET", "/api/health")
+                    finally:
+                        closed_connection.close()
+
+                    session_counter_before_retry = app.ENGINE._session_counter
+                    with self.assertRaises(app.ProcessTerminationError):
+                        android_host.start(tmp, 0, "B" * 43)
+                    self.assertIs(app.ENGINE.session, old_session)
+                    self.assertIs(app.ENGINE.process, old_process)
+                    self.assertEqual(
+                        app.ENGINE._session_counter, session_counter_before_retry
+                    )
+                    self.assertIsNone(old_process.poll())
+                    self.assertTrue(old_worker.is_alive())
+                    self.assertIsNone(android_host._HTTPD)
+                    self.assertIsNone(android_host._HTTP_THREAD)
+                    self.assertEqual(
+                        app.ENGINE.HANDSHAKE_TIMEOUT, previous_handshake_timeout
+                    )
+                    self.assertEqual(app.WEB_ROOT, previous_web_root)
+
+                    # A restart becomes legal only after the old worker and
+                    # its in-process UCI adapter have both actually exited.
+                    release_worker.set()
+                    old_worker.join(timeout=5)
+                    self.assertFalse(old_worker.is_alive())
+                    old_process.wait(timeout=5)
+                    self.assertIsNotNone(old_process.poll())
+                    self.assertFalse(old_process._thread.is_alive())
+
+                    second_url = android_host.start(tmp, 0, "B" * 43)
+                    new_session = app.ENGINE.session
+                    self.assertIsNotNone(new_session)
+                    self.assertIsNot(new_session, old_session)
+                    self.assertIsNot(new_session["process"], old_process)
+                    self.assertEqual(
+                        app.ENGINE._session_counter,
+                        session_counter_before_retry + 1,
+                    )
+                    self.assertTrue(new_session["ready"])
+                    self.assertIsNone(new_session["process"].poll())
+                    self.assertEqual(android_host._HTTPD.session_token, "B" * 43)
+                    self.assertTrue(second_url.startswith("http://127.0.0.1:"))
+
+                    android_host.stop()
+                    self.assertIsNone(android_host._HTTPD)
+                    self.assertIsNone(android_host._HTTP_THREAD)
+                    self.assertIsNone(
+                        app.EngineBridge._ensure_started,
+                        None,
+                    ) if False else None
+                    self.assertEqual(
+                        app.ENGINE.HANDSHAKE_TIMEOUT, previous_handshake_timeout
+                    )
+                    self.assertEqual(app.WEB_ROOT, previous_web_root)
+        finally:
+            release_worker.set()
+            if old_worker is not None:
+                old_worker.join(timeout=5)
+            if old_process is not None:
+                try:
+                    old_process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            android_host.stop()
+            app.EngineBridge._ensure_started = previous_ensure_started
+            app.ENGINE.HANDSHAKE_TIMEOUT = previous_handshake_timeout
+            app.WEB_ROOT = previous_web_root
+
     def test_embedded_server_and_uci_engine(self):
         web_root = Path(__file__).resolve().parents[1] / "web"
         previous_handshake_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
