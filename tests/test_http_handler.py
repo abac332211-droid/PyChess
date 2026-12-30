@@ -599,15 +599,20 @@ class TestHttpHandler(unittest.TestCase):
                 self.assertIn("آخر عمق مكتمل هو 0", result["warning"])
 
     def test_best_move_accepts_only_explicit_root_syzygy_depth_zero(self):
+        single_move_fen = "k7/8/8/Q7/8/1K6/8/8 b - - 0 1"
+        position = app.Position(single_move_fen, strict_fen=True)
+        legal_uci = [app.move_to_uci(move) for move in position.legal_moves()]
+        self.assertEqual(legal_uci, ["a8b8"])
+        self.assertIsNotNone(uci_to_move(position, "a8b8"))
         tablebase_info = {
             "depth": 0,
-            "score": {"kind": "cp", "value": 25},
-            "pv": ["e2e4"],
+            "score": {"kind": "cp", "value": -25},
+            "pv": ["a8b8"],
             "multipv": 1,
             "source": "syzygy_root",
         }
         fake_search = {
-            "bestmove": "e2e4",
+            "bestmove": "a8b8",
             "info": tablebase_info,
             "infos": {1: tablebase_info},
             "nodes": None,
@@ -615,16 +620,16 @@ class TestHttpHandler(unittest.TestCase):
             "elapsedMs": 1,
             "stopReason": "depth_zero_result",
         }
-        with patch.object(app, "MAX_BEST_MOVE_COMPARISON_LINES", 1):
-            with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
-                status, _, body = self.request(
-                    "POST", "/api/best-move",
-                    {"fen": app.START_FEN, "depth": 2},
-                )
+        with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search) as mock_search:
+            status, _, body = self.request(
+                "POST", "/api/best-move",
+                {"fen": single_move_fen, "depth": 2},
+            )
+        self.assertEqual(mock_search.call_args.kwargs["multipv"], 1)
         self.assertEqual(status, 200, body.decode("utf-8"))
         result = json.loads(body)
         self.assertFalse(result.get("noRecommendation", False), result)
-        self.assertEqual(result["bestMove"], "e2e4")
+        self.assertEqual(result["bestMove"], "a8b8")
         self.assertEqual(result["depth"], 0)
         self.assertFalse(result["depthReached"])
         self.assertEqual(result["source"], "Syzygy tablebase")

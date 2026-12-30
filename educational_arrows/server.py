@@ -1962,6 +1962,10 @@ def best_move_payload(payload: dict) -> dict:
         }
 
     claim_options = pos.draw_claim_options()
+    # A position with one legal root move naturally uses MultiPV=1 and permits
+    # Syzygy root probing. Multi-line comparisons deliberately bypass root
+    # probing (Searcher gates it on multipv == 1); leaf WDL probing remains
+    # active inside the search for eligible child positions.
     requested_lines = min(MAX_BEST_MOVE_COMPARISON_LINES, len(legal_moves))
     search = ENGINE.best_move_analysis(
         pos.to_fen(), depth=depth, client_id=client_id,
