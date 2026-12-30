@@ -1,8 +1,10 @@
 "use strict";
 
+const pyChessNativeHost = navigator.userAgent.includes("PyChessAndroidHost/1");
 let resolvePyChessSessionReady;
 const pyChessSessionReady = new Promise(resolve => {
   resolvePyChessSessionReady = resolve;
+  if (!pyChessNativeHost) resolve(null);
 });
 let pyChessSessionToken = null;
 
@@ -28,7 +30,7 @@ async function authenticatedFetch(url, options = {}) {
   }
   const token = await pyChessSessionReady;
   const headers = new Headers(options.headers || {});
-  headers.set("X-PyChess-Token", token);
+  if (token !== null) headers.set("X-PyChess-Token", token);
   return fetch(target.href, {
     ...options,
     headers,

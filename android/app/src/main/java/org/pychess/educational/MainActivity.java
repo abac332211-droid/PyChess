@@ -194,6 +194,7 @@ public final class MainActivity extends Activity {
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setUserAgentString(settings.getUserAgentString() + " PyChessAndroidHost/1");
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setDatabaseEnabled(false);
