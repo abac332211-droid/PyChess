@@ -38,6 +38,7 @@ import java.security.SecureRandom;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class MainActivity extends Activity {
     private static final String TAG = "PyChessStartup";
@@ -50,7 +51,7 @@ public final class MainActivity extends Activity {
     private static final Object WEB_ASSET_COPY_LOCK = new Object();
     private static final Object HOST_SESSION_LOCK = new Object();
     private static String hostSessionToken;
-    private static long latestActivityGeneration;
+    private static final AtomicLong HOST_ACTIVITY_GENERATION = new AtomicLong();
     private long activityGeneration;
     private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -108,9 +109,7 @@ public final class MainActivity extends Activity {
         long startedAt = SystemClock.elapsedRealtime();
         Log.i(TAG, "activity:onCreate begin");
         super.onCreate(savedInstanceState);
-        synchronized (HOST_SESSION_LOCK) {
-            activityGeneration = ++latestActivityGeneration;
-        }
+        activityGeneration = HOST_ACTIVITY_GENERATION.incrementAndGet();
         buildLoadingView();
         Log.i(TAG, "activity:loading-view-ready elapsedMs="
                 + (SystemClock.elapsedRealtime() - startedAt));
@@ -695,7 +694,7 @@ public final class MainActivity extends Activity {
         if (!hostStarted || !hostStopRequested.compareAndSet(false, true)) return;
         Thread shutdownThread = new Thread(() -> {
             synchronized (HOST_SESSION_LOCK) {
-                if (activityGeneration != latestActivityGeneration) {
+                if (activityGeneration != HOST_ACTIVITY_GENERATION.get()) {
                     Log.i(TAG, "android-host:shutdown skipped; a newer Activity owns the session");
                     return;
                 }
