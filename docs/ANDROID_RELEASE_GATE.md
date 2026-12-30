@@ -1,18 +1,29 @@
 ## Current verified state — 30 December 2026
 
-PR #88 is merged into `main` at `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. The exact PR head was `f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`; its tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` is identical to the current `main` tree.
+`main` is at commit `53fb49728cefa907a86299952dbad90ae2986855`, tree `b9f5c1f59ba028eedd4d9906160cf81ddb57977e`. The complete current tree is the tree tested at PR #93's exact head `ed109d9c94aaeebefc490c52042fe0d776a22b1d`; it is not the earlier PR #88 tree.
 
-The PR #88 change records main-frame failure URLs, prevents late `onPageFinished` callbacks from clearing a failure, supports retrying the same failed URL, and isolates replaced WebViews/renderer recovery. The exact PR head passed all four required checks:
-- Python 3.11 — success.
-- Python 3.12 — success.
-- Browser integration and evidence (Python 3.12) — success.
-- Build PyChess APK and test on Android emulator — success; the Android Instrumentation job completed successfully.
+PR #88 introduced main-frame failure reporting, stale `onPageFinished` callback protection, same-URL retry, and bounded WebView renderer recovery. Its tested tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` is historical. PRs #92 and #93 subsequently changed Android source and tests, so the old statement that the complete current `main` tree equals the PR #88 tree is superseded.
 
-These results are PR-head Check Runs. They must not be described as Check Runs attached directly to the final merge commit; the current merge commit has no direct Check Runs. The matching tree SHA establishes that the tested source tree is the tree now on `main`.
+PR #92 merged as `2ddcb996d50e5b68df445d9b60c64e0e7587829d` from tested head `76c3f02c47b67531ef40e7a6341d87a9c3fad13e`. It adds a per-process session token for Android loopback API routes, denies unauthenticated API access, gates WebView API requests until token injection, restricts the authenticated fetch helper to same-origin `/api/` requests, and protects host lifecycle ownership from stale Activities. Its Python/browser run [52747751476](https://github.com/abac332211-droid/PyChess/actions/runs/52747751476) and Android run [52747751547](https://github.com/abac332211-droid/PyChess/actions/runs/52747751547) succeeded on that exact PR head.
 
-This closes the previously identified WebView failure-UI defect for the tested source tree. It does not prove compatibility on every physical Android device, a release-signed stable APK, or recovery from every possible non-cooperative embedded UCI worker. Those remain separate release gates.
+PR #93 merged as `53fb49728cefa907a86299952dbad90ae2986855` from tested head `ed109d9c94aaeebefc490c52042fe0d776a22b1d`. Its tree `b9f5c1f59ba028eedd4d9906160cf81ddb57977e` matches the current complete `main` tree. PR #93 keeps renderer-recovery status/progress overlays above the replacement WebView, adds actual Syzygy fixture coverage for root and MultiPV/leaf paths, and restores/validates human and engine draw-claim lifecycle behavior. AND-STOP-01 remained outside scope.
 
-The historical 14 December and earlier failure records below are retained as chronology; their statements that the WebView fix or exact-source-tree emulator test were still pending are superseded by this dated section.
+The exact PR #93 head passed the four required checks. The Python/browser workflow is [run 52769242853](https://github.com/abac332211-droid/PyChess/actions/runs/52769242853); the Android workflow is [run 52769242797](https://github.com/abac332211-droid/PyChess/actions/runs/52769242797). Android run 52769242797 passed on attempt 2 and its instrumentation result was `OK (1 test)`. Attempt 1 failed before instrumentation: its log records repeated `adb: device offline`, then `Can't find service: package` during APK installation. The failed attempt is an emulator/service startup failure; it is not evidence of an app-level regression.
+
+The current instrumentation checks renderer-recovery feedback visibility, z-order above the replacement WebView, and non-clickability of the status/progress views. It does not dispatch a real touch gesture, so it does not prove non-interception of actual taps. This remains emulator evidence only, not physical-device validation.
+
+The PR #88 exact-head checks remain evidence for that historical PR head only. PR #93's matching tested tree, rather than the old PR #88 tree, is the current source-tree evidence. None of these results proves compatibility on every physical Android device, a release-signed stable APK, or recovery from every possible non-cooperative embedded UCI worker; those remain separate release gates.
+
+
+## Artifact provenance — PR #93 exact tested head
+
+The following artifacts belong to Android run [52769242797](https://github.com/abac332211-droid/PyChess/actions/runs/52769242797) and Browser/Python run [52769242853](https://github.com/abac332211-droid/PyChess/actions/runs/52769242853), both for tested head `ed109d9c94aaeebefc490c52042fe0d776a22b1d`.
+
+- Browser evidence archive: artifact ID `18248623908`; size 1,207,950 bytes; GitHub artifact SHA-256 `3d5509a6989310a929e93362b5ca433d971a5d58b5caf71a72563fc1fbf62e06`. The retained inspection report records a valid ZIP with 15 entries and matching hashes for the four entries listed in `SHA256SUMS`.
+- Final Android instrumentation reports: artifact ID `18254625392`; size 1,368 bytes; GitHub artifact SHA-256 `c7f8f20f601680b1a4cb59c261ebe24dc586fcc9efb90af52b59317cb867a8d0`. The retained inspection report records valid ZIP contents, `instrumentation.log` and `runner.log`, both ending in `OK (1 test)`. This is the final attempt-2 report, not the earlier attempt-1 report artifact.
+- Installable debug APK artifact archive: artifact ID `18252972241`; size 31,693,544 bytes; GitHub artifact SHA-256 `3fd2bc907a4c24d5cacdac3fb41ffa1b58e39df4d1ddc89a27ec4291e2056cf4`. This digest identifies the uploaded artifact ZIP, not the APK file extracted from it.
+
+The artifact IDs, sizes, digests, run associations and non-expired status were rechecked against GitHub Actions artifact metadata. The retained inspection report additionally records local archive integrity checks for the Browser and Android-report ZIPs. **The APK itself was not downloaded and independently re-hashed in that inspection; its internal APK SHA-256 and any internal `SHA256SUMS.txt` match remain NOT TESTED.** Do not present the artifact ZIP digest as the APK digest. All three artifacts are historical evidence for PR #93's tested head, not artifacts produced by this documentation PR.
 
 ---
 

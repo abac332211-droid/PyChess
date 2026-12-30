@@ -1,14 +1,20 @@
 # Current verified state — 30 December 2026
 
-This dated snapshot supersedes the historical "current state" statements below; the dated 15 December record is retained as historical evidence and has not been rewritten.
+This dated snapshot supersedes the historical "current state" statements below. Earlier dated records are retained as history and are not rewritten.
 
-- Current `main` commit: `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`.
-- Current `main` tree: `d68e46cdd189662901c43619e4b7ab0e08d8710f`.
-- Ruleset `30610450`: Active for `refs/heads/main`; pull request, four required checks, branch-up-to-date, resolved review conversations, no force-push/deletion, squash-only; zero required human approvals; no bypass actors.
-- PR #88 (`f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`) merged at 2026-12-30 06:07:30 UTC as `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. Its tested tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` matches the current `main` tree.
-- The exact PR #88 head has successful check runs: Python 3.11, Python 3.12, Browser integration/evidence, and Android APK/emulator instrumentation. These are checks on the PR head, not Check Runs attached to the final merge commit.
-- WebView main-frame failure handling and bounded renderer recovery are merged; they are not current open defects. Physical-device compatibility and release signing remain separate release gates.
-- The verify command's evaluation corpus contains 22 FENs. PR #89 is merged; the stale fixed 18/18 output has been replaced with counts derived from the actual evaluation corpus and execution results.
+- Current `main` commit: `53fb49728cefa907a86299952dbad90ae2986855`.
+- Current `main` tree: `b9f5c1f59ba028eedd4d9906160cf81ddb57977e`.
+- Ruleset `30610450`: active on `refs/heads/main`; pull request required, four strict required checks, branch must be up to date, review conversations must be resolved, deletion and force-push prohibited, squash-only, zero required human approvals, no bypass actors.
+- PR #88 merged as `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba` from tested head `f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`; its tested tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` is historical and is not the current complete repository tree.
+- PR #89 merged as `0d3f57840d1269683713c0ee451727319201617b`; PR #90 merged as `454b39ed7df7a2825b2877826b0d5ec0ec356c8e`. Their history remains recorded below and their Android-path scope predates PR #92 and #93.
+- PR #92 merged as `2ddcb996d50e5b68df445d9b60c64e0e7587829d` from tested head `76c3f02c47b67531ef40e7a6341d87a9c3fad13e`. It added per-process Android loopback API session authentication and stale-Activity/session-lifecycle protection. Its Python/browser run `52747751476` and Android emulator run `52747751547` succeeded on that PR head.
+- PR #93 merged as `53fb49728cefa907a86299952dbad90ae2986855` from tested head `ed109d9c94aaeebefc490c52042fe0d776a22b1d`. The tested head tree `b9f5c1f59ba028eedd4d9906160cf81ddb57977e` is identical to the current `main` tree.
+- PR #93's exact tested head passed the four required checks: Python 3.11, Python 3.12, Browser integration/evidence, and Android APK/emulator instrumentation. Runs: [Python/browser 52769242853](https://github.com/abac332211-droid/PyChess/actions/runs/52769242853) and [Android 52769242797](https://github.com/abac332211-droid/PyChess/actions/runs/52769242797).
+- Android run `52769242797` passed on `run_attempt=2` with AndroidJUnitRunner result `OK (1 test)`. Attempt 1 failed before instrumentation because ADB repeatedly reported `device offline`, followed by `Can't find service: package` during APK installation. This is recorded as an emulator/service startup failure, not as an application test failure.
+- The PR #93 renderer-overlay assertion checks visibility, stacking above the replacement WebView, and `isClickable=false`. It does not dispatch a touch event and therefore does not prove by itself that real taps are never intercepted. The evidence is from an emulator, not a physical Android device.
+- **AND-STOP-01 remains HOLD.** PR #93 did not change `educational_arrows/android_host.py` or `tests/test_android_embedded_host.py`; PR #92's session revocation, startup/shutdown serialization, and stale-Activity protections remain in the integrated base.
+- A stable Android release remains blocked on physical-device validation, human source review, acceptance or closure of remaining engine limitations, documented distribution rights/license obligations, and separately authorized release signing/publication.
+- PR #93 artifact provenance is recorded in `docs/ANDROID_RELEASE_GATE.md` and `docs/RELEASE_ACCEPTANCE.md`: Browser evidence artifact `18248623908`, final Android reports artifact `18254625392`, and debug APK artifact archive `18252972241`, with their GitHub SHA-256 digests. These are PR #93 historical artifacts; the APK's internal checksum remains NOT TESTED.
 - Depth distinction: educational analysis selector is 2–8 (default 3); server accepts 1–8 (default 3); live-play opponent levels 1–5 use independent fixed profiles with search depths 2, 3, 3, 4, and 5. README's 2–5 statement refers to play-mode depth, not the educational analysis selector.
 
 # PyChess — خطة التطوير الهندسية | ديسمبر 2026
