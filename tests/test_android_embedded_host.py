@@ -427,10 +427,10 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     android_host.stop()
                     self.assertIsNone(android_host._HTTPD)
                     self.assertIsNone(android_host._HTTP_THREAD)
-                    self.assertIsNone(
+                    self.assertIs(
                         app.EngineBridge._ensure_started,
-                        None,
-                    ) if False else None
+                        android_host._ORIGINAL_ENSURE_STARTED,
+                    )
                     self.assertEqual(
                         app.ENGINE.HANDSHAKE_TIMEOUT, previous_handshake_timeout
                     )
