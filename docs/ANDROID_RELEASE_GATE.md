@@ -15,6 +15,16 @@ The current instrumentation checks renderer-recovery feedback visibility, z-orde
 The PR #88 exact-head checks remain evidence for that historical PR head only. PR #93's matching tested tree, rather than the old PR #88 tree, is the current source-tree evidence. None of these results proves compatibility on every physical Android device, a release-signed stable APK, or recovery from every possible non-cooperative embedded UCI worker; those remain separate release gates.
 
 
+## Artifact provenance — PR #93 exact tested head
+
+The following artifacts belong to Android run [52769242797](https://github.com/abac332211-droid/PyChess/actions/runs/52769242797) and Browser/Python run [52769242853](https://github.com/abac332211-droid/PyChess/actions/runs/52769242853), both for tested head `ed109d9c94aaeebefc490c52042fe0d776a22b1d`.
+
+- Browser evidence archive: artifact ID `18248623908`; size 1,207,950 bytes; GitHub artifact SHA-256 `3d5509a6989310a929e93362b5ca433d971a5d58b5caf71a72563fc1fbf62e06`. The retained inspection report records a valid ZIP with 15 entries and matching hashes for the four entries listed in `SHA256SUMS`.
+- Final Android instrumentation reports: artifact ID `18254625392`; size 1,368 bytes; GitHub artifact SHA-256 `c7f8f20f601680b1a4cb59c261ebe24dc586fcc9efb90af52b59317cb867a8d0`. The retained inspection report records valid ZIP contents, `instrumentation.log` and `runner.log`, both ending in `OK (1 test)`. This is the final attempt-2 report, not the earlier attempt-1 report artifact.
+- Installable debug APK artifact archive: artifact ID `18252972241`; size 31,693,544 bytes; GitHub artifact SHA-256 `3fd2bc907a4c24d5cacdac3fb41ffa1b58e39df4d1ddc89a27ec4291e2056cf4`. This digest identifies the uploaded artifact ZIP, not the APK file extracted from it.
+
+The artifact IDs, sizes, digests, run associations and non-expired status were rechecked against GitHub Actions artifact metadata. The retained inspection report additionally records local archive integrity checks for the Browser and Android-report ZIPs. **The APK itself was not downloaded and independently re-hashed in that inspection; its internal APK SHA-256 and any internal `SHA256SUMS.txt` match remain NOT TESTED.** Do not present the artifact ZIP digest as the APK digest. All three artifacts are historical evidence for PR #93's tested head, not artifacts produced by this documentation PR.
+
 ---
 
 # Android release gate
