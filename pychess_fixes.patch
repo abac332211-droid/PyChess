@@ -1,0 +1,300 @@
+diff --git a/android/app/src/main/java/org/pychess/educational/MainActivity.java b/android/app/src/main/java/org/pychess/educational/MainActivity.java
+index cb597814031ee930b470d27fb8c0c8fefad37fc0..72c2f343080ff37576357f1614c436af3fda8271 100644
+--- a/android/app/src/main/java/org/pychess/educational/MainActivity.java
++++ b/android/app/src/main/java/org/pychess/educational/MainActivity.java
+@@ -424,6 +424,8 @@ public final class MainActivity extends Activity {
+                             FrameLayout.LayoutParams.MATCH_PARENT
+                     ));
+                     replacement.setVisibility(View.VISIBLE);
++                    if (statusText != null) statusText.bringToFront();
++                    if (progressBar != null) progressBar.bringToFront();
+
+                     Runnable timeout = () -> {
+                         if (!activityDestroyed && webView == replacement && !pageLoaded) {
+diff --git a/educational_arrows/android_host.py b/educational_arrows/android_host.py
+index 58aa90817cc35d37ffb95471174e6a31938fc0f0..07502b64443d95192e3dd52c529258fac0bff225 100644
+--- a/educational_arrows/android_host.py
++++ b/educational_arrows/android_host.py
+@@ -285,14 +285,16 @@ def stop():
+                 finally:
+                     httpd.server_close()
+         finally:
+-            try:
+-                app.ENGINE.close()
+-            finally:
+-                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+-                if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
+-                    app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
+-                    _PREVIOUS_HANDSHAKE_TIMEOUT = None
+-                _HTTPD = None
+-                _HTTP_THREAD = None
+-                if thread is not None and thread is not threading.current_thread():
+-                    thread.join(timeout=2.0)
++            # The HTTP socket has already been shut down and closed; clear it
++            # before closing the engine so a later start() cannot return a dead URL.
++            _HTTPD = None
++            _HTTP_THREAD = None
++            if thread is not None and thread is not threading.current_thread():
++                thread.join(timeout=2.0)
++            app.ENGINE.close()
++        # Restore the desktop subprocess launcher and timeout only after the
++        # embedded engine closed cleanly.
++        app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
++        if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
++            app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
++            _PREVIOUS_HANDSHAKE_TIMEOUT = None
+diff --git a/educational_arrows/server.py b/educational_arrows/server.py
+index 25b3f531ca5e63a3426bb563f539f0abd62324ff..ef7dd8b1816c0b3b90b7b1304800001a34321558 100644
+--- a/educational_arrows/server.py
++++ b/educational_arrows/server.py
+@@ -1653,10 +1653,15 @@ def game_state_payload(payload: dict) -> dict:
+     if engine_claim_status and claim is None:
+         raise ValueError("A saved engine draw claim record is required")
+     if claim is not None:
+-        if not isinstance(claim, dict):
++        if not engine_claim_status and pos.turn != "w":
++            raise ValueError("A human draw claim can only be restored on White's turn")
++        if isinstance(claim, str):
++            kind, move = claim, None
++        elif isinstance(claim, dict):
++            kind = claim.get("kind", claim.get("claim"))
++            move = claim.get("intendedMove", claim.get("move"))
++        else:
+             raise ValueError("claim must be a claim record")
+-        kind = claim.get("kind", claim.get("claim"))
+-        move = claim.get("intendedMove", claim.get("move"))
+         if not isinstance(kind, str):
+             raise ValueError("Invalid saved draw claim")
+         translated = {
+@@ -1961,6 +1966,10 @@ def best_move_payload(payload: dict) -> dict:
+         }
+
+     claim_options = pos.draw_claim_options()
++    # When 2+ legal moves exist, MultiPV=2 is requested for side-by-side
++    # comparison; this intentionally bypasses single-line Syzygy root probing
++    # (Searcher.search_with_pv gates probe_root on multipv == 1), while leaf
++    # probe_wdl_leaf checks remain active during search.
+     requested_lines = min(MAX_BEST_MOVE_COMPARISON_LINES, len(legal_moves))
+     search = ENGINE.best_move_analysis(
+         pos.to_fen(), depth=depth, client_id=client_id,
+@@ -2285,10 +2294,13 @@ def _reject_continuation_after_claim(pos: Position, claim_record):
+     """Revalidate a saved claim and prevent moves after a claimed terminal draw."""
+     if claim_record is None:
+         return
+-    if not isinstance(claim_record, dict):
++    if isinstance(claim_record, str):
++        kind, move = claim_record, None
++    elif isinstance(claim_record, dict):
++        kind = claim_record.get("kind", claim_record.get("claim"))
++        move = claim_record.get("intendedMove", claim_record.get("move"))
++    else:
+         raise ValueError("Saved draw claim is invalid")
+-    kind = claim_record.get("kind", claim_record.get("claim"))
+-    move = claim_record.get("intendedMove", claim_record.get("move"))
+     if not isinstance(kind, str):
+         raise ValueError("Saved draw claim is invalid")
+     normalized = {
+@@ -2299,6 +2311,11 @@ def _reject_continuation_after_claim(pos: Position, claim_record):
+     }.get(kind)
+     if normalized is None or (move is not None and not isinstance(move, str)):
+         raise ValueError("Saved draw claim is invalid")
++    if move is not None:
++        parsed_move = uci_to_move(pos, move)
++        if parsed_move is None:
++            raise ValueError("Invalid saved draw claim move")
++        move = move_to_uci(parsed_move)
+     if automatic_game_status(pos) is not None:
+         raise ValueError("Saved draw claim is invalid in an automatically finished game")
+     available = any(
+diff --git a/tests/test_android_embedded_host.py b/tests/test_android_embedded_host.py
+index e51358b1b9dd7406027d5adf1e260f5fe9426250..5373adb74e717d0987d622419fdaee4bd695ff0c 100644
+--- a/tests/test_android_embedded_host.py
++++ b/tests/test_android_embedded_host.py
+@@ -6,6 +6,7 @@ import tempfile
+ import threading
+ import time
+ import unittest
++from unittest import mock
+ from pathlib import Path
+ from unittest.mock import patch
+
+@@ -320,5 +321,41 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
+             )
+
+
++    def test_stop_keeps_in_process_adapter_and_clears_httpd_on_engine_close_failure(self):
++        original_ensure = app.EngineBridge._ensure_started
++        original_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
++        original_httpd = android_host._HTTPD
++        original_thread = android_host._HTTP_THREAD
++        original_prev_timeout = android_host._PREVIOUS_HANDSHAKE_TIMEOUT
++        fake_httpd = mock.MagicMock()
++        app.EngineBridge._ensure_started = android_host._ensure_started_in_process
++        android_host._HTTPD = fake_httpd
++        android_host._HTTP_THREAD = None
++        android_host._PREVIOUS_HANDSHAKE_TIMEOUT = 10.0
++        try:
++            with mock.patch.object(
++                app.ENGINE,
++                "close",
++                side_effect=app.ProcessTerminationError("stuck worker"),
++            ):
++                with self.assertRaises(app.ProcessTerminationError):
++                    android_host.stop()
++            fake_httpd.shutdown.assert_called_once()
++            fake_httpd.server_close.assert_called_once()
++            self.assertIsNone(android_host._HTTPD)
++            self.assertIsNone(android_host._HTTP_THREAD)
++            self.assertIs(
++                app.EngineBridge._ensure_started,
++                android_host._ensure_started_in_process,
++            )
++            self.assertEqual(android_host._PREVIOUS_HANDSHAKE_TIMEOUT, 10.0)
++        finally:
++            app.EngineBridge._ensure_started = original_ensure
++            app.ENGINE.HANDSHAKE_TIMEOUT = original_timeout
++            android_host._HTTPD = original_httpd
++            android_host._HTTP_THREAD = original_thread
++            android_host._PREVIOUS_HANDSHAKE_TIMEOUT = original_prev_timeout
+
+
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_educational_arrows.py b/tests/test_educational_arrows.py
+index bf3e4b11cb92719e183ad20b2fc81621d91b2a92..4f9704ca0e994cb3674378a5911b62594c0a3c83 100644
+--- a/tests/test_educational_arrows.py
++++ b/tests/test_educational_arrows.py
+@@ -295,23 +295,24 @@ class EducationalArrowsTests(unittest.TestCase):
+         })
+
+
+     def test_best_move_payload_accepts_verified_syzygy_depth_zero_line(self):
++        single_move_fen = "k7/R7/1K6/8/8/8/8/8 b - - 0 1"  # only legal move: a8b8
+         info = {
+             "depth": 0, "multipv": 1,
+-            "score": {"kind": "cp", "value": 25},
+-            "pv": ["e2e4"],
++            "score": {"kind": "cp", "value": -25},
++            "pv": ["a8b8"],
+             "source": "syzygy_root",
+         }
+-        with patch("educational_arrows.server.MAX_BEST_MOVE_COMPARISON_LINES", 1):
+-            with patch("educational_arrows.server.ENGINE") as engine:
+-                engine.best_move_analysis.return_value = {
+-                    "bestmove": "e2e4", "info": info,
+-                }
+-                result = best_move_payload({"fen": START, "depth": 4})
+-        self.assertEqual(result["uci"], "e2e4")
++        with patch("educational_arrows.server.ENGINE") as engine:
++            engine.best_move_analysis.return_value = {
++                "bestmove": "a8b8", "info": info,
++            }
++            result = best_move_payload({"fen": single_move_fen, "depth": 4})
++        self.assertEqual(engine.best_move_analysis.call_args.kwargs["multipv"], 1)
++        self.assertEqual(result["uci"], "a8b8")
+         self.assertEqual(result["source"], "Syzygy tablebase")
+         self.assertEqual(result["depth"], 0)
+-        self.assertEqual(result["score"], {"kind": "cp", "value": 25})
+-        self.assertEqual(result["pv"], ["e2e4"])
++        self.assertEqual(result["score"], {"kind": "cp", "value": -25})
++        self.assertEqual(result["pv"], ["a8b8"])
+         self.assertFalse(result["depthReached"])
+         # An explicitly verified Syzygy root result is complete without iterative deepening.
+         self.assertIsNone(result["warning"])
+diff --git a/tests/test_game_history_rules.py b/tests/test_game_history_rules.py
+index dab4ae2132c3200e999d21c97f56d2d9750c6e26..694ee5f865457402ef5c12b34ee9fb2d0420643c 100644
+--- a/tests/test_game_history_rules.py
++++ b/tests/test_game_history_rules.py
+@@ -257,5 +257,44 @@ class GameHistoryTests(unittest.TestCase):
+         self.assertIsNone(result["status"])
+
+
++    def test_modern_claim_string_round_trips_into_game_state_and_blocks_play(self):
++        from educational_arrows.server import claim_draw_payload, game_state_payload
++        history = KNIGHT_LOOP * 2
++        pos, _ = replay_game_history(history)
++        fen = pos.to_fen()
++        claimed = claim_draw_payload({
++            "fen": fen,
++            "history": history,
++            "claim": "threefold_repetition",
++        })
++        self.assertIsInstance(claimed["claim"], str)
++        restored = game_state_payload({
++            "fen": fen,
++            "history": history,
++            "claim": claimed["claim"],
++        })
++        self.assertEqual(restored["status"], "threefold_claim")
++        with self.assertRaisesRegex(ValueError, "previously claimed draw"):
++            play_payload({
++                "fen": fen,
++                "history": history,
++                "move": "e2e4",
++                "claim": claimed["claim"],
++            })
+
++    def test_game_state_rejects_human_claim_on_black_turn_but_allows_unclaimed_black_turn(self):
++        from educational_arrows.server import game_state_payload
++        history = ["e2e4"]
++        pos, _ = replay_game_history(history)
++        unclaimed = game_state_payload({"fen": pos.to_fen(), "history": history})
++        self.assertIsNone(unclaimed["status"])
++        with self.assertRaisesRegex(ValueError, "White's turn"):
++            game_state_payload({
++                "fen": pos.to_fen(),
++                "history": history,
++                "claim": "threefold_repetition",
++            })
+
+
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_http_handler.py b/tests/test_http_handler.py
+index 0d1531108f0a7b3e46f18790ce7daee9dfd01f2b..fe2166afe12aeb429113412c7a5afd573a59bdf7 100644
+--- a/tests/test_http_handler.py
++++ b/tests/test_http_handler.py
+@@ -555,15 +555,16 @@ class TestHttpHandler(unittest.TestCase):
+                 self.assertIn("آخر عمق مكتمل هو 0", result["warning"])
+
+     def test_best_move_accepts_only_explicit_root_syzygy_depth_zero(self):
++        single_move_fen = "k7/R7/1K6/8/8/8/8/8 b - - 0 1"  # only legal move: a8b8
+         tablebase_info = {
+             "depth": 0,
+-            "score": {"kind": "cp", "value": 25},
+-            "pv": ["e2e4"],
++            "score": {"kind": "cp", "value": -25},
++            "pv": ["a8b8"],
+             "multipv": 1,
+             "source": "syzygy_root",
+         }
+         fake_search = {
+-            "bestmove": "e2e4",
++            "bestmove": "a8b8",
+             "info": tablebase_info,
+             "infos": {1: tablebase_info},
+             "nodes": None,
+@@ -571,16 +572,16 @@ class TestHttpHandler(unittest.TestCase):
+             "elapsedMs": 1,
+             "stopReason": "depth_zero_result",
+         }
+-        with patch.object(app, "MAX_BEST_MOVE_COMPARISON_LINES", 1):
+-            with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search):
+-                status, _, body = self.request(
+-                    "POST", "/api/best-move",
+-                    {"fen": app.START_FEN, "depth": 2},
+-                )
++        with patch.object(app.ENGINE, "best_move_analysis", return_value=fake_search) as mock_search:
++            status, _, body = self.request(
++                "POST", "/api/best-move",
++                {"fen": single_move_fen, "depth": 2},
++            )
++        self.assertEqual(mock_search.call_args.kwargs["multipv"], 1)
+         self.assertEqual(status, 200, body.decode("utf-8"))
+         result = json.loads(body)
+         self.assertFalse(result.get("noRecommendation", False), result)
+-        self.assertEqual(result["bestMove"], "e2e4")
++        self.assertEqual(result["bestMove"], "a8b8")
+         self.assertEqual(result["depth"], 0)
+         self.assertFalse(result["depthReached"])
+         self.assertEqual(result["source"], "Syzygy tablebase")
