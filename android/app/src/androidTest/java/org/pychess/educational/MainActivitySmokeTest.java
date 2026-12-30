@@ -9,17 +9,25 @@ import static org.junit.Assert.assertTrue;
 
 import android.os.Build;
 import android.security.NetworkSecurityPolicy;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.TextView;
 import android.webkit.WebView;
 import android.webkit.WebViewRenderProcess;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
+import com.chaquo.python.Python;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -144,6 +152,92 @@ public final class MainActivitySmokeTest {
             scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
             assertNotNull("Initial WebView was not created after the embedded host became ready",
                 retainedWebView.get());
+
+            final String failedUrl = "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__";
+            final String appUrl = "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/";
+
+            // A main-frame HTTP error may be followed by onPageFinished on some
+            // WebView versions. The failure UI must remain visible until navigation
+            // to a different URL starts, then the normal app page must recover.
+            scenario.onActivity(currentActivity -> currentActivity.getGameWebView().loadUrl(
+                failedUrl
+            ));
+            AtomicReference<Boolean> mainFrameFailureVisible = new AtomicReference<>(false);
+            long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < failureDeadline
+                    && !Boolean.TRUE.equals(mainFrameFailureVisible.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView failedView = currentActivity.getGameWebView();
+                    String failure = currentActivity.getPageLoadError();
+                    mainFrameFailureVisible.set(
+                        failure != null
+                        && failure.contains("HTTP 404")
+                        && failedView != null
+                        && failedView.getVisibility() == View.GONE
+                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                    );
+                });
+                if (!Boolean.TRUE.equals(mainFrameFailureVisible.get())) Thread.sleep(250);
+            }
+            // Allow any delayed onPageFinished callback to arrive before
+            // asserting the failure state is still visible.
+            Thread.sleep(500);
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                String failure = currentActivity.getPageLoadError();
+                mainFrameFailureVisible.set(
+                    failure != null
+                    && failure.contains("HTTP 404")
+                    && failedView != null
+                    && failedView.getVisibility() == View.GONE
+                    && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                );
+            });
+            assertTrue(
+                "Main-frame HTTP 404 was hidden or cleared by a late page-finished callback",
+                Boolean.TRUE.equals(mainFrameFailureVisible.get())
+            );
+
+            scenario.onActivity(currentActivity -> {
+                WebView failedView = currentActivity.getGameWebView();
+                assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
+                failedView.setVisibility(View.VISIBLE);
+                failedView.loadUrl(appUrl);
+            });
+            AtomicReference<Boolean> pageRestored = new AtomicReference<>(false);
+            long restoreDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (System.nanoTime() < restoreDeadline && !Boolean.TRUE.equals(pageRestored.get())) {
+                scenario.onActivity(currentActivity -> pageRestored.set(
+                    currentActivity.isPageLoaded()
+                    && currentActivity.getPageLoadError() == null
+                    && appUrl.equals(currentActivity.getCurrentPageUrl())
+                ));
+                if (!Boolean.TRUE.equals(pageRestored.get())) Thread.sleep(250);
+            }
+            assertTrue("The Arabic app page did not recover after the main-frame HTTP error",
+                Boolean.TRUE.equals(pageRestored.get()));
+
+            // Deterministically simulate a late finish from the previous 404
+            // after a different main-frame navigation has already started.
+            // The stale callback must not overwrite the new URL or mark it loaded.
+            scenario.onActivity(currentActivity -> {
+                WebView activeView = currentActivity.getGameWebView();
+                invokeMainFrameCallback(currentActivity, "handleMainFramePageStarted",
+                    activeView, appUrl);
+                invokeMainFrameCallback(currentActivity, "handleMainFramePageFinished",
+                    activeView, failedUrl);
+                assertFalse("A stale page-finished callback marked the new page loaded",
+                    currentActivity.isPageLoaded());
+                assertEquals("A stale callback overwrote the current navigation URL",
+                    appUrl, currentActivity.getCurrentPageUrl());
+                assertNull("A stale callback changed the new navigation's error state",
+                    currentActivity.getPageLoadError());
+                invokeMainFrameCallback(currentActivity, "handleMainFramePageFinished",
+                    activeView, appUrl);
+                assertTrue("The current page-finished callback was not accepted",
+                    currentActivity.isPageLoaded());
+            });
+            scenario.onActivity(currentActivity -> retainedWebView.set(currentActivity.getGameWebView()));
 
             AtomicReference<String> result = new AtomicReference<>(null);
             activity.runOnUiThread(() -> {
@@ -384,6 +478,106 @@ public final class MainActivitySmokeTest {
                 uiState.get().contains("READY:111111:actual=") && uiState.get().contains(":requested=3:warning=")
             );
 
+            // Exercise a real transient failure and recovery at the exact same
+            // APP_URL. Stop and restart only the embedded loopback host; the
+            // Android retry must replace the WebView instead of interpreting
+            // ambiguous same-instance callbacks as separate navigation attempts.
+            WebView failedRetryView = getActiveWebView(scenario);
+            assertNotNull("Active WebView was lost before same-URL retry", failedRetryView);
+            stopEmbeddedHostForRetry();
+            scenario.onActivity(currentActivity -> {
+                WebView currentView = currentActivity.getGameWebView();
+                assertNotNull("WebView was lost while the local host was stopped", currentView);
+                currentView.clearCache(true);
+                currentView.loadUrl(appUrl);
+            });
+
+            AtomicReference<Boolean> sameUrlFailureVisible = new AtomicReference<>(false);
+            long sameUrlFailureDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < sameUrlFailureDeadline
+                    && !Boolean.TRUE.equals(sameUrlFailureVisible.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView currentView = currentActivity.getGameWebView();
+                    Button retry = findRetryButton(currentActivity.getWindow().getDecorView());
+                    sameUrlFailureVisible.set(
+                        currentActivity.getPageLoadError() != null
+                        && appUrl.equals(currentActivity.getCurrentPageUrl())
+                        && currentView != null
+                        && currentView.getVisibility() == View.GONE
+                        && retry != null
+                        && retry.getVisibility() == View.VISIBLE
+                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                    );
+                });
+                if (!Boolean.TRUE.equals(sameUrlFailureVisible.get())) Thread.sleep(250);
+            }
+            assertTrue(
+                "Stopping the embedded host did not produce a visible main-frame failure at APP_URL",
+                Boolean.TRUE.equals(sameUrlFailureVisible.get())
+            );
+
+            startEmbeddedHostForRetry(activity);
+            String restartedHealth = probeLocalHealthEndpoint();
+            assertTrue("Embedded host did not become healthy after restart",
+                restartedHealth.contains("\"ok\": true"));
+
+            scenario.onActivity(currentActivity -> {
+                Button retry = findRetryButton(currentActivity.getWindow().getDecorView());
+                assertNotNull("Visible WebView failure did not offer a retry control", retry);
+                assertEquals("Retry control should be visible before retry",
+                    View.VISIBLE, retry.getVisibility());
+                retry.performClick();
+
+                WebView replacementView = currentActivity.getGameWebView();
+                assertNotNull("Same-URL retry did not create a replacement WebView", replacementView);
+                assertNotSame("Same-URL retry reused the failed WebView",
+                    failedRetryView, replacementView);
+
+                // Inject the old attempt's finish for the exact same URL before
+                // the replacement's posted load can complete. It must be ignored
+                // by WebView identity, not by URL heuristics or a nonexistent ID.
+                invokeMainFrameCallback(
+                    currentActivity, "handleMainFramePageFinished", failedRetryView, appUrl
+                );
+                assertFalse(
+                    "A late finish from the failed WebView marked the replacement page loaded",
+                    currentActivity.isPageLoaded()
+                );
+                assertNull(
+                    "A late finish from the failed WebView changed replacement error state",
+                    currentActivity.getPageLoadError()
+                );
+            });
+
+            AtomicReference<Boolean> sameUrlRecovered = new AtomicReference<>(false);
+            long sameUrlRecoveryDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(120);
+            while (System.nanoTime() < sameUrlRecoveryDeadline
+                    && !Boolean.TRUE.equals(sameUrlRecovered.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView currentView = currentActivity.getGameWebView();
+                    Button retry = findRetryButton(currentActivity.getWindow().getDecorView());
+                    sameUrlRecovered.set(
+                        currentView != null
+                        && currentView != failedRetryView
+                        && currentActivity.isPageLoaded()
+                        && currentActivity.getPageLoadError() == null
+                        && appUrl.equals(currentActivity.getCurrentPageUrl())
+                        && currentView.getVisibility() == View.VISIBLE
+                        && (retry == null || retry.getVisibility() == View.GONE)
+                    );
+                });
+                if (!Boolean.TRUE.equals(sameUrlRecovered.get())) Thread.sleep(250);
+            }
+            assertTrue(
+                "A fresh WebView did not successfully reload the exact same APP_URL",
+                Boolean.TRUE.equals(sameUrlRecovered.get())
+            );
+            scenario.onActivity(currentActivity ->
+                retainedWebView.set(currentActivity.getGameWebView())
+            );
+
             // Exercise the actual renderer-death callback, rather than assuming
             // that the smoke-load path proves crash recovery.
             org.junit.Assume.assumeTrue(
@@ -395,10 +589,45 @@ public final class MainActivitySmokeTest {
             WebView firstWebView = retainedWebView.get();
             assertNotNull("Initial WebView reference was lost", firstWebView);
 
+            // Seed a failure for the active APP_URL before renderer death.
+            // The replacement WebView must not inherit this old instance's
+            // failed-URL fence, otherwise its successful APP_URL load is rejected.
+            scenario.onActivity(currentActivity -> {
+                WebView activeView = currentActivity.getGameWebView();
+                assertNotNull("Active WebView was lost before renderer recovery", activeView);
+                invokeMainFrameError(
+                    currentActivity,
+                    activeView,
+                    appUrl,
+                    "WebView main-frame HTTP 503 renderer-recovery-smoke"
+                );
+                assertFalse("Injected main-frame failure unexpectedly left the page loaded",
+                    currentActivity.isPageLoaded());
+                assertTrue("Injected main-frame failure was not recorded",
+                    currentActivity.getPageLoadError() != null
+                        && currentActivity.getPageLoadError().contains("renderer-recovery-smoke"));
+                assertEquals("Failed WebView should be hidden before renderer replacement",
+                    View.GONE, activeView.getVisibility());
+            });
+
             assertTrue("Could not terminate the first WebView renderer",
                 terminateActiveRenderer(scenario));
-            assertTrue("Replacement WebView did not load after renderer termination",
-                awaitRendererRecovery(scenario, firstWebView, 60, TimeUnit.SECONDS));
+            // This wait starts before onRenderProcessGone is delivered and includes
+            // emulator scheduling latency. The app keeps its independent 60s
+            // recovery timeout, which starts only after the replacement is attached.
+            boolean replacementRecovered = awaitRendererRecovery(
+                scenario, firstWebView, 120, TimeUnit.SECONDS
+            );
+            AtomicReference<String> recoveryState =
+                new AtomicReference<>("Activity state unavailable");
+            scenario.onActivity(currentActivity ->
+                recoveryState.set(describeActivity(currentActivity))
+            );
+            assertTrue(
+                "Replacement WebView did not load after renderer termination ("
+                    + recoveryState.get() + ")",
+                replacementRecovered
+            );
 
             WebView replacementWebView = getActiveWebView(scenario);
             assertNotNull("Renderer recovery did not install a replacement WebView",
@@ -425,6 +654,42 @@ public final class MainActivitySmokeTest {
         );
     }
 
+
+    private static void stopEmbeddedHostForRetry() {
+        Python.getInstance()
+            .getModule("educational_arrows.android_host")
+            .callAttr("stop");
+    }
+
+    private static void startEmbeddedHostForRetry(MainActivity activity) {
+        File webRoot = new File(activity.getFilesDir(), "pychess-web");
+        String localUrl = Python.getInstance()
+            .getModule("educational_arrows.android_host")
+            .callAttr("start", webRoot.getAbsolutePath(), MainActivity.SERVER_PORT)
+            .toString();
+        assertEquals(
+            "Embedded host restart must retain the exact loopback APP_URL",
+            "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/",
+            localUrl
+        );
+    }
+
+    private static Button findRetryButton(View view) {
+        if (view instanceof Button) {
+            CharSequence text = ((Button) view).getText();
+            if (text != null && "إعادة المحاولة".contentEquals(text)) {
+                return (Button) view;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                Button found = findRetryButton(group.getChildAt(index));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
 
     private static void awaitWebViewCallback(
             CountDownLatch completed,
@@ -513,9 +778,69 @@ public final class MainActivitySmokeTest {
                 activity.getRendererRestartCount() == 1
                 && activity.getGameWebView() == null
                 && activity.getPageLoadError() != null
+                && hasVisibleFailureMessage(activity.getWindow().getDecorView())
             ));
             if (Boolean.TRUE.equals(failed.get())) return true;
             Thread.sleep(250);
+        }
+        return false;
+    }
+
+    private static void invokeMainFrameError(
+            MainActivity activity,
+            WebView view,
+            String url,
+            String message
+    ) {
+        try {
+            Method method = MainActivity.class.getDeclaredMethod(
+                "handleMainFrameNavigationError",
+                WebView.class, String.class, String.class
+            );
+            method.setAccessible(true);
+            method.invoke(activity, view, url, message);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(
+                "Unable to invoke WebView main-frame error handler",
+                error
+            );
+        }
+    }
+
+    private static void invokeMainFrameCallback(
+            MainActivity activity,
+            String methodName,
+            WebView view,
+            String url
+    ) {
+        try {
+            Method method = MainActivity.class.getDeclaredMethod(
+                methodName, WebView.class, String.class
+            );
+            method.setAccessible(true);
+            method.invoke(activity, view, url);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(
+                "Unable to invoke WebView callback handler " + methodName,
+                error
+            );
+        }
+    }
+
+    private static boolean hasVisibleFailureMessage(View view) {
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (view.getVisibility() == View.VISIBLE
+                    && text != null
+                    && text.toString().startsWith("تعذّر تحميل واجهة الشطرنج.")) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                if (hasVisibleFailureMessage(group.getChildAt(index))) return true;
+            }
         }
         return false;
     }
