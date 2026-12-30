@@ -11,6 +11,7 @@ import android.os.Build;
 import android.security.NetworkSecurityPolicy;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.TextView;
 import android.webkit.WebView;
 import android.webkit.WebViewRenderProcess;
@@ -18,10 +19,13 @@ import android.webkit.WebViewRenderProcess;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
+import com.chaquo.python.Python;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
@@ -193,34 +197,6 @@ public final class MainActivitySmokeTest {
                 "Main-frame HTTP 404 was hidden or cleared by a late page-finished callback",
                 Boolean.TRUE.equals(mainFrameFailureVisible.get())
             );
-
-            // Retry the exact same failed URL. Since WebView supplies no
-            // per-navigation callback ID, keep the previous failure fence for
-            // this URL; a late finish from the first request must not clear it.
-            scenario.onActivity(currentActivity -> {
-                WebView failedView = currentActivity.getGameWebView();
-                assertNotNull("WebView instance was lost after a recoverable HTTP failure", failedView);
-                failedView.setVisibility(View.VISIBLE);
-                failedView.loadUrl(failedUrl);
-            });
-            AtomicReference<Boolean> retryFailureVisible = new AtomicReference<>(false);
-            long retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (System.nanoTime() < retryDeadline && !Boolean.TRUE.equals(retryFailureVisible.get())) {
-                scenario.onActivity(currentActivity -> {
-                    WebView failedView = currentActivity.getGameWebView();
-                    String failure = currentActivity.getPageLoadError();
-                    retryFailureVisible.set(
-                        failure != null
-                        && failure.contains("HTTP 404")
-                        && failedView != null
-                        && failedView.getVisibility() == View.GONE
-                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
-                    );
-                });
-                if (!Boolean.TRUE.equals(retryFailureVisible.get())) Thread.sleep(250);
-            }
-            assertTrue("Retrying the same failed URL did not report a fresh HTTP 404",
-                Boolean.TRUE.equals(retryFailureVisible.get()));
 
             scenario.onActivity(currentActivity -> {
                 WebView failedView = currentActivity.getGameWebView();
@@ -502,6 +478,106 @@ public final class MainActivitySmokeTest {
                 uiState.get().contains("READY:111111:actual=") && uiState.get().contains(":requested=3:warning=")
             );
 
+            // Exercise a real transient failure and recovery at the exact same
+            // APP_URL. Stop and restart only the embedded loopback host; the
+            // Android retry must replace the WebView instead of interpreting
+            // ambiguous same-instance callbacks as separate navigation attempts.
+            WebView failedRetryView = getActiveWebView(scenario);
+            assertNotNull("Active WebView was lost before same-URL retry", failedRetryView);
+            stopEmbeddedHostForRetry();
+            scenario.onActivity(currentActivity -> {
+                WebView currentView = currentActivity.getGameWebView();
+                assertNotNull("WebView was lost while the local host was stopped", currentView);
+                currentView.clearCache(true);
+                currentView.loadUrl(appUrl);
+            });
+
+            AtomicReference<Boolean> sameUrlFailureVisible = new AtomicReference<>(false);
+            long sameUrlFailureDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < sameUrlFailureDeadline
+                    && !Boolean.TRUE.equals(sameUrlFailureVisible.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView currentView = currentActivity.getGameWebView();
+                    Button retry = findRetryButton(currentActivity.getWindow().getDecorView());
+                    sameUrlFailureVisible.set(
+                        currentActivity.getPageLoadError() != null
+                        && appUrl.equals(currentActivity.getCurrentPageUrl())
+                        && currentView != null
+                        && currentView.getVisibility() == View.GONE
+                        && retry != null
+                        && retry.getVisibility() == View.VISIBLE
+                        && hasVisibleFailureMessage(currentActivity.getWindow().getDecorView())
+                    );
+                });
+                if (!Boolean.TRUE.equals(sameUrlFailureVisible.get())) Thread.sleep(250);
+            }
+            assertTrue(
+                "Stopping the embedded host did not produce a visible main-frame failure at APP_URL",
+                Boolean.TRUE.equals(sameUrlFailureVisible.get())
+            );
+
+            startEmbeddedHostForRetry(activity);
+            String restartedHealth = probeLocalHealthEndpoint();
+            assertTrue("Embedded host did not become healthy after restart",
+                restartedHealth.contains("\\"ok\\": true"));
+
+            scenario.onActivity(currentActivity -> {
+                Button retry = findRetryButton(currentActivity.getWindow().getDecorView());
+                assertNotNull("Visible WebView failure did not offer a retry control", retry);
+                assertEquals("Retry control should be visible before retry",
+                    View.VISIBLE, retry.getVisibility());
+                retry.performClick();
+
+                WebView replacementView = currentActivity.getGameWebView();
+                assertNotNull("Same-URL retry did not create a replacement WebView", replacementView);
+                assertNotSame("Same-URL retry reused the failed WebView",
+                    failedRetryView, replacementView);
+
+                // Inject the old attempt's finish for the exact same URL before
+                // the replacement's posted load can complete. It must be ignored
+                // by WebView identity, not by URL heuristics or a nonexistent ID.
+                invokeMainFrameCallback(
+                    currentActivity, "handleMainFramePageFinished", failedRetryView, appUrl
+                );
+                assertFalse(
+                    "A late finish from the failed WebView marked the replacement page loaded",
+                    currentActivity.isPageLoaded()
+                );
+                assertNull(
+                    "A late finish from the failed WebView changed replacement error state",
+                    currentActivity.getPageLoadError()
+                );
+            });
+
+            AtomicReference<Boolean> sameUrlRecovered = new AtomicReference<>(false);
+            long sameUrlRecoveryDeadline = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(120);
+            while (System.nanoTime() < sameUrlRecoveryDeadline
+                    && !Boolean.TRUE.equals(sameUrlRecovered.get())) {
+                scenario.onActivity(currentActivity -> {
+                    WebView currentView = currentActivity.getGameWebView();
+                    Button retry = findRetryButton(currentActivity.getWindow().getDecorView());
+                    sameUrlRecovered.set(
+                        currentView != null
+                        && currentView != failedRetryView
+                        && currentActivity.isPageLoaded()
+                        && currentActivity.getPageLoadError() == null
+                        && appUrl.equals(currentActivity.getCurrentPageUrl())
+                        && currentView.getVisibility() == View.VISIBLE
+                        && (retry == null || retry.getVisibility() == View.GONE)
+                    );
+                });
+                if (!Boolean.TRUE.equals(sameUrlRecovered.get())) Thread.sleep(250);
+            }
+            assertTrue(
+                "A fresh WebView did not successfully reload the exact same APP_URL",
+                Boolean.TRUE.equals(sameUrlRecovered.get())
+            );
+            scenario.onActivity(currentActivity ->
+                retainedWebView.set(currentActivity.getGameWebView())
+            );
+
             // Exercise the actual renderer-death callback, rather than assuming
             // that the smoke-load path proves crash recovery.
             org.junit.Assume.assumeTrue(
@@ -578,6 +654,42 @@ public final class MainActivitySmokeTest {
         );
     }
 
+
+    private static void stopEmbeddedHostForRetry() {
+        Python.getInstance()
+            .getModule("educational_arrows.android_host")
+            .callAttr("stop");
+    }
+
+    private static void startEmbeddedHostForRetry(MainActivity activity) {
+        File webRoot = new File(activity.getFilesDir(), "pychess-web");
+        String localUrl = Python.getInstance()
+            .getModule("educational_arrows.android_host")
+            .callAttr("start", webRoot.getAbsolutePath(), MainActivity.SERVER_PORT)
+            .toString();
+        assertEquals(
+            "Embedded host restart must retain the exact loopback APP_URL",
+            "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/",
+            localUrl
+        );
+    }
+
+    private static Button findRetryButton(View view) {
+        if (view instanceof Button) {
+            CharSequence text = ((Button) view).getText();
+            if (text != null && "إعادة المحاولة".contentEquals(text)) {
+                return (Button) view;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                Button found = findRetryButton(group.getChildAt(index));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
 
     private static void awaitWebViewCallback(
             CountDownLatch completed,

@@ -19,6 +19,7 @@ import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -50,6 +51,7 @@ public final class MainActivity extends Activity {
     private FrameLayout rootView;
     private WebView webView;
     private ProgressBar progressBar;
+    private Button retryButton;
     private volatile int rendererRestartCount = 0;
     private TextView statusText;
     private volatile boolean activityDestroyed = false;
@@ -106,8 +108,20 @@ public final class MainActivity extends Activity {
         );
         statusParams.topMargin = 64;
 
+        retryButton = new Button(this);
+        retryButton.setText("إعادة المحاولة");
+        retryButton.setVisibility(View.GONE);
+        retryButton.setOnClickListener(view -> retryMainFrameNavigation());
+        FrameLayout.LayoutParams retryParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+        );
+        retryParams.bottomMargin = 32;
+
         rootView.addView(progressBar, progressParams);
         rootView.addView(statusText, statusParams);
+        rootView.addView(retryButton, retryParams);
         setContentView(rootView);
     }
 
@@ -357,6 +371,7 @@ public final class MainActivity extends Activity {
             cancelRendererRecoveryTimeout();
             if (progressBar != null) progressBar.setVisibility(View.GONE);
             if (statusText != null) statusText.setVisibility(View.GONE);
+            if (retryButton != null) retryButton.setVisibility(View.GONE);
         }
     }
 
@@ -470,11 +485,118 @@ public final class MainActivity extends Activity {
     }
 
     private void showRendererRestarting() {
+        if (retryButton != null) retryButton.setVisibility(View.GONE);
         if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
         if (statusText != null) {
             statusText.setText("تعطّل عارض الواجهة؛ جارٍ إعادة تشغيله...");
             statusText.setTextColor(Color.DKGRAY);
             statusText.setVisibility(View.VISIBLE);
+            statusText.bringToFront();
+        }
+        if (progressBar != null) progressBar.bringToFront();
+    }
+
+    private void retryMainFrameNavigation() {
+        if (activityDestroyed || isFinishing() || isDestroyed() || rootView == null) {
+            return;
+        }
+
+        // A WebView callback contains its source WebView and URL, but no
+        // per-navigation ID. A same-URL retry on the same WebView is ambiguous:
+        // a late finish from the failed attempt is indistinguishable from the
+        // successful retry. Use a fresh WebView as the attempt identity.
+        String retryUrl = !failedMainFrameUrl.isEmpty()
+                ? failedMainFrameUrl
+                : (!currentPageUrl.isEmpty() ? currentPageUrl : APP_URL);
+        WebView previousView = webView;
+        WebView replacement;
+        try {
+            replacement = createConfiguredWebView();
+        } catch (Throwable error) {
+            pageLoadError = "WebView retry initialization failed: "
+                    + error.getClass().getSimpleName() + ": "
+                    + String.valueOf(error.getMessage());
+            showWebViewFailure(pageLoadError);
+            return;
+        }
+
+        cancelRendererRecoveryTimeout();
+        clearPendingMainFrameError();
+        pageLoaded = false;
+        pageProgress = 0;
+        currentPageUrl = "";
+        failedMainFrameUrl = "";
+        pageLoadError = null;
+
+        // Switch identity before stopping the old instance. Any late callback
+        // from previousView now fails the existing currentView != webView guard.
+        webView = replacement;
+        if (previousView != null) {
+            detachAndDestroyWebView(previousView);
+        }
+
+        try {
+            rootView.addView(replacement, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+            ));
+            replacement.setVisibility(View.VISIBLE);
+        } catch (Throwable error) {
+            webView = null;
+            detachAndDestroyWebView(replacement);
+            currentPageUrl = retryUrl;
+            failedMainFrameUrl = retryUrl;
+            pageLoadError = "WebView retry attachment failed: "
+                    + error.getClass().getSimpleName() + ": "
+                    + String.valueOf(error.getMessage());
+            showWebViewFailure(pageLoadError);
+            return;
+        }
+
+        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
+        if (statusText != null) {
+            statusText.setText("جارٍ إعادة تحميل واجهة الشطرنج...");
+            statusText.setTextColor(Color.DKGRAY);
+            statusText.setVisibility(View.VISIBLE);
+            statusText.bringToFront();
+        }
+        if (progressBar != null) progressBar.bringToFront();
+        if (retryButton != null) retryButton.setVisibility(View.GONE);
+
+        Runnable timeout = () -> {
+            if (!activityDestroyed && webView == replacement && !pageLoaded) {
+                pageLoadError = "WebView retry timed out after "
+                        + (RENDERER_RECOVERY_TIMEOUT_MS / 1000) + "s";
+                showWebViewFailure(pageLoadError);
+            }
+        };
+        rendererRecoveryTimeout = timeout;
+        mainHandler.postDelayed(timeout, RENDERER_RECOVERY_TIMEOUT_MS);
+
+        boolean posted = replacement.post(() -> {
+            if (activityDestroyed || webView != replacement) {
+                return;
+            }
+            try {
+                replacement.loadUrl(retryUrl);
+                Log.i(TAG, "webview:retry requested url=" + retryUrl
+                        + " withReplacement=true");
+            } catch (Throwable error) {
+                currentPageUrl = retryUrl;
+                failedMainFrameUrl = retryUrl;
+                pageLoadError = "WebView retry failed: "
+                        + error.getClass().getSimpleName() + ": "
+                        + String.valueOf(error.getMessage());
+                cancelRendererRecoveryTimeout();
+                showWebViewFailure(pageLoadError);
+            }
+        });
+        if (!posted && webView == replacement) {
+            currentPageUrl = retryUrl;
+            failedMainFrameUrl = retryUrl;
+            pageLoadError = "WebView retry could not be scheduled";
+            cancelRendererRecoveryTimeout();
+            showWebViewFailure(pageLoadError);
         }
     }
 
@@ -484,10 +606,14 @@ public final class MainActivity extends Activity {
         if (webView != null) webView.setVisibility(View.GONE);
         if (progressBar != null) progressBar.setVisibility(View.GONE);
         if (statusText != null) {
-            statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد فتح التطبيق.\n" + message);
+            statusText.setText("تعذّر تحميل واجهة الشطرنج. أعد المحاولة أو أعد فتح التطبيق.\n" + message);
             statusText.setTextColor(Color.RED);
             statusText.setVisibility(View.VISIBLE);
             statusText.bringToFront();
+        }
+        if (retryButton != null) {
+            retryButton.setVisibility(View.VISIBLE);
+            retryButton.bringToFront();
         }
         if (rootView != null) rootView.invalidate();
     }
