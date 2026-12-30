@@ -11,9 +11,13 @@ Python executable or a network service.
 
 The dedicated workflow is .github/workflows/android-apk.yml. It builds a debug
 APK and an Android test APK, uploads the installable APK with its SHA-256, and
-then runs an instrumentation smoke test on an Android emulator. The test opens
-the real WebView interface, checks the local health endpoint, requests a
-depth-1 analysis for the e2 pawn, and verifies the engine response.
+then runs `MainActivitySmokeTest` on an Android emulator. The test opens the real
+WebView interface and checks the loopback health endpoint; verifies visible
+HTTP 404 failure handling and stale-callback isolation; retries the same URL in
+a fresh WebView; terminates the WebView renderer to verify one successful
+replacement and a second termination that reaches the bounded failure state;
+and exercises embedded-engine APIs, including selected-piece analysis at
+requested depth 8, legal e2 pawn moves, and a depth-1 best-move request.
 
 GitHub's hosted Linux runner may have no KVM device. In that case the workflow
 sets ANDROID_I_WANT_MY_TCG=yes to explicitly allow the emulator's software CPU
