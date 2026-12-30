@@ -1,3 +1,21 @@
+## Current verified state — 30 December 2026
+
+PR #88 is merged into `main` at `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. The exact PR head was `f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`; its tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` is identical to the current `main` tree.
+
+The PR #88 change records main-frame failure URLs, prevents late `onPageFinished` callbacks from clearing a failure, supports retrying the same failed URL, and isolates replaced WebViews/renderer recovery. The exact PR head passed all four required checks:
+- Python 3.11 — success.
+- Python 3.12 — success.
+- Browser integration and evidence (Python 3.12) — success.
+- Build PyChess APK and test on Android emulator — success; the Android Instrumentation job completed successfully.
+
+These results are PR-head Check Runs. They must not be described as Check Runs attached directly to the final merge commit; the current merge commit has no direct Check Runs. The matching tree SHA establishes that the tested source tree is the tree now on `main`.
+
+This closes the previously identified WebView failure-UI defect for the tested source tree. It does not prove compatibility on every physical Android device, a release-signed stable APK, or recovery from every possible non-cooperative embedded UCI worker. Those remain separate release gates.
+
+The historical 14 December and earlier failure records below are retained as chronology; their statements that the WebView fix or exact-source-tree emulator test were still pending are superseded by this dated section.
+
+---
+
 # Android release gate
 
 ## Current verified state — 14 December 2026
