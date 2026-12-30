@@ -2,13 +2,16 @@
 
 This dated snapshot supersedes the historical "current state" statements below; the dated 15 December record is retained as historical evidence and has not been rewritten.
 
-- Current `main` commit: `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`.
-- Current `main` tree: `d68e46cdd189662901c43619e4b7ab0e08d8710f`.
+- Current `main` commit: `454b39ed7df7a2825b2877826b0d5ec0ec356c8e`.
+- Current `main` tree: `0cf89d26f99fd3c0c0bbc87919c8d2b5d5b9a2be`.
 - Ruleset `30610450`: Active for `refs/heads/main`; pull request, four required checks, branch-up-to-date, resolved review conversations, no force-push/deletion, squash-only; zero required human approvals; no bypass actors.
-- PR #88 (`f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`) merged at 2026-12-30 06:07:30 UTC as `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba`. Its tested tree `d68e46cdd189662901c43619e4b7ab0e08d8710f` matches the current `main` tree.
-- The exact PR #88 head has successful check runs: Python 3.11, Python 3.12, Browser integration/evidence, and Android APK/emulator instrumentation. These are checks on the PR head, not Check Runs attached to the final merge commit.
-- WebView main-frame failure handling and bounded renderer recovery are merged; they are not current open defects. Physical-device compatibility and release signing remain separate release gates.
-- The verify command's evaluation corpus contains 22 FENs. PR #89 is merged; the stale fixed 18/18 output has been replaced with counts derived from the actual evaluation corpus and execution results.
+- PR #88 merged as `de5bba92c894e491c295f8b6fb94cfabbb1eb5ba` from tested head `f95d1ca33e7dcc9121ad9507aed95aafd5b8a9a1`; its tested tree was `d68e46cdd189662901c43619e4b7ab0e08d8710f`.
+- PR #89 merged as `0d3f57840d1269683713c0ee451727319201617b` from head `647f801ac0120364f7e3608751546e82801ba1e8`; it updated `engine.py`, `README.md`, and the Android release gate and roadmap documents.
+- PR #90 merged as `454b39ed7df7a2825b2877826b0d5ec0ec356c8e` from head `264ff7322f197d14d57dd32693930d32ac6d47b3`; it changed only this roadmap to correct the merged verify status.
+- PRs #89 and #90 did not change files under `android/`. The Android source paths in current `main` therefore remain unchanged from the PR #88 tested source tree, but the complete current repository tree is no longer identical to PR #88's tree.
+- PR #88's exact head passed Python 3.11, Python 3.12, Browser integration/evidence, and Android APK/emulator instrumentation. These are PR-head checks, not Check Runs attached directly to its merge commit.
+- WebView main-frame failure handling, same-URL retry, and bounded renderer recovery are merged. Physical-device compatibility and release signing remain separate release gates.
+- The verify command's evaluation corpus contains 22 FENs. PR #89 replaced the fixed 18/18 output with counts derived from the actual evaluation corpus and execution results.
 - Depth distinction: educational analysis selector is 2–8 (default 3); server accepts 1–8 (default 3); live-play opponent levels 1–5 use independent fixed profiles with search depths 2, 3, 3, 4, and 5. README's 2–5 statement refers to play-mode depth, not the educational analysis selector.
 
 # PyChess — خطة التطوير الهندسية | ديسمبر 2026
