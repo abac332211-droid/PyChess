@@ -304,7 +304,7 @@ function restoreGameState() {
 function renderGameHistory() {
   const list = $("game-moves");
   if (!list) return;
-  list.replaceChildren();
+  list.textContent = "";
   if (state.playHistoryUnavailable) {
     const item = document.createElement("li");
     item.className = "muted";
@@ -1523,7 +1523,7 @@ function renderClaimOptions(options) {
   const picker = $("claim-option");
   const button = $("claim-draw");
   if (!picker || !button) return;
-  picker.replaceChildren();
+  picker.textContent = "";
   const labels = {
     threefold_repetition: "التكرار الثلاثي",
     fifty_moves: "قاعدة الخمسين نقلة"
