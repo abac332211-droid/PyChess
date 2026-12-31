@@ -1,0 +1,88 @@
+name: main-merge-provenance
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  verify-merge-source:
+    name: Verify merged commit provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out exact pushed commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Verify checkout matches the push SHA
+        shell: bash
+        run: |
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo "::error::Checkout SHA ($actual) does not match push SHA ($GITHUB_SHA)."
+            exit 1
+          fi
+          echo "Verified exact main commit: $GITHUB_SHA"
+
+      - name: Verify the pushed SHA maps to a merged main pull request
+        env:
+          GH_TOKEN: \${{ github.token }}
+        shell: bash
+        run: |
+          matched_pr=""
+          for attempt in 1 2 3 4 5 6; do
+            response="$(gh api \
+              -H "Accept: application/vnd.github+json" \
+              "/repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" 2>/dev/null || true)"
+
+            if [ -n "$response" ]; then
+              matched_pr="$(jq -c --arg sha "$GITHUB_SHA" '
+                [.[] |
+                  select(
+                    .base.ref == "main" and
+                    .merged_at != null and
+                    .merge_commit_sha == $sha
+                  )
+                ] | .[0] // empty
+              ' <<< "$response" 2>/dev/null || true)"
+            fi
+
+            if [ -n "$matched_pr" ] && [ "$matched_pr" != "null" ]; then
+              break
+            fi
+
+            if [ "$attempt" -lt 6 ]; then
+              sleep 5
+            fi
+          done
+
+          if [ -z "$matched_pr" ] || [ "$matched_pr" = "null" ]; then
+            echo "::error::No merged PR associated with exact main SHA $GITHUB_SHA was found."
+            echo "This check is fail-closed; inspect the push source and GitHub PR association."
+            exit 1
+          fi
+
+          pr_number="$(jq -r '.number' <<< "$matched_pr")"
+          pr_url="$(jq -r '.html_url' <<< "$matched_pr")"
+          pr_title="$(jq -r '.title' <<< "$matched_pr")"
+          pr_head_sha="$(jq -r '.head.sha' <<< "$matched_pr")"
+          merged_at="$(jq -r '.merged_at' <<< "$matched_pr")"
+
+          {
+            echo "## Main merge provenance"
+            echo
+            echo "- Pushed main SHA: \`$GITHUB_SHA\`"
+            echo "- Merged PR: [#$pr_number — $pr_title]($pr_url)"
+            echo "- PR head SHA: \`$pr_head_sha\`"
+            echo "- Merge timestamp: \`$merged_at\`"
+            echo
+            echo "This is a provenance check only; it does not claim to repeat Python, Browser, Android, or physical-device tests on the merge SHA."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Verified main SHA $GITHUB_SHA came from merged PR #$pr_number."
