@@ -827,6 +827,20 @@ public final class MainActivitySmokeTest {
                             && activity != before
                             && oldActivityDestroyed.getCount() == 0) {
                         replacementActivityCreated.countDown();
+                        try {
+                            // MainActivity.onCreate has scheduled asset preparation
+                            // on its startup executor. Hold the new Activity at the
+                            // created boundary while readers fetch from the still-live
+                            // host, so those reads overlap the new Activity startup.
+                            if (!firstAssetResponsesCompleted.await(3, TimeUnit.SECONDS)) {
+                                lifecycleCallbackFailure.set(new AssertionError(
+                                        "Asset readers did not complete during replacement Activity creation"
+                                ));
+                            }
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            lifecycleCallbackFailure.set(interrupted);
+                        }
                     }
                 }
 
@@ -838,23 +852,7 @@ public final class MainActivitySmokeTest {
 
                 @Override
                 public void onActivityDestroyed(Activity activity) {
-                    if (activity != before) return;
-                    oldActivityDestroyed.countDown();
-                    try {
-                        // Hold the lifecycle callback until both readers have
-                        // completed a real HTTP asset response. ActivityThread
-                        // cannot create the replacement Activity until this
-                        // callback returns, so these responses are guaranteed
-                        // to overlap the actual old-Activity destruction window.
-                        if (!firstAssetResponsesCompleted.await(3, TimeUnit.SECONDS)) {
-                            lifecycleCallbackFailure.set(new AssertionError(
-                                    "Asset readers did not complete during onActivityDestroyed"
-                            ));
-                        }
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        lifecycleCallbackFailure.set(interrupted);
-                    }
+                    if (activity == before) oldActivityDestroyed.countDown();
                 }
             };
             application.registerActivityLifecycleCallbacks(callbacks);
@@ -868,8 +866,8 @@ public final class MainActivitySmokeTest {
                     readersReady.countDown();
                     assertTrue("Asset reader did not receive its start signal",
                             startReaders.await(10, TimeUnit.SECONDS));
-                    assertTrue("Old Activity destruction was not observed by asset readers",
-                            oldActivityDestroyed.await(30, TimeUnit.SECONDS));
+                    assertTrue("Replacement Activity creation was not observed by asset readers",
+                            replacementActivityCreated.await(30, TimeUnit.SECONDS));
                     String[] paths = {"index.html", "app.js", "style.css"};
                     String[] hashes = {expectedIndex, expectedApp, expectedStyle};
                     int firstIndex = workerIndex % paths.length;
