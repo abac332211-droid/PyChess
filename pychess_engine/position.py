@@ -56,6 +56,7 @@ class Position:
 
         board = ["."] * 64
         wk = bk = 0
+        white_pawns = black_pawns = 0
         wk_sq = bk_sq = None
         for r, row in enumerate(rows):
             f = 0
@@ -74,7 +75,11 @@ class Position:
                         raise ValueError("FEN rank overflow")
                     if ch in ("P", "p") and r in (0, 7):
                         raise ValueError("Pawn on back rank in FEN")
-                    if ch == "K":
+                    if ch == "P":
+                        white_pawns += 1
+                    elif ch == "p":
+                        black_pawns += 1
+                    elif ch == "K":
                         wk += 1
                         wk_sq = r * 8 + f
                     elif ch == "k":
@@ -89,6 +94,10 @@ class Position:
                 raise ValueError(f"FEN rank {8 - r} length != 8")
         if wk != 1 or bk != 1:
             raise ValueError(f"FEN must have 1 white king and 1 black king (got {wk}, {bk})")
+        if strict and white_pawns > 8:
+            raise ValueError(f"FEN has too many white pawns: {white_pawns} (maximum 8)")
+        if strict and black_pawns > 8:
+            raise ValueError(f"FEN has too many black pawns: {black_pawns} (maximum 8)")
 
         turn = parts[1]
         if turn not in ("w", "b"):
