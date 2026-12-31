@@ -2806,8 +2806,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        httpd.server_close()
+        # Stop the engine first so in-flight analysis handlers can unblock;
+        # server_close() then drains those handlers before process exit.
         ENGINE.close()
+        httpd.server_close()
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 
