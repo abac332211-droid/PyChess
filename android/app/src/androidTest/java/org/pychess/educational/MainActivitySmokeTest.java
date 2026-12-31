@@ -868,18 +868,25 @@ public final class MainActivitySmokeTest {
                             startReaders.await(10, TimeUnit.SECONDS));
                     assertTrue("Replacement Activity creation was not observed by asset readers",
                             replacementActivityCreated.await(30, TimeUnit.SECONDS));
-                    String[] paths = {"index.html", "app.js", "style.css"};
+                    // The server maps the homepage to "/" (not "/index.html").
+                    // Keep the asset name separate from its HTTP route.
+                    String[] routes = {"", "app.js", "style.css"};
+                    String[] assetNames = {"index.html", "app.js", "style.css"};
                     String[] hashes = {expectedIndex, expectedApp, expectedStyle};
-                    int firstIndex = workerIndex % paths.length;
+                    int firstIndex = workerIndex % routes.length;
                     assertAssetResponse(
-                            beforeUrl + paths[firstIndex],
+                            beforeUrl + routes[firstIndex],
                             hashes[firstIndex],
-                            paths[firstIndex]
+                            assetNames[firstIndex]
                     );
                     firstAssetResponsesCompleted.countDown();
                     for (int iteration = 1; iteration < 80; iteration++) {
-                        int index = (iteration + workerIndex) % paths.length;
-                        assertAssetResponse(beforeUrl + paths[index], hashes[index], paths[index]);
+                        int index = (iteration + workerIndex) % routes.length;
+                        assertAssetResponse(
+                                beforeUrl + routes[index],
+                                hashes[index],
+                                assetNames[index]
+                        );
                         Thread.sleep(15);
                     }
                     return null;
