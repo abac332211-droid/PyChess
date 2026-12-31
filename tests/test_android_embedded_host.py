@@ -126,6 +126,9 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                 self.session_token = TEST_SESSION_TOKEN
                 self.closed = False
 
+            def serve_forever(self):
+                raise AssertionError("HTTP server thread must not run in this failure test")
+
             def server_close(self):
                 self.closed = True
                 cleanup_calls.append("socket")
