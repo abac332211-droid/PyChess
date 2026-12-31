@@ -68,6 +68,37 @@
 
 **قرار PR #100 عند هذه اللقطة:** `HOLD` حتى اكتمال Android workflow على SHA الحالي، ومراجعة تقرير instrumentation وArtifacts، وتصحيح HEAD المعلن في وصف PR ليتطابق مع GitHub.
 
+
+---
+
+## تحديث الحالة والتحقق النهائي — 31 ديسمبر 2026
+
+هذا القسم يحل محل حالة HOLD السابقة في هذا الملحق بعد إعادة جلب GitHub والتحقق من اكتمال التشغيلين.
+
+- **PR #100:** مفتوح، غير مدمج، غير Draft، وGitHub يعرض `mergeable=true`.
+- **PR HEAD:** `e96dd14a6491a9e6fd2b0d8dbbf88c4be6ceedef` على الفرع `fix/android-port-life-2026-12-31`.
+- **Base/main عند التشغيل:** `fd94b9ce69567897514a728f427fea5f2d8b899c`.
+- **Merge candidate الذي اختبرته CI:** `ba2038037f4d34f15c858869eb6bb70e28d25ff3`، أي دمج PR HEAD أعلاه مع Base المذكور. لا نخلط بين هذا SHA وPR HEAD.
+
+### الأدلة المكتملة
+
+- [Python + Browser run 52979246696](https://github.com/abac332211-droid/PyChess/actions/runs/52979246696): Success. Python 3.11 و3.12؛ 550 اختباراً في كل منهما، دون skipped أو failures أو errors؛ selftest؛ Verify (Eval 22/22 وZobrist 145)؛ Perft؛ Browser/Playwright integration.
+- [Android run 52979246703](https://github.com/abac332211-droid/PyChess/actions/runs/52979246703): Success. checkout على merge candidate نفسه؛ بناء APK وAndroid test APK؛ فحص 16 KiB (84 مكتبة native مصطفّة و42 مكتبة 64-bit ذات PT_LOAD متوافق)؛ instrumentation `OK (3 tests)`.
+- اختبارات Android الثلاثة: `launchesArabicBoardAndRunsEmbeddedEngine`, `versionedAssetsRemainCompleteDuringActivityRecreation`, `embeddedHostSurvivesBackgroundForegroundAndColdActivityRestart`.
+- Artifacts: Android instrumentation report [18337377541](https://github.com/abac332211-droid/PyChess/actions/runs/52979246703)، APK [18336086012](https://github.com/abac332211-droid/PyChess/actions/runs/52979246703)، Browser evidence [18335118366](https://github.com/abac332211-droid/PyChess/actions/runs/52979246696).
+
+### إعادة تصنيف العيوب
+
+| ID | الحالة الحالية | حدود الإثبات |
+|---|---|---|
+| AND-PORT-01 | `CLOSED — VERIFIED` على PR candidate | اختبار المنفذ المشغول، اختيار منفذ بديل، ومصادقة جلسة health ضمن Android instrumentation. |
+| AND-LIFE-01 | `CLOSED — VERIFIED` على PR candidate | اختبار اكتمال الأصول مع Activity recreation وإعادة التشغيل البارد ضمن المحاكي. |
+| AND-HOST-DRAIN-ORDER-01 | `CLOSED — VERIFIED` على PR candidate | اختبار ترتيب إغلاق المحرك وتصريف معالجات HTTP ضمن Python suite على merge candidate. |
+
+**حدود مهمة:** الاختبارات تثبت PR candidate/merge candidate في CI، ولا تعني أن التغييرات دخلت `main`. الهاتف الفعلي `NOT TESTED`. ولا تعني هذه النتيجة اكتمال بوابات إصدار v1.0 القانونية أو التوقيع أو معايرة المستويات أو المراجعة البشرية للتفسيرات.
+
+**القرار:** `PASS — READY TO MERGE` لطلب PR #100 من الناحية الفنية، مع بقاء الهاتف الفعلي وبوابات v1.0 خارج نطاق هذا PR. لم يحدث دمج أو تعديل على main ضمن هذا التحديث.
+
 ## 3. العيوب التاريخية التي يجب ألا تضيع
 
 تظل المعرفات التاريخية التالية محفوظة في [Issue #76](https://github.com/abac332211-droid/PyChess/issues/76)، ولا تُعتبر مغلقة أو مؤكدة حالياً دون إعادة فحص على SHA حديث:
