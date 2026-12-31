@@ -128,7 +128,7 @@ jobs:
   android:
     name: Build PyChess APK and test on Android emulator
     needs: android-scope
-    if: ${{ always() && (needs.android-scope.result != 'success' || needs.android-scope.outputs.run_android == 'true') }}
+    if: ${{ always() && (needs.android-scope.result == 'failure' || (needs.android-scope.result == 'success' && needs.android-scope.outputs.run_android == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
