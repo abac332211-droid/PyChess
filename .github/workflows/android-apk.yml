@@ -130,21 +130,32 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            core.setOutput("current", "true");
-            if (context.eventName !== "pull_request") return;
+            // Fail closed: downstream work is permitted only after an exact
+            // successful comparison with the current PR head.
+            core.setOutput("current", "false");
+            if (context.eventName !== "pull_request") {
+              core.setOutput("current", "true");
+              return;
+            }
+            const eventHead = context.payload.pull_request?.head?.sha;
+            if (!eventHead) {
+              core.setFailed("PR event head SHA is missing; refusing Android work.");
+              return;
+            }
             try {
-              const eventHead = context.payload.pull_request?.head?.sha;
               const latest = await github.rest.pulls.get({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 pull_number: context.issue.number,
               });
-              if (eventHead && latest.data.head.sha !== eventHead) {
-                core.setOutput("current", "false");
+              if (latest.data.head.sha !== eventHead) {
                 core.info("Obsolete PR SHA; skip Android work.");
+                return;
               }
+              core.setOutput("current", "true");
+              core.info("PR event SHA matches the current GitHub PR head.");
             } catch (error) {
-              core.warning("Freshness API check failed; fail-closed and continue: " + error.message);
+              core.setFailed("Freshness API check failed; refusing Android work: " + error.message);
             }
 
       - name: Record safe skip
@@ -215,21 +226,32 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            core.setOutput("current", "true");
-            if (context.eventName !== "pull_request") return;
+            // Fail closed: emulator work is permitted only after an exact
+            // successful comparison with the current PR head.
+            core.setOutput("current", "false");
+            if (context.eventName !== "pull_request") {
+              core.setOutput("current", "true");
+              return;
+            }
+            const eventHead = context.payload.pull_request?.head?.sha;
+            if (!eventHead) {
+              core.setFailed("PR event head SHA is missing; refusing emulator boot.");
+              return;
+            }
             try {
-              const eventHead = context.payload.pull_request?.head?.sha;
               const latest = await github.rest.pulls.get({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 pull_number: context.issue.number,
               });
-              if (eventHead && latest.data.head.sha !== eventHead) {
-                core.setOutput("current", "false");
+              if (latest.data.head.sha !== eventHead) {
                 core.info("PR advanced during APK build; skip emulator on obsolete SHA.");
+                return;
               }
+              core.setOutput("current", "true");
+              core.info("PR event SHA still matches the current GitHub PR head.");
             } catch (error) {
-              core.warning("Final freshness API check failed; fail-closed and continue: " + error.message);
+              core.setFailed("Final freshness API check failed; refusing emulator boot: " + error.message);
             }
 
       - name: Upload installable APK
