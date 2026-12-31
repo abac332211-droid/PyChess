@@ -1112,6 +1112,30 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        WebView activeWebView = webView;
+        if (activeWebView != null && !activityDestroyed) {
+            // Pause WebView-owned work while the Activity is not visible. The
+            // embedded HTTP host and engine session remain alive across a
+            // foreground/background transition.
+            activeWebView.onPause();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        WebView activeWebView = webView;
+        if (activeWebView != null
+                && !activityDestroyed
+                && !isFinishing()
+                && !isDestroyed()) {
+            activeWebView.onResume();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         activityChangingConfiguration = isChangingConfigurations();
         activityDestroyed = true;
