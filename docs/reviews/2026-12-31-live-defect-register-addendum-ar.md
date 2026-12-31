@@ -201,3 +201,24 @@ Ruleset `30610450` (`Protect main - Issue 43`) نشط على `refs/heads/main` �
 - `educational_arrows/explain.py` في main، blob `096646cd8421e2fb3f481745892a0e264bde5473`، يتضمن بالفعل `castling_rook` و`expected_piece`، ويتابع نقل القلعة بعد التبييت وهوية القطعة الناتجة عن الترقية. كما يضيف أسباباً صريحة للتبييت والترقية.
 - `tests/test_educational_arrows.py`، blob `e7b537888773b5874ce649c04c278bea1715bff0`، يحتوي اختبارات مباشرة لتتبّع القلعة والقطعة المرقاة، واختبارات شرح التبييت للألوان والاتجاهات الأربعة.
 - النتيجة: لا يوجد عيب EXPLAIN-01 نشط مثبت في هذه الجزئية على main. التحسينات الوظيفية ذات الصلة في PR #70 متجاوزة بالفعل؛ يبقى PR #70 فرعاً تاريخياً مختلط النطاق ولا يوصى بدمجه.
+
+
+### النتائج الرقمية الخام لتشغيل PR #98
+
+من سجلات الوظائف للـRun `52985493659`، على HEAD `5674a55d3b728b322363c2248ecd6ed65e2e61ea`:
+
+| الأمر/المرحلة | Python 3.11 | Python 3.12 |
+|---|---:|---:|
+| unittest/selftest log | `Ran 551 tests` | `Ran 551 tests` |
+| executed / skipped / failures / errors | `551 / 0 / 0 / 0` | `551 / 0 / 0 / 0` |
+| evaluation | `22/22 PASS` | `22/22 PASS` |
+| Zobrist | `145 checks PASS` | `145 checks PASS` |
+| perft | كل الحالات المسجلة `OK` | كل الحالات المسجلة `OK` |
+
+عينات perft من السجل الخام: البداية `20, 400, 8902, 197281` للأعماق 1–4؛ ومجموعة Kiwipete `48, 2039, 97862` للأعماق 1–3؛ وبقية وضعيات الاختبار المسجلة أيضاً انتهت `OK`.
+
+Browser job `164056463904`: اكتمل `success`؛ أمر التكامل الفعلي شغّل UCI وHTTP وPlaywright، واحتوى الأثر `javascript_errors: []` و`[browser-evidence] integration passed`.
+
+ملاحظة السجل: ظهر تحذير Node `DEP0169 url.parse()` أثناء تثبيت/تشغيل Playwright، لكن الوظيفة اكتملت بنجاح ولا توجد أخطاء JavaScript في دليل المتصفح. لم يُعامل التحذير كعيب منتج مثبت.
+
+Android job `164054858898` لا يزال قيد التنفيذ، والخطوة الوحيدة النشطة هي `Run instrumentation test on Android emulator`. لا ترفع حالة PR #98 إلى PASS الكلي قبل نجاح هذه الخطوة.
