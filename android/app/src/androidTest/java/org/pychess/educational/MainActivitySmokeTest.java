@@ -7,8 +7,11 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
+import android.app.Application;
 import android.content.res.AssetManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.security.NetworkSecurityPolicy;
 import android.view.View;
 import android.view.ViewGroup;
@@ -771,6 +774,8 @@ public final class MainActivitySmokeTest {
     public void versionedAssetsRemainCompleteDuringActivityRecreation() throws Exception {
         ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class);
         ExecutorService readers = Executors.newFixedThreadPool(2);
+        Application registeredApplication = null;
+        Application.ActivityLifecycleCallbacks registeredCallbacks = null;
         try {
             long startupDeadline = System.nanoTime()
                     + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
@@ -789,7 +794,7 @@ public final class MainActivitySmokeTest {
             }
             assertTrue("Android host/page did not become ready for asset lifecycle test", ready);
 
-            MainActivity before = initialActivity.get();
+            final MainActivity before = initialActivity.get();
             final String beforeUrl = hostBaseUrl(before);
             final File beforeRoot = hostWebRoot(before).getCanonicalFile();
             final String tokenBefore = hostSessionToken();
@@ -807,25 +812,76 @@ public final class MainActivitySmokeTest {
             assertTrue("Published asset root is missing style.css",
                     new File(beforeRoot, "style.css").isFile());
 
-            AtomicBoolean recreationInProgress = new AtomicBoolean(false);
-            CountDownLatch readersEnteredDuringRecreation = new CountDownLatch(2);
-            CountDownLatch requestStartedDuringRecreation = new CountDownLatch(1);
-            CountDownLatch readersReady = new CountDownLatch(2);
-            CountDownLatch startReaders = new CountDownLatch(1);
+            final CountDownLatch oldActivityDestroyed = new CountDownLatch(1);
+            final CountDownLatch firstAssetResponsesCompleted = new CountDownLatch(2);
+            final CountDownLatch replacementActivityCreated = new CountDownLatch(1);
+            final CountDownLatch readersReady = new CountDownLatch(2);
+            final CountDownLatch startReaders = new CountDownLatch(1);
+            final AtomicReference<Throwable> lifecycleCallbackFailure = new AtomicReference<>();
+            Application application = before.getApplication();
+            Application.ActivityLifecycleCallbacks callbacks =
+                    new Application.ActivityLifecycleCallbacks() {
+                @Override
+                public void onActivityCreated(Activity activity, Bundle state) {
+                    if (activity instanceof MainActivity
+                            && activity != before
+                            && oldActivityDestroyed.getCount() == 0) {
+                        replacementActivityCreated.countDown();
+                    }
+                }
+
+                @Override public void onActivityStarted(Activity activity) {}
+                @Override public void onActivityResumed(Activity activity) {}
+                @Override public void onActivityPaused(Activity activity) {}
+                @Override public void onActivityStopped(Activity activity) {}
+                @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
+
+                @Override
+                public void onActivityDestroyed(Activity activity) {
+                    if (activity != before) return;
+                    oldActivityDestroyed.countDown();
+                    try {
+                        // Hold the lifecycle callback until both readers have
+                        // completed a real HTTP asset response. ActivityThread
+                        // cannot create the replacement Activity until this
+                        // callback returns, so these responses are guaranteed
+                        // to overlap the actual old-Activity destruction window.
+                        if (!firstAssetResponsesCompleted.await(15, TimeUnit.SECONDS)) {
+                            lifecycleCallbackFailure.set(new AssertionError(
+                                    "Asset readers did not complete during onActivityDestroyed"
+                            ));
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        lifecycleCallbackFailure.set(interrupted);
+                    }
+                }
+            };
+            application.registerActivityLifecycleCallbacks(callbacks);
+            registeredApplication = application;
+            registeredCallbacks = callbacks;
+
             List<Future<?>> futures = new ArrayList<>();
             for (int worker = 0; worker < 2; worker++) {
+                final int workerIndex = worker;
                 futures.add(readers.submit(() -> {
                     readersReady.countDown();
                     assertTrue("Asset reader did not receive its start signal",
                             startReaders.await(10, TimeUnit.SECONDS));
+                    assertTrue("Old Activity destruction was not observed by asset readers",
+                            oldActivityDestroyed.await(30, TimeUnit.SECONDS));
                     String[] paths = {"index.html", "app.js", "style.css"};
                     String[] hashes = {expectedIndex, expectedApp, expectedStyle};
-                    for (int iteration = 0; iteration < 80; iteration++) {
-                        int index = iteration % paths.length;
-                        boolean duringRecreation = recreationInProgress.get();
-                        if (duringRecreation) readersEnteredDuringRecreation.countDown();
+                    int firstIndex = workerIndex % paths.length;
+                    assertAssetResponse(
+                            beforeUrl + paths[firstIndex],
+                            hashes[firstIndex],
+                            paths[firstIndex]
+                    );
+                    firstAssetResponsesCompleted.countDown();
+                    for (int iteration = 1; iteration < 80; iteration++) {
+                        int index = (iteration + workerIndex) % paths.length;
                         assertAssetResponse(beforeUrl + paths[index], hashes[index], paths[index]);
-                        if (duringRecreation) requestStartedDuringRecreation.countDown();
                         Thread.sleep(15);
                     }
                     return null;
@@ -835,14 +891,11 @@ public final class MainActivitySmokeTest {
                     readersReady.await(10, TimeUnit.SECONDS));
             startReaders.countDown();
 
-            recreationInProgress.set(true);
-            assertTrue("Asset reader threads did not begin requests before Activity recreation",
-                    readersEnteredDuringRecreation.await(5, TimeUnit.SECONDS));
             scenario.recreate();
-            recreationInProgress.set(false);
-
-            assertTrue("No static-asset request overlapped Activity recreation",
-                    requestStartedDuringRecreation.await(5, TimeUnit.SECONDS));
+            assertNull("Lifecycle callback failed during old Activity destruction",
+                    lifecycleCallbackFailure.get());
+            assertTrue("Replacement Activity was not created after recreation",
+                    replacementActivityCreated.await(10, TimeUnit.SECONDS));
 
             long pageDeadline = System.nanoTime()
                     + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
@@ -874,6 +927,9 @@ public final class MainActivitySmokeTest {
                 future.get(60, TimeUnit.SECONDS);
             }
         } finally {
+            if (registeredApplication != null && registeredCallbacks != null) {
+                registeredApplication.unregisterActivityLifecycleCallbacks(registeredCallbacks);
+            }
             readers.shutdownNow();
             readers.awaitTermination(10, TimeUnit.SECONDS);
             scenario.close();
