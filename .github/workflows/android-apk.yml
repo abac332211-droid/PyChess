@@ -3,6 +3,7 @@ name: Android APK and emulator validation
 on:
   push:
     branches:
+      - main # Run Android validation on every exact main commit.
       - feature/search-depth-8-2026-12-14
   pull_request:
     branches:
@@ -16,11 +17,11 @@ on:
 permissions:
   contents: read
 
-# Only one emulator boot per PR: avoid spending runner capacity on duplicate
-# push and pull_request workflows for the same source head.
+# Coalesce superseded updates within a PR, but retain a run for every distinct
+# pushed SHA (including each post-merge main commit).
 concurrency:
-  group: pychess-android-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: pychess-android-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   android:
