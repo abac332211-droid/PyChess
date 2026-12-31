@@ -111,6 +111,8 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
         handler_unblocked = threading.Event()
         engine_close_entered = threading.Event()
         server_close_entered = threading.Event()
+        server_close_returned = threading.Event()
+        stop_returned = threading.Event()
         request_results = []
         stop_errors = []
         event_order = []
@@ -147,13 +149,19 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                 android_host.stop()
             except Exception as exc:
                 stop_errors.append(exc)
+            finally:
+                stop_returned.set()
 
         original_server_close = app.BoundedThreadingHTTPServer.server_close
 
         def watched_server_close(server):
-            event_order.append("server-close")
+            event_order.append("server-close-enter")
             server_close_entered.set()
-            return original_server_close(server)
+            try:
+                return original_server_close(server)
+            finally:
+                event_order.append("server-close-return")
+                server_close_returned.set()
 
         with tempfile.TemporaryDirectory(prefix="pychess-http-drain-") as tmp:
             Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
@@ -202,8 +210,12 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                         server_close_entered.wait(2),
                         "server_close was not reached after engine shutdown",
                     )
-                    self.assertTrue(
-                        stopper.is_alive(),
+                    self.assertFalse(
+                        server_close_returned.wait(0.2),
+                        "server_close returned while an accepted HTTP handler was still active",
+                    )
+                    self.assertFalse(
+                        stop_returned.is_set(),
                         "Host shutdown returned before the accepted HTTP handler drained",
                     )
                     self.assertTrue(requester.is_alive())
@@ -213,14 +225,20 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     stopper.join(timeout=3)
                     self.assertFalse(requester.is_alive(), "HTTP request did not finish")
                     self.assertFalse(stopper.is_alive(), "Host shutdown did not finish")
+                    self.assertTrue(server_close_returned.is_set())
+                    self.assertTrue(stop_returned.is_set())
                     self.assertFalse(stop_errors, stop_errors)
                     self.assertLess(
                         event_order.index("engine-close"),
-                        event_order.index("server-close"),
+                        event_order.index("server-close-enter"),
                     )
                     self.assertLess(
-                        event_order.index("server-close"),
+                        event_order.index("server-close-enter"),
                         event_order.index("handler-end"),
+                    )
+                    self.assertLess(
+                        event_order.index("handler-end"),
+                        event_order.index("server-close-return"),
                     )
                     self.assertEqual(request_results, [(200, b"request-complete")])
                     self.assertIsNone(android_host._HTTPD)
