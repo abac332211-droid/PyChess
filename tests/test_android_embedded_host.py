@@ -106,8 +106,11 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
     def test_stop_closes_engine_before_draining_active_http_handlers(self):
         android_host.stop()
         request_entered = threading.Event()
-        release_request = threading.Event()
+        release_after_engine_close = threading.Event()
+        allow_handler_finish = threading.Event()
+        handler_unblocked = threading.Event()
         engine_close_entered = threading.Event()
+        server_close_entered = threading.Event()
         request_results = []
         stop_errors = []
         event_order = []
@@ -116,8 +119,12 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             def do_GET(self):
                 event_order.append("handler-start")
                 request_entered.set()
-                if not release_request.wait(5):
-                    self.send_error(504, "test request release timed out")
+                if not release_after_engine_close.wait(5):
+                    self.send_error(504, "engine close did not release the active request")
+                    return
+                handler_unblocked.set()
+                if not allow_handler_finish.wait(5):
+                    self.send_error(504, "test request completion gate timed out")
                     return
                 event_order.append("handler-end")
                 body = b"request-complete"
@@ -133,7 +140,7 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             # Simulate EngineBridge.close() releasing an in-flight UCI request.
             event_order.append("engine-close")
             engine_close_entered.set()
-            release_request.set()
+            release_after_engine_close.set()
 
         def stop_host():
             try:
@@ -141,12 +148,21 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
             except Exception as exc:
                 stop_errors.append(exc)
 
+        original_server_close = app.BoundedThreadingHTTPServer.server_close
+
+        def watched_server_close(server):
+            event_order.append("server-close")
+            server_close_entered.set()
+            return original_server_close(server)
+
         with tempfile.TemporaryDirectory(prefix="pychess-http-drain-") as tmp:
             Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
             with patch.object(
                 android_host, "_ensure_started_in_process", new=lambda _self: None
             ), patch.object(app, "Handler", BlockingHandler), patch.object(
                 app.ENGINE, "close", side_effect=close_engine
+            ), patch.object(
+                app.BoundedThreadingHTTPServer, "server_close", new=watched_server_close
             ):
                 try:
                     url = android_host.start(tmp, 0, TEST_SESSION_TOKEN)
@@ -174,22 +190,44 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
 
                     stopper = threading.Thread(target=stop_host, daemon=True)
                     stopper.start()
+                    self.assertTrue(
+                        engine_close_entered.wait(2),
+                        "EngineBridge.close was not called before the HTTP handler drained",
+                    )
+                    self.assertTrue(
+                        handler_unblocked.wait(2),
+                        "Engine close did not unblock the active HTTP handler",
+                    )
+                    self.assertTrue(
+                        server_close_entered.wait(2),
+                        "server_close was not reached after engine shutdown",
+                    )
+                    self.assertTrue(
+                        stopper.is_alive(),
+                        "Host shutdown returned before the accepted HTTP handler drained",
+                    )
+                    self.assertTrue(requester.is_alive())
+                    allow_handler_finish.set()
+
                     requester.join(timeout=3)
                     stopper.join(timeout=3)
                     self.assertFalse(requester.is_alive(), "HTTP request did not finish")
                     self.assertFalse(stopper.is_alive(), "Host shutdown did not finish")
                     self.assertFalse(stop_errors, stop_errors)
-                    self.assertTrue(engine_close_entered.is_set())
-                    self.assertEqual(
-                        event_order,
-                        ["handler-start", "engine-close", "handler-end"],
-                        "Engine close must unblock the request before server_close drains it",
+                    self.assertLess(
+                        event_order.index("engine-close"),
+                        event_order.index("server-close"),
+                    )
+                    self.assertLess(
+                        event_order.index("server-close"),
+                        event_order.index("handler-end"),
                     )
                     self.assertEqual(request_results, [(200, b"request-complete")])
                     self.assertIsNone(android_host._HTTPD)
                     self.assertIsNone(android_host._HTTP_THREAD)
                 finally:
-                    release_request.set()
+                    allow_handler_finish.set()
+                    release_after_engine_close.set()
                     if android_host._HTTPD is not None:
                         android_host.stop()
 
