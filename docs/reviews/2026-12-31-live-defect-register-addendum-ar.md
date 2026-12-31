@@ -194,3 +194,10 @@ Ruleset `30610450` (`Protect main - Issue 43`) نشط على `refs/heads/main` �
 - Run [52985493659](https://github.com/abac332211-droid/PyChess/actions/runs/52985493659) اكتمل `success` على HEAD `5674a55d3b728b322363c2248ecd6ed65e2e61ea`. نجحت وظائف Python 3.11 وPython 3.12 وBrowser integration/evidence. Artifact دليل المتصفح: `18339131070`.
 - Run [52985493656](https://github.com/abac332211-droid/PyChess/actions/runs/52985493656) ما زال `in_progress`. APK debug بُني وفحص 16 KiB نجح ورُفع Artifact `18337927287`؛ لكن Android instrumentation ما زال جارياً عند آخر قراءة. لذلك بوابة Android للـPR = `HOLD / NOT COMPLETE`.
 - يبقى هذا التحقق متعلقاً بـPR merge candidate على HEAD الحالي للفرع، لا تشغيل `push` على SHA `main` منفرداً. فحوص ما بعد الدمج على `b1534ed...` ما زالت `NOT TESTED`.
+
+
+### تصحيح نتيجة EXPLAIN-01 بعد فحص المصدر والاختبارات على main
+
+- `educational_arrows/explain.py` في main، blob `096646cd8421e2fb3f481745892a0e264bde5473`، يتضمن بالفعل `castling_rook` و`expected_piece`، ويتابع نقل القلعة بعد التبييت وهوية القطعة الناتجة عن الترقية. كما يضيف أسباباً صريحة للتبييت والترقية.
+- `tests/test_educational_arrows.py`، blob `e7b537888773b5874ce649c04c278bea1715bff0`، يحتوي اختبارات مباشرة لتتبّع القلعة والقطعة المرقاة، واختبارات شرح التبييت للألوان والاتجاهات الأربعة.
+- النتيجة: لا يوجد عيب EXPLAIN-01 نشط مثبت في هذه الجزئية على main. التحسينات الوظيفية ذات الصلة في PR #70 متجاوزة بالفعل؛ يبقى PR #70 فرعاً تاريخياً مختلط النطاق ولا يوصى بدمجه.
