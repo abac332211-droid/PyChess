@@ -103,6 +103,270 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     android_host.start(tmp, 0, "B" * 43)
                 android_host.stop()
 
+    def test_stop_closes_engine_before_draining_active_http_handlers(self):
+        android_host.stop()
+        request_entered = threading.Event()
+        release_after_engine_close = threading.Event()
+        allow_handler_finish = threading.Event()
+        handler_unblocked = threading.Event()
+        engine_close_entered = threading.Event()
+        server_close_entered = threading.Event()
+        server_close_returned = threading.Event()
+        stop_returned = threading.Event()
+        request_results = []
+        stop_errors = []
+        event_order = []
+
+        class BlockingHandler(app.BaseHTTPRequestHandler):
+            def do_GET(self):
+                event_order.append("handler-start")
+                request_entered.set()
+                if not release_after_engine_close.wait(5):
+                    self.send_error(504, "engine close did not release the active request")
+                    return
+                handler_unblocked.set()
+                if not allow_handler_finish.wait(5):
+                    self.send_error(504, "test request completion gate timed out")
+                    return
+                event_order.append("handler-end")
+                body = b"request-complete"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, _fmt, *_args):
+                pass
+
+        def close_engine():
+            # Simulate EngineBridge.close() releasing an in-flight UCI request.
+            event_order.append("engine-close")
+            engine_close_entered.set()
+            release_after_engine_close.set()
+
+        def stop_host():
+            try:
+                android_host.stop()
+            except Exception as exc:
+                stop_errors.append(exc)
+            finally:
+                stop_returned.set()
+
+        original_server_close = app.BoundedThreadingHTTPServer.server_close
+
+        def watched_server_close(server):
+            event_order.append("server-close-enter")
+            server_close_entered.set()
+            try:
+                return original_server_close(server)
+            finally:
+                event_order.append("server-close-return")
+                server_close_returned.set()
+
+        with tempfile.TemporaryDirectory(prefix="pychess-http-drain-") as tmp:
+            Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
+            with patch.object(
+                android_host, "_ensure_started_in_process", new=lambda _self: None
+            ), patch.object(app, "Handler", BlockingHandler), patch.object(
+                app.ENGINE, "close", side_effect=close_engine
+            ), patch.object(
+                app.BoundedThreadingHTTPServer, "server_close", new=watched_server_close
+            ):
+                try:
+                    url = android_host.start(tmp, 0, TEST_SESSION_TOKEN)
+                    port = int(url.rsplit(":", 1)[1].rstrip("/"))
+
+                    def make_request():
+                        connection = http.client.HTTPConnection(
+                            "127.0.0.1", port, timeout=5
+                        )
+                        try:
+                            connection.request("GET", "/")
+                            response = connection.getresponse()
+                            request_results.append((response.status, response.read()))
+                        except Exception as exc:
+                            request_results.append(exc)
+                        finally:
+                            connection.close()
+
+                    requester = threading.Thread(target=make_request, daemon=True)
+                    requester.start()
+                    self.assertTrue(
+                        request_entered.wait(2),
+                        "The HTTP request handler did not enter its blocking section",
+                    )
+
+                    stopper = threading.Thread(target=stop_host, daemon=True)
+                    stopper.start()
+                    self.assertTrue(
+                        engine_close_entered.wait(2),
+                        "EngineBridge.close was not called before the HTTP handler drained",
+                    )
+                    self.assertTrue(
+                        handler_unblocked.wait(2),
+                        "Engine close did not unblock the active HTTP handler",
+                    )
+                    self.assertTrue(
+                        server_close_entered.wait(2),
+                        "server_close was not reached after engine shutdown",
+                    )
+                    self.assertFalse(
+                        server_close_returned.wait(0.2),
+                        "server_close returned while an accepted HTTP handler was still active",
+                    )
+                    self.assertFalse(
+                        stop_returned.is_set(),
+                        "Host shutdown returned before the accepted HTTP handler drained",
+                    )
+                    self.assertTrue(requester.is_alive())
+                    allow_handler_finish.set()
+
+                    requester.join(timeout=3)
+                    stopper.join(timeout=3)
+                    self.assertFalse(requester.is_alive(), "HTTP request did not finish")
+                    self.assertFalse(stopper.is_alive(), "Host shutdown did not finish")
+                    self.assertTrue(server_close_returned.is_set())
+                    self.assertTrue(stop_returned.is_set())
+                    self.assertFalse(stop_errors, stop_errors)
+                    self.assertLess(
+                        event_order.index("engine-close"),
+                        event_order.index("server-close-enter"),
+                    )
+                    self.assertLess(
+                        event_order.index("server-close-enter"),
+                        event_order.index("handler-end"),
+                    )
+                    self.assertLess(
+                        event_order.index("handler-end"),
+                        event_order.index("server-close-return"),
+                    )
+                    self.assertEqual(request_results, [(200, b"request-complete")])
+                    self.assertIsNone(android_host._HTTPD)
+                    self.assertIsNone(android_host._HTTP_THREAD)
+                finally:
+                    allow_handler_finish.set()
+                    release_after_engine_close.set()
+                    if android_host._HTTPD is not None:
+                        android_host.stop()
+
+    def test_start_rejects_out_of_range_ports(self):
+        for port in (-1, 65536):
+            with self.subTest(port=port):
+                with self.assertRaises(ValueError):
+                    android_host.start(
+                        "/does/not/need/to/exist",
+                        port,
+                        TEST_SESSION_TOKEN,
+                    )
+
+    def test_http_thread_start_failure_closes_socket_and_restores_host_globals(self):
+        android_host.stop()
+        previous_ensure_started = app.EngineBridge._ensure_started
+        previous_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
+        previous_web_root = app.WEB_ROOT
+        cleanup_calls = []
+
+        class FakeHTTPServer:
+            def __init__(self, _address, _handler):
+                self.server_address = ("127.0.0.1", 19003)
+                self.session_token = TEST_SESSION_TOKEN
+                self.closed = False
+
+            def serve_forever(self):
+                raise AssertionError("HTTP server thread must not run in this failure test")
+
+            def server_close(self):
+                self.closed = True
+                cleanup_calls.append("socket")
+
+        fake_server = None
+
+        def make_server(address, handler):
+            nonlocal fake_server
+            fake_server = FakeHTTPServer(address, handler)
+            return fake_server
+
+        with tempfile.TemporaryDirectory(prefix="pychess-host-thread-start-") as tmp:
+            Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
+            with patch.object(
+                android_host,
+                "_ensure_started_in_process",
+                new=lambda _self: None,
+            ):
+                with patch.object(
+                    app, "BoundedThreadingHTTPServer", side_effect=make_server
+                ):
+                    with patch.object(
+                        threading.Thread,
+                        "start",
+                        side_effect=RuntimeError("thread start denied"),
+                    ):
+                        with patch.object(
+                            app.ENGINE,
+                            "close",
+                            side_effect=lambda: cleanup_calls.append("engine"),
+                        ):
+                            with self.assertRaisesRegex(RuntimeError, "thread start denied"):
+                                android_host.start(tmp, 0, TEST_SESSION_TOKEN)
+
+        self.assertIsNotNone(fake_server)
+        self.assertTrue(fake_server.closed)
+        self.assertEqual(cleanup_calls, ["socket", "engine"])
+        self.assertIsNone(android_host._HTTPD)
+        self.assertIsNone(android_host._HTTP_THREAD)
+        self.assertIsNone(android_host._PREVIOUS_HANDSHAKE_TIMEOUT)
+        self.assertIsNone(android_host._PREVIOUS_WEB_ROOT)
+        self.assertIs(app.EngineBridge._ensure_started, previous_ensure_started)
+        self.assertEqual(app.ENGINE.HANDSHAKE_TIMEOUT, previous_timeout)
+        self.assertIs(app.WEB_ROOT, previous_web_root)
+
+    def test_start_rejects_a_different_asset_root_for_the_active_session(self):
+        android_host.stop()
+
+        class FakeHTTPServer:
+            def __init__(self, address, _handler):
+                self.server_address = (address[0], 19002)
+                self._stopped = threading.Event()
+
+            def serve_forever(self):
+                self._stopped.wait()
+
+            def shutdown(self):
+                self._stopped.set()
+
+            def server_close(self):
+                self._stopped.set()
+
+        with tempfile.TemporaryDirectory(prefix="pychess-host-assets-a-") as first, \
+             tempfile.TemporaryDirectory(prefix="pychess-host-assets-b-") as second:
+            Path(first, "index.html").write_text("<!doctype html><title>A</title>", encoding="utf-8")
+            Path(second, "index.html").write_text("<!doctype html><title>B</title>", encoding="utf-8")
+
+            with patch.object(android_host, "_ensure_started_in_process", new=lambda _self: None), \
+                 patch.object(app, "BoundedThreadingHTTPServer", FakeHTTPServer):
+                try:
+                    first_url = android_host.start(first, 0, TEST_SESSION_TOKEN)
+                    self.assertEqual(first_url, "http://127.0.0.1:19002/")
+                    self.assertEqual(android_host._HTTPD.web_root, Path(first).resolve())
+                    self.assertEqual(app.WEB_ROOT, Path(first).resolve())
+                    self.assertEqual(
+                        android_host.start(first, 0, TEST_SESSION_TOKEN),
+                        first_url,
+                        "A same-session start with port=0 must reuse its assigned endpoint",
+                    )
+
+                    with self.assertRaisesRegex(RuntimeError, "different web asset version"):
+                        android_host.start(second, 0, TEST_SESSION_TOKEN)
+
+                    # A rejected second Activity must not retarget the live
+                    # handler's global web root or replace its active listener.
+                    self.assertEqual(android_host._HTTPD.web_root, Path(first).resolve())
+                    self.assertEqual(app.WEB_ROOT, Path(first).resolve())
+                    self.assertEqual(android_host._HTTPD.server_address[1], 19002)
+                finally:
+                    if android_host._HTTPD is not None:
+                        android_host.stop()
+
     def test_queue_reader_close_unblocks_a_waiting_consumer(self):
         reader = _QueueReader(queue.Queue(), _OUTPUT_END)
         finished = threading.Event()

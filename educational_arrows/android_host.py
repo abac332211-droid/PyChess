@@ -238,6 +238,13 @@ def start(web_root: str, port: int, session_token: str) -> str:
     """Start the loopback app with an Android-only session token."""
     global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT, _PREVIOUS_WEB_ROOT
     session_token = _validate_session_token(session_token)
+    root = Path(web_root).resolve()
+    requested_port = int(port)
+    if not 0 <= requested_port <= 65535:
+        raise ValueError("Android host port must be in the range 0..65535")
+    if not root.is_dir() or not (root / "index.html").is_file():
+        raise FileNotFoundError(f"PyChess web assets not found in {root}")
+
     with _SERVER_LOCK:
         if _HTTPD is not None:
             active_token = getattr(_HTTPD, "session_token", None)
@@ -246,11 +253,13 @@ def start(web_root: str, port: int, session_token: str) -> str:
                 or not hmac.compare_digest(active_token, session_token)
             ):
                 raise RuntimeError("Android host is already running under a different session")
-            return f"http://127.0.0.1:{_HTTPD.server_address[1]}/"
-
-        root = Path(web_root).resolve()
-        if not root.is_dir() or not (root / "index.html").is_file():
-            raise FileNotFoundError(f"PyChess web assets not found in {root}")
+            active_root = getattr(_HTTPD, "web_root", None)
+            if active_root != root:
+                raise RuntimeError("Android host is already serving a different web asset version")
+            actual_port = int(_HTTPD.server_address[1])
+            if requested_port not in (0, actual_port):
+                raise RuntimeError("Android host is already running on a different port")
+            return f"http://127.0.0.1:{actual_port}/"
 
         previous_web_root = app.WEB_ROOT
         app.WEB_ROOT = root
@@ -280,6 +289,7 @@ def start(web_root: str, port: int, session_token: str) -> str:
         _PREVIOUS_WEB_ROOT = previous_web_root
         httpd.session_token = session_token
         httpd.require_session_token = True
+        httpd.web_root = root
         _PREVIOUS_HANDSHAKE_TIMEOUT = previous_handshake_timeout
         httpd.daemon_threads = True
         thread = threading.Thread(
@@ -287,8 +297,35 @@ def start(web_root: str, port: int, session_token: str) -> str:
             name="pychess-android-http",
             daemon=True,
         )
+        try:
+            # Publish the listener only after its serving thread has started.
+            # If Thread.start() fails (for example, resource exhaustion), keep
+            # the bound socket and embedded engine from becoming a false-ready
+            # host that later shutdown() could wait on forever.
+            thread.start()
+        except BaseException as start_error:
+            httpd.session_token = None
+            try:
+                httpd.server_close()
+            except BaseException as cleanup_error:
+                start_error.add_note(
+                    f"HTTP socket cleanup also failed: {type(cleanup_error).__name__}: {cleanup_error}"
+                )
+            try:
+                app.ENGINE.close()
+            except BaseException as cleanup_error:
+                start_error.add_note(
+                    f"Embedded engine cleanup also failed: {type(cleanup_error).__name__}: {cleanup_error}"
+                )
+            finally:
+                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+                app.ENGINE.HANDSHAKE_TIMEOUT = previous_handshake_timeout
+                app.WEB_ROOT = previous_web_root
+                _PREVIOUS_HANDSHAKE_TIMEOUT = None
+                _PREVIOUS_WEB_ROOT = None
+            raise
+
         _HTTPD, _HTTP_THREAD = httpd, thread
-        thread.start()
         return f"http://127.0.0.1:{httpd.server_address[1]}/"
 
 
@@ -302,25 +339,29 @@ def stop():
         httpd, thread = _HTTPD, _HTTP_THREAD
         try:
             if httpd is not None:
-                try:
-                    httpd.shutdown()
-                finally:
-                    httpd.server_close()
+                httpd.shutdown()
         finally:
             try:
+                # Closing the engine first unblocks accepted HTTP handlers
+                # waiting on UCI work. Only then may server_close() drain
+                # those handlers; reversing this order can deadlock teardown.
                 app.ENGINE.close()
             finally:
-                if httpd is not None:
-                    httpd.session_token = None
-                    httpd.require_session_token = True
-                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-                if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
-                    app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
-                    _PREVIOUS_HANDSHAKE_TIMEOUT = None
-                if _PREVIOUS_WEB_ROOT is not None:
-                    app.WEB_ROOT = _PREVIOUS_WEB_ROOT
-                    _PREVIOUS_WEB_ROOT = None
-                _HTTPD = None
-                _HTTP_THREAD = None
-                if thread is not None and thread is not threading.current_thread():
-                    thread.join(timeout=2.0)
+                try:
+                    if httpd is not None:
+                        httpd.server_close()
+                finally:
+                    if httpd is not None:
+                        httpd.session_token = None
+                        httpd.require_session_token = True
+                    app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+                    if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
+                        app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
+                        _PREVIOUS_HANDSHAKE_TIMEOUT = None
+                    if _PREVIOUS_WEB_ROOT is not None:
+                        app.WEB_ROOT = _PREVIOUS_WEB_ROOT
+                        _PREVIOUS_WEB_ROOT = None
+                    _HTTPD = None
+                    _HTTP_THREAD = None
+                    if thread is not None and thread is not threading.current_thread():
+                        thread.join(timeout=2.0)
