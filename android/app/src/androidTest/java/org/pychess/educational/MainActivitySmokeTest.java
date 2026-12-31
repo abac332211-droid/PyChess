@@ -803,6 +803,7 @@ public final class MainActivitySmokeTest {
                     new File(beforeRoot, "style.css").isFile());
 
             AtomicBoolean recreationInProgress = new AtomicBoolean(false);
+            CountDownLatch readersEnteredDuringRecreation = new CountDownLatch(2);
             CountDownLatch requestStartedDuringRecreation = new CountDownLatch(1);
             CountDownLatch readersReady = new CountDownLatch(2);
             CountDownLatch startReaders = new CountDownLatch(1);
@@ -817,6 +818,7 @@ public final class MainActivitySmokeTest {
                     for (int iteration = 0; iteration < 80; iteration++) {
                         int index = iteration % paths.length;
                         boolean duringRecreation = recreationInProgress.get();
+                        if (duringRecreation) readersEnteredDuringRecreation.countDown();
                         assertAssetResponse(beforeUrl + paths[index], hashes[index], paths[index]);
                         if (duringRecreation) requestStartedDuringRecreation.countDown();
                         Thread.sleep(15);
@@ -829,6 +831,8 @@ public final class MainActivitySmokeTest {
             startReaders.countDown();
 
             recreationInProgress.set(true);
+            assertTrue("Asset reader threads did not begin requests before Activity recreation",
+                    readersEnteredDuringRecreation.await(5, TimeUnit.SECONDS));
             scenario.recreate();
             recreationInProgress.set(false);
 
