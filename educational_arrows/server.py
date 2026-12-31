@@ -2724,6 +2724,8 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, *args, **kwargs):
         self._request_slots = threading.BoundedSemaphore(self.MAX_ACTIVE_REQUESTS)
+        self._request_condition = threading.Condition()
+        self._active_request_count = 0
         super().__init__(*args, **kwargs)
 
     def process_request(self, request, client_address):
@@ -2744,9 +2746,14 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
                 self.shutdown_request(request)
             return
 
+        with self._request_condition:
+            self._active_request_count += 1
         try:
             super().process_request(request, client_address)
-        except Exception:
+        except BaseException:
+            with self._request_condition:
+                self._active_request_count -= 1
+                self._request_condition.notify_all()
             self._request_slots.release()
             raise
 
@@ -2754,7 +2761,22 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._request_condition:
+                self._active_request_count -= 1
+                self._request_condition.notify_all()
             self._request_slots.release()
+
+    def server_close(self):
+        # ThreadingMixIn does not join daemon request threads. Drain every
+        # accepted handler before android_host.stop() closes/restarts the
+        # shared EngineBridge, otherwise an old request could outlive its
+        # session and observe a replacement engine session.
+        try:
+            super().server_close()
+        finally:
+            with self._request_condition:
+                while self._active_request_count:
+                    self._request_condition.wait()
 
 def main():
     import argparse
