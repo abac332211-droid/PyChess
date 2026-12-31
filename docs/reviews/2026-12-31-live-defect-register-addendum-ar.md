@@ -75,3 +75,26 @@
 6. حدّث Issue #76 بوصفها الفهرس المركزي، وأضف رابط الوثيقة/التقرير في فرع المراجعات.
 
 **الغرض النهائي:** تبقى قائمة العيوب وخط سيرها محفوظين في GitHub حتى لو انتهت المحادثات أو أُغلقت؛ المحادثة وسيلة تنفيذ، وليست مخزن الحقيقة للمشروع.
+
+---
+
+## سجل تنفيذ الدمج — PR #100 — 31 ديسمبر 2026
+
+بناءً على تفويض مالك المشروع، نُفذ الدمج بعد إعادة التحقق من PR HEAD والاختبارات المكتملة وحالة GitHub.
+
+- PR: [#100](https://github.com/abac332211-droid/PyChess/pull/100) — `MERGED`، أُغلق بعد الدمج.
+- طريقة الدمج: `squash`؛ إعداد المستودع رفض merge commits برسالة HTTP 405، لذلك استُخدم squash بعد فشل المحاولة الأولى دون تغيير المستودع.
+- PR HEAD المثبت عند الدمج: `e96dd14a6491a9e6fd2b0d8dbbf88c4be6ceedef` (قُدم كـ `expected_head_sha` لمنع دمج رأس متغير).
+- Merge commit على `main`: `b1534ed37a1799b46d2f7a8514f8a1432d485add`.
+- تحقق GitHub بعد العملية: PR `merged=true`؛ ومقارنة `main` مع Base السابق أظهرت `ahead_by=1`, `behind_by=0`.
+- PR #101 كان مدمجاً مسبقاً داخل فرع PR #100، وتضمن إصلاح ترتيب إغلاق المحرك وتصريف HTTP ضمن التغيير الذي دخل `main` عبر squash.
+
+### ما دخل main
+- ملفات Android الخمسة المسجلة في وصف PR #100: `MainActivity.java`, `MainActivitySmokeTest.java`, `android_host.py`, `server.py`, و`tests/test_android_embedded_host.py`.
+- الأدلة السابقة تظل محددة بنطاق merge candidate الذي اختبرته CI: Python 3.11/3.12 وBrowser، وAndroid instrumentation 3/3، وفحص 16 KiB.
+- لا يوجد ادعاء بأن اختبارات ما بعد الدمج قد أُعيد تشغيلها على commit `b1534ed...`؛ لا تُنقل نتائج merge-candidate إلى merge commit دون تشغيل مستقل.
+
+### القرار بعد الدمج
+- إصلاحات `AND-PORT-01`, `AND-LIFE-01`, و`AND-HOST-DRAIN-ORDER-01`: `MERGED — VERIFIED ON PRE-MERGE CANDIDATE`.
+- `main` يحتوي الآن الدمج. لم يتم إعلان إصدار v1.0 جاهزاً.
+- الهاتف الفعلي ما زال `NOT TESTED`، وبوابات الحقوق والتراخيص والتوقيع ومعايرة المستويات والمراجعة البشرية للتفسيرات تبقى مستقلة و`HOLD`.
