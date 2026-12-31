@@ -786,7 +786,18 @@ public final class MainActivity extends Activity {
                     PyObject result = host.callAttr(
                             "start", preparedWebRoot.getAbsolutePath(), REQUESTED_SERVER_PORT, sessionToken
                     );
-                    localUrl = validateLocalServerUrl(result.toString());
+                    try {
+                        localUrl = validateLocalServerUrl(result.toString());
+                    } catch (Throwable invalidLocalUrl) {
+                        // A host that returned an invalid endpoint must not be
+                        // left serving after the Activity rejects its address.
+                        try {
+                            host.callAttr("stop");
+                        } catch (Throwable stopError) {
+                            invalidLocalUrl.addSuppressed(stopError);
+                        }
+                        throw invalidLocalUrl;
+                    }
                     appUrl = localUrl;
                 }
                 Log.i(TAG, "startup:python-host-start complete elapsedMs="
@@ -865,6 +876,18 @@ public final class MainActivity extends Activity {
         File versionsRoot = new File(getFilesDir(), "pychess-web-versions");
         if (!versionsRoot.isDirectory() && !versionsRoot.mkdirs()) {
             throw new IllegalStateException("Cannot create " + versionsRoot);
+        }
+
+        File[] previousStages = versionsRoot.listFiles();
+        if (previousStages == null) {
+            throw new IllegalStateException("Cannot inspect " + versionsRoot);
+        }
+        for (File previousStage : previousStages) {
+            if (previousStage.getName().startsWith(".stage-")
+                    && !deleteRecursively(previousStage)) {
+                throw new IllegalStateException("Cannot remove abandoned asset staging directory "
+                        + previousStage);
+            }
         }
 
         File staging = new File(
