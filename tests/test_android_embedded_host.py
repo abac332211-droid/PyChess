@@ -139,12 +139,26 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="pychess-host-thread-start-") as tmp:
             Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
-            with patch.object(android_host, "_ensure_started_in_process", new=lambda _self: None), \\
-                 patch.object(app, "BoundedThreadingHTTPServer", side_effect=make_server), \\
-                 patch.object(threading.Thread, "start", side_effect=RuntimeError("thread start denied")), \\
-                 patch.object(app.ENGINE, "close", side_effect=lambda: cleanup_calls.append("engine")):
-                with self.assertRaisesRegex(RuntimeError, "thread start denied"):
-                    android_host.start(tmp, 0, TEST_SESSION_TOKEN)
+            with patch.object(
+                android_host,
+                "_ensure_started_in_process",
+                new=lambda _self: None,
+            ):
+                with patch.object(
+                    app, "BoundedThreadingHTTPServer", side_effect=make_server
+                ):
+                    with patch.object(
+                        threading.Thread,
+                        "start",
+                        side_effect=RuntimeError("thread start denied"),
+                    ):
+                        with patch.object(
+                            app.ENGINE,
+                            "close",
+                            side_effect=lambda: cleanup_calls.append("engine"),
+                        ):
+                            with self.assertRaisesRegex(RuntimeError, "thread start denied"):
+                                android_host.start(tmp, 0, TEST_SESSION_TOKEN)
 
         self.assertIsNotNone(fake_server)
         self.assertTrue(fake_server.closed)
