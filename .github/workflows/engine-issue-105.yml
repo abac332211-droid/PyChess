@@ -1,0 +1,48 @@
+name: Engine Issue 105 correctness regressions
+
+on:
+  push:
+    branches:
+      - engine/issue-105-correctness-2026-12-31
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-issue-105-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  focused-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - name: Install pinned test dependencies
+        run: python -m pip install --require-hashes -r requirements-test.txt
+      - name: Compile engine and test modules
+        run: python -m compileall -q engine.py pychess_engine educational_arrows tests tools
+      - name: Run Issue 105 repetition-history regression
+        run: python -m unittest tests.test_issue105_history_regressions -v
+      - name: Run TT, PV and search correctness tests
+        run: |
+          python -m unittest tests.test_tt tests.test_tt_pv tests.test_tt_pv_integration tests.test_search -v
+      - name: Run quiescence, UCI and bridge lifecycle tests
+        run: |
+          python -m unittest tests.test_quiescence_generation tests.test_uci_concurrency tests.test_engine_bridge tests.test_engine_bridge_lifecycle tests.test_engine_bridge_shutdown -v
+      - name: Run Syzygy tests
+        run: python -m unittest tests.test_syzygy -v
