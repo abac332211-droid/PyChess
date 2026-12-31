@@ -126,7 +126,6 @@ jobs:
       - name: Verify PR head is still current before spending runner time
         id: freshness
         if: ${{ steps.scope.outputs.run_android != 'false' }}
-        continue-on-error: true
         uses: actions/github-script@v7
         with:
           script: |
@@ -222,7 +221,6 @@ jobs:
       - name: Verify PR head is still current before emulator boot
         id: final-freshness
         if: ${{ success() && steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
-        continue-on-error: true
         uses: actions/github-script@v7
         with:
           script: |
