@@ -252,6 +252,106 @@ class TestSyzygy(unittest.TestCase):
         self.assertEqual(result["score"], (None, None))
 
 
+    def test_root_probe_selects_rule50_safe_promotion_from_synthetic_five_piece_vector(self):
+        fen = "4K1k1/1N1P4/8/8/8/1q6/8/8 w - - 0 1"
+
+        # Synthetic DTZ vector for exercising probe_root's Rule-50 conversion.
+        # It is NOT a transcription of the complete Lichess response: the
+        # raw service payload and SHA-256 were not retained. Lichess's own
+        # lila-tablebase/test.py independently confirms this exact root FEN
+        # is blessed-loss and that d7d8n is the first move (cursed-win), with
+        # Na5 (b7a5) second (win). That source does not publish DTZ values for
+        # all ten moves. The values below are therefore test inputs only.
+        # DTZ is interpreted from the child side-to-move perspective (Black).
+        synthetic_dtz = {
+            "d7d8n": 103,
+            "b7a5": 5,
+            "e8e7": 1,
+            "e8d8": 1,
+            "b7c5": 3,
+            "b7d8": 3,
+            "b7d6": 3,
+            "d7d8q": 1,
+            "d7d8r": 1,
+            "d7d8b": 1,
+        }
+        expected_child_fens = {
+            "b7a5": "4K1k1/3P4/8/N7/8/1q6/8/8 b - - 1 1",
+            "b7c5": "4K1k1/3P4/8/2N5/8/1q6/8/8 b - - 1 1",
+            "b7d6": "4K1k1/3P4/3N4/8/8/1q6/8/8 b - - 1 1",
+            "b7d8": "3NK1k1/3P4/8/8/8/1q6/8/8 b - - 1 1",
+            "d7d8b": "3BK1k1/1N6/8/8/8/1q6/8/8 b - - 0 1",
+            "d7d8n": "3NK1k1/1N6/8/8/8/1q6/8/8 b - - 0 1",
+            "d7d8q": "3QK1k1/1N6/8/8/8/1q6/8/8 b - - 0 1",
+            "d7d8r": "3RK1k1/1N6/8/8/8/1q6/8/8 b - - 0 1",
+            "e8d8": "3K2k1/1N1P4/8/8/8/1q6/8/8 b - - 1 1",
+            "e8e7": "6k1/1N1PK3/8/8/8/1q6/8/8 b - - 1 1",
+        }
+        probed = {}
+
+        def probe_synthetic_dtz(board):
+            move_uci = board.peek().uci()
+            self.assertIn(move_uci, synthetic_dtz)
+            self.assertNotIn(move_uci, probed)
+            probed[move_uci] = (
+                board.fen(),
+                board.halfmove_clock,
+                board.fullmove_number,
+            )
+            return synthetic_dtz[move_uci]
+
+        manager = SyzygyManager(max_pieces=5)
+        manager.reader = _FakeReader(dtz_fn=probe_synthetic_dtz)
+        pos = Position(fen, strict_fen=True)
+        legal_uci = {move_to_uci(move) for move in pos.legal_moves()}
+        self.assertSetEqual(legal_uci, set(synthetic_dtz))
+
+        # With MultiPV=1, the root tablebase path must select the only
+        # Rule-50 draw among nine moves that lose for the root player.
+        output = io.StringIO()
+        searcher = Searcher(
+            pos,
+            TranspositionTable(1),
+            syzygy=manager,
+            output_stream=output,
+        )
+        best, pv = searcher.search_with_pv(max_depth=1, silent=False)
+        self.assertEqual(move_to_uci(best), "d7d8n")
+        self.assertEqual([move_to_uci(move) for move in pv], ["d7d8n"])
+        self.assertIn("pychess-root-tablebase", output.getvalue())
+        self.assertIn("info depth 0 score cp 0 pv d7d8n", output.getvalue())
+
+        # Every legal root move must have reached the synthetic reader,
+        # and python-chess child FEN/counters must match the independently
+        # enumerated transitions.
+        self.assertEqual(set(probed), set(synthetic_dtz))
+        self.assertEqual(len(probed), 10)
+        for move_uci, expected_fen in expected_child_fens.items():
+            with self.subTest(move=move_uci):
+                self.assertEqual(probed[move_uci][0], expected_fen)
+                self.assertEqual(probed[move_uci][2], 1)
+                expected_halfmove = 0 if move_uci.startswith("d7d8") else 1
+                self.assertEqual(probed[move_uci][1], expected_halfmove)
+
+        # MultiPV deliberately bypasses probe_root; it must not inherit the
+        # root-only DTZ decision or pretend that the Lichess ordering is its PV.
+        multipv_searcher = Searcher(
+            Position(fen, strict_fen=True),
+            TranspositionTable(1),
+            syzygy=manager,
+            multipv=2,
+            output_stream=io.StringIO(),
+        )
+        with patch.object(manager, "probe_root", wraps=manager.probe_root) as root_probe:
+            multipv_best, multipv_pv = multipv_searcher.search_with_pv(
+                max_depth=1, silent=True
+            )
+        root_probe.assert_not_called()
+        self.assertIsNotNone(multipv_best)
+        self.assertIn(multipv_best, Position(fen, strict_fen=True).legal_moves())
+        self.assertTrue(multipv_pv)
+
+
 @unittest.skipUnless(SYZYGY_AVAILABLE, "python-chess not installed")
 class TestRealSyzygyFixtures(unittest.TestCase):
     TABLES = Path(__file__).parent / "data" / "syzygy"
