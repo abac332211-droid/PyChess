@@ -79,38 +79,66 @@ jobs:
             exit 1
           }
 
-          # Select the newest run containing each required job. A newer failed or
-          # in-progress run is authoritative; do not fall back to an older success.
+          # Bind each required job to the newest run of its owning workflow.
+          # This prevents an older successful run from masking a newer run where
+          # the required job is missing, renamed, failed, or still in progress.
+          declare -A expected_workflows=()
+          expected_workflows["Validate Python 3.11"]="educational-arrows-mvp"
+          expected_workflows["Validate Python 3.12"]="educational-arrows-mvp"
+          expected_workflows["Browser integration and evidence (Python 3.12)"]="educational-arrows-mvp"
+          expected_workflows["Build PyChess APK and test on Android emulator"]="Android APK and emulator validation"
+
           declare -A selected_jobs=()
           declare -A selected_run_ids=()
           declare -A selected_run_status=()
           declare -A selected_run_conclusions=()
-          while IFS= read -r run_id; do
-            [[ -n "$run_id" ]] || continue
-            run_record="$(jq -c --argjson id "$run_id" '.workflow_runs[] | select(.id == $id)' <<< "$workflow_runs")"
-            run_status="$(jq -r '.status // ""' <<< "$run_record")"
-            run_conclusion="$(jq -r '.conclusion // ""' <<< "$run_record")"
-            jobs_json="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100")"
+          declare -A selected_workflow_run_ids=()
+          declare -A selected_workflow_status=()
+          declare -A selected_workflow_conclusions=()
+          declare -A selected_workflow_jobs_json=()
 
-            for required in \
-              "Validate Python 3.11" \
-              "Validate Python 3.12" \
-              "Browser integration and evidence (Python 3.12)" \
-              "Build PyChess APK and test on Android emulator"
-            do
-              if [[ -z "${selected_jobs[$required]+present}" ]]; then
-                job="$(jq -c --arg name "$required" '
-                  [.jobs[] | select(.name == $name)] | last // empty
-                ' <<< "$jobs_json")"
-                if [[ -n "$job" && "$job" != "null" ]]; then
-                  selected_jobs["$required"]="$job"
-                  selected_run_ids["$required"]="$run_id"
-                  selected_run_status["$required"]="$run_status"
-                  selected_run_conclusions["$required"]="$run_conclusion"
+          for required in \
+            "Validate Python 3.11" \
+            "Validate Python 3.12" \
+            "Browser integration and evidence (Python 3.12)" \
+            "Build PyChess APK and test on Android emulator"
+          do
+            expected_workflow="${expected_workflows[$required]}"
+            if [[ -z "${selected_workflow_run_ids[$expected_workflow]+present}" ]]; then
+              selected_run=""
+              while IFS= read -r run_id; do
+                [[ -n "$run_id" ]] || continue
+                run_record="$(jq -c --argjson id "$run_id" '.workflow_runs[] | select(.id == $id)' <<< "$workflow_runs")"
+                run_name="$(jq -r '.name // ""' <<< "$run_record")"
+                if [[ "$run_name" == "$expected_workflow" ]]; then
+                  selected_run="$run_record"
+                  selected_workflow_run_ids["$expected_workflow"]="$run_id"
+                  selected_workflow_status["$expected_workflow"]="$(jq -r '.status // ""' <<< "$run_record")"
+                  selected_workflow_conclusions["$expected_workflow"]="$(jq -r '.conclusion // ""' <<< "$run_record")"
+                  break
                 fi
-              fi
-            done
-          done <<< "$run_ids"
+              done <<< "$run_ids"
+
+              [[ -n "$selected_run" ]] || {
+                echo "::error::No matching workflow run found for required workflow: $expected_workflow"
+                exit 1
+              }
+
+              selected_workflow_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/${selected_workflow_run_ids[$expected_workflow]}/jobs?per_page=100")"
+              selected_workflow_jobs_json["$expected_workflow"]="$selected_workflow_jobs"
+            fi
+
+            job="$(jq -c --arg name "$required" '[.jobs[] | select(.name == $name)] | last // empty' <<< "${selected_workflow_jobs_json[$expected_workflow]}")"
+            [[ -n "$job" && "$job" != "null" ]] || {
+              echo "::error::Required job is missing from the newest matching workflow run: $required (workflow=$expected_workflow run=${selected_workflow_run_ids[$expected_workflow]})"
+              exit 1
+            }
+
+            selected_jobs["$required"]="$job"
+            selected_run_ids["$required"]="${selected_workflow_run_ids[$expected_workflow]}"
+            selected_run_status["$required"]="${selected_workflow_status[$expected_workflow]}"
+            selected_run_conclusions["$required"]="${selected_workflow_conclusions[$expected_workflow]}"
+          done
 
           for required in \
             "Validate Python 3.11" \
