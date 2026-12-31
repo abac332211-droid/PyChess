@@ -21,6 +21,50 @@ class TestRulesAndDraws(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Position(fen, strict_fen=True)
 
+    def test_strict_fen_rejects_more_than_eight_pawns_per_side(self):
+        valid_white = "4k3/8/8/8/8/8/PPPPPPPP/4K3 w - - 0 1"
+        valid_black = "4k3/pppppppp/8/8/8/8/8/4K3 w - - 0 1"
+        too_many_white = "4k3/8/8/8/8/P7/PPPPPPPP/4K3 w - - 0 1"
+        too_many_black = "4k3/pppppppp/p7/8/8/8/8/4K3 w - - 0 1"
+
+        self.assertEqual(Position(valid_white, strict_fen=True).to_fen(), valid_white)
+        self.assertEqual(Position(valid_black, strict_fen=True).to_fen(), valid_black)
+
+        for fen, color in (
+            (too_many_white, "white"),
+            (too_many_black, "black"),
+        ):
+            with self.subTest(color=color):
+                with self.assertRaisesRegex(ValueError, f"too many {color} pawns"):
+                    Position(fen, strict_fen=True)
+
+        # The explicit compatibility mode retains its historical permissiveness.
+        self.assertEqual(
+            Position(too_many_white, strict_fen=False).to_fen(),
+            too_many_white,
+        )
+
+    def test_rejected_excess_pawn_fen_does_not_mutate_existing_position(self):
+        position = Position()
+        before = (
+            position.to_fen(),
+            position.hash,
+            list(position.history),
+            position.rep_floor,
+            position.rep_context,
+        )
+        invalid = "4k3/8/8/8/8/P7/PPPPPPPP/4K3 w - - 0 1"
+        with self.assertRaisesRegex(ValueError, "too many white pawns"):
+            position.load_fen(invalid, strict=True)
+        after = (
+            position.to_fen(),
+            position.hash,
+            list(position.history),
+            position.rep_floor,
+            position.rep_context,
+        )
+        self.assertEqual(after, before)
+
     def test_strict_fen_counters_require_ascii_decimal_digits(self):
         valid = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
         invalid = (
