@@ -222,3 +222,19 @@ Browser job `164056463904`: اكتمل `success`؛ أمر التكامل الف�
 ملاحظة السجل: ظهر تحذير Node `DEP0169 url.parse()` أثناء تثبيت/تشغيل Playwright، لكن الوظيفة اكتملت بنجاح ولا توجد أخطاء JavaScript في دليل المتصفح. لم يُعامل التحذير كعيب منتج مثبت.
 
 Android job `164054858898` لا يزال قيد التنفيذ، والخطوة الوحيدة النشطة هي `Run instrumentation test on Android emulator`. لا ترفع حالة PR #98 إلى PASS الكلي قبل نجاح هذه الخطوة.
+
+
+### نتيجة المراجعة والدمج — PR #98، 31 ديسمبر 2026
+
+أُعيد فحص PR #98 على الحالة الحية قبل الدمج:
+- HEAD الدقيق: `5674a55d3b728b322363c2248ecd6ed65e2e61ea`؛ Base: `b1534ed37a1799b46d2f7a8514f8a1432d485add`.
+- PR غير Draft، وGitHub أظهر `mergeable=true` و`mergeable_state=clean`، وملف واحد فقط `tests/test_syzygy.py` (+100 سطر، بلا حذف أو تغيير إنتاجي).
+- فحوص Python 3.11 وPython 3.12 وBrowser integration وAndroid emulator كلها انتهت `success` على HEAD نفسه. Android instrumentation وفحص 16 KiB ورفع التقارير كلها نجحت.
+- Artifact تقارير Android: `18340275281`؛ APK: `18337927287`.
+- وصف PR يصرح بوضوح أن متجه DTZ اصطناعي، وأن مرجع Lichess المثبت يدعم تصنيف الجذر وأول نقلتين فقط. لا ادعاء ببيانات DTZ خارجية كاملة.
+- ملاحظة غير حاجبة: تحقق MultiPV=2 يثبت تجاوز root probe ووجود أفضل نقلة قانونية وPV غير فارغ، ولا يثبت عدد خطوط MultiPV أو تطابق بداية PV مع best move. هذا ليس شرطاً معلناً لهذا الاختبار ولا يفرض ترتيب Lichess.
+
+**القرار: MERGED** بطريقة Squash، مع تثبيت الرأس المتوقع لمنع دمج رأس متغير.
+- Merge commit: `1859a9f85f437dfb3a51e2f7c5781edabfbbb83e`.
+- تحقق GitHub بعد العملية: PR #98 مغلق و`merged=true`، ورأس `main` الحالي يساوي Merge commit أعلاه.
+- لم تظهر حتى لحظة التحقق تشغيلات `push` أو Check Runs على Merge commit الجديد؛ لذا تحقق ما بعد الدمج على SHA `1859a9f...` = `NOT TESTED` حتى الآن. نجاح الفحوص الأربعة على رأس PR قبل الدمج مثبت ولا يُعاد وصفه كتشغيل post-merge.
