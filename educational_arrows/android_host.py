@@ -238,6 +238,13 @@ def start(web_root: str, port: int, session_token: str) -> str:
     """Start the loopback app with an Android-only session token."""
     global _HTTPD, _HTTP_THREAD, _PREVIOUS_HANDSHAKE_TIMEOUT, _PREVIOUS_WEB_ROOT
     session_token = _validate_session_token(session_token)
+    root = Path(web_root).resolve()
+    requested_port = int(port)
+    if not 0 <= requested_port <= 65535:
+        raise ValueError("Android host port must be in the range 0..65535")
+    if not root.is_dir() or not (root / "index.html").is_file():
+        raise FileNotFoundError(f"PyChess web assets not found in {root}")
+
     with _SERVER_LOCK:
         if _HTTPD is not None:
             active_token = getattr(_HTTPD, "session_token", None)
@@ -246,11 +253,13 @@ def start(web_root: str, port: int, session_token: str) -> str:
                 or not hmac.compare_digest(active_token, session_token)
             ):
                 raise RuntimeError("Android host is already running under a different session")
-            return f"http://127.0.0.1:{_HTTPD.server_address[1]}/"
-
-        root = Path(web_root).resolve()
-        if not root.is_dir() or not (root / "index.html").is_file():
-            raise FileNotFoundError(f"PyChess web assets not found in {root}")
+            active_root = getattr(_HTTPD, "web_root", None)
+            if active_root != root:
+                raise RuntimeError("Android host is already serving a different web asset version")
+            actual_port = int(_HTTPD.server_address[1])
+            if requested_port not in (0, actual_port):
+                raise RuntimeError("Android host is already running on a different port")
+            return f"http://127.0.0.1:{actual_port}/"
 
         previous_web_root = app.WEB_ROOT
         app.WEB_ROOT = root
@@ -280,6 +289,7 @@ def start(web_root: str, port: int, session_token: str) -> str:
         _PREVIOUS_WEB_ROOT = previous_web_root
         httpd.session_token = session_token
         httpd.require_session_token = True
+        httpd.web_root = root
         _PREVIOUS_HANDSHAKE_TIMEOUT = previous_handshake_timeout
         httpd.daemon_threads = True
         thread = threading.Thread(
