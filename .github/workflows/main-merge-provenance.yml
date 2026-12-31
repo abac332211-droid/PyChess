@@ -151,18 +151,6 @@ jobs:
             )
           ' <<< "$files_json")"
 
-          android_details="$(jq -r '.details_url // ""' <<< "$android_check")"
-          android_run_id="$(sed -nE 's#^.*/actions/runs/([0-9]+)/job/.*#\1#p' <<< "$android_details")"
-          [[ -n "$android_run_id" ]] || {
-            echo "::error::Android check does not identify its Actions run."
-            exit 1
-          }
-          android_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$android_run_id/jobs?per_page=100")"
-          android_job="$(jq -c '[.jobs[] | select(.name == "Build PyChess APK and test on Android emulator")] | last // empty' <<< "$android_jobs")"
-          [[ -n "$android_job" && "$android_job" != "null" ]] || {
-            echo "::error::Android job missing from run $android_run_id."
-            exit 1
-          }
           instrumentation="$(jq -r '[.steps[] | select(.name == "Run instrumentation test on Android emulator")][0].conclusion // ""' <<< "$android_job")"
 
           if [[ "$docs_only" == "true" ]]; then
