@@ -64,32 +64,83 @@ jobs:
             exit 1
           }
 
-          checks="$(gh api "/repos/$GITHUB_REPOSITORY/commits/$pr_head_sha/check-runs?per_page=100")"
-          android_check=""
+          # Resolve Actions evidence through workflow runs, not check-runs PR
+          # associations. GitHub may omit pull_requests[] from generated check runs.
+          workflow_runs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$pr_head_sha&event=pull_request&per_page=100")"
+          run_ids="$(jq -r --arg sha "$pr_head_sha" '
+            [.workflow_runs[]
+              | select(.head_sha == $sha and .event == "pull_request")]
+            | sort_by(.run_started_at // .created_at // "")
+            | reverse
+            | .[].id
+          ' <<< "$workflow_runs")"
+          [[ -n "$run_ids" ]] || {
+            echo "::error::No pull_request workflow runs found for tested SHA $pr_head_sha."
+            exit 1
+          }
+
+          # Select the newest run containing each required job. A newer failed or
+          # in-progress run is authoritative; do not fall back to an older success.
+          declare -A selected_jobs=()
+          declare -A selected_run_ids=()
+          declare -A selected_run_status=()
+          declare -A selected_run_conclusions=()
+          while IFS= read -r run_id; do
+            [[ -n "$run_id" ]] || continue
+            run_record="$(jq -c --argjson id "$run_id" '.workflow_runs[] | select(.id == $id)' <<< "$workflow_runs")"
+            run_status="$(jq -r '.status // ""' <<< "$run_record")"
+            run_conclusion="$(jq -r '.conclusion // ""' <<< "$run_record")"
+            jobs_json="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100")"
+
+            for required in \
+              "Validate Python 3.11" \
+              "Validate Python 3.12" \
+              "Browser integration and evidence (Python 3.12)" \
+              "Build PyChess APK and test on Android emulator"
+            do
+              if [[ -z "${selected_jobs[$required]+present}" ]]; then
+                job="$(jq -c --arg name "$required" '
+                  [.jobs[] | select(.name == $name)] | last // empty
+                ' <<< "$jobs_json")"
+                if [[ -n "$job" && "$job" != "null" ]]; then
+                  selected_jobs["$required"]="$job"
+                  selected_run_ids["$required"]="$run_id"
+                  selected_run_status["$required"]="$run_status"
+                  selected_run_conclusions["$required"]="$run_conclusion"
+                fi
+              fi
+            done
+          done <<< "$run_ids"
+
           for required in \
             "Validate Python 3.11" \
             "Validate Python 3.12" \
             "Browser integration and evidence (Python 3.12)" \
             "Build PyChess APK and test on Android emulator"
           do
-            check="$(jq -c --arg name "$required" --arg sha "$pr_head_sha" --argjson pr "$pr_number" '
-              [.check_runs[]
-                | select(.name == $name and .head_sha == $sha)
-                | select(any(.pull_requests[]?; .number == $pr))
-              ] | sort_by(.started_at // "") | last // empty
-            ' <<< "$checks")"
-            [[ -n "$check" && "$check" != "null" ]] || {
-              echo "::error::Missing required PR check on tested SHA: $required"
+            job="${selected_jobs[$required]:-}"
+            [[ -n "$job" ]] || {
+              echo "::error::Missing required Actions job on tested SHA: $required"
               exit 1
             }
-            check_status="$(jq -r '.status // ""' <<< "$check")"
-            check_conclusion="$(jq -r '.conclusion // ""' <<< "$check")"
-            [[ "$check_status" == "completed" && "$check_conclusion" == "success" ]] || {
-              echo "::error::Required PR check did not pass: $required ($check_status/$check_conclusion)"
+            job_status="$(jq -r '.status // ""' <<< "$job")"
+            job_conclusion="$(jq -r '.conclusion // ""' <<< "$job")"
+            run_status="${selected_run_status[$required]}"
+            run_conclusion="${selected_run_conclusions[$required]}"
+            [[ "$run_status" == "completed" && "$run_conclusion" == "success" &&
+               "$job_status" == "completed" && "$job_conclusion" == "success" ]] || {
+              echo "::error::Required Actions job did not pass on tested SHA: $required (run=$run_status/$run_conclusion job=$job_status/$job_conclusion)"
               exit 1
             }
-            [[ "$required" != "Build PyChess APK and test on Android emulator" ]] || android_check="$check"
           done
+
+          android_run_id="${selected_run_ids["Build PyChess APK and test on Android emulator"]}"
+          android_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$android_run_id/jobs?per_page=100")"
+          android_job="$(jq -c '[.jobs[] | select(.name == "Build PyChess APK and test on Android emulator")] | last // empty' <<< "$android_jobs")"
+          [[ -n "$android_job" && "$android_job" != "null" ]] || {
+            echo "::error::Android job missing from workflow run $android_run_id."
+            exit 1
+          }
 
           # Verify emulator instrumentation itself for every non-docs PR.
           files_json="$(gh api --paginate "/repos/$GITHUB_REPOSITORY/pulls/$pr_number/files?per_page=100" | jq -s 'add')"
