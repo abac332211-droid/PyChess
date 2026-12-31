@@ -6,6 +6,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
@@ -900,9 +902,11 @@ public final class MainActivity extends Activity {
                 return published;
             }
 
-            // Staging and published directories share a parent filesystem. The
-            // final name becomes visible only after every asset is copied and verified.
-            if (!staging.renameTo(published)) {
+            // Os.rename maps to the same-filesystem POSIX rename operation:
+            // the completed directory appears under its published name atomically.
+            try {
+                Os.rename(staging.getAbsolutePath(), published.getAbsolutePath());
+            } catch (ErrnoException renameError) {
                 if (published.isDirectory()
                         && expectedDigest.equals(digestDirectory(published, ""))) {
                     if (!deleteRecursively(staging)) {
@@ -910,7 +914,10 @@ public final class MainActivity extends Activity {
                     }
                     return published;
                 }
-                throw new IllegalStateException("Cannot atomically publish web asset version " + published);
+                throw new IllegalStateException(
+                        "Cannot atomically publish web asset version " + published,
+                        renameError
+                );
             }
             if (!expectedDigest.equals(digestDirectory(published, ""))) {
                 throw new IllegalStateException("Published Android web assets failed SHA-256 verification");
