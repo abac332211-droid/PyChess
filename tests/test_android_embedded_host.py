@@ -103,6 +103,91 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     android_host.start(tmp, 0, "B" * 43)
                 android_host.stop()
 
+    def test_stop_drains_active_http_handlers_before_engine_close(self):
+        android_host.stop()
+        request_entered = threading.Event()
+        release_request = threading.Event()
+        engine_close_entered = threading.Event()
+        request_results = []
+        stop_errors = []
+
+        class BlockingHandler(app.BaseHTTPRequestHandler):
+            def do_GET(self):
+                request_entered.set()
+                if not release_request.wait(5):
+                    self.send_error(504, "test request release timed out")
+                    return
+                body = b"request-complete"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, _fmt, *_args):
+                pass
+
+        def close_engine():
+            engine_close_entered.set()
+
+        def stop_host():
+            try:
+                android_host.stop()
+            except Exception as exc:
+                stop_errors.append(exc)
+
+        with tempfile.TemporaryDirectory(prefix="pychess-http-drain-") as tmp:
+            Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
+            with patch.object(
+                android_host, "_ensure_started_in_process", new=lambda _self: None
+            ), patch.object(app, "Handler", BlockingHandler), patch.object(
+                app.ENGINE, "close", side_effect=close_engine
+            ):
+                try:
+                    url = android_host.start(tmp, 0, TEST_SESSION_TOKEN)
+                    port = int(url.rsplit(":", 1)[1].rstrip("/"))
+
+                    def make_request():
+                        connection = http.client.HTTPConnection(
+                            "127.0.0.1", port, timeout=5
+                        )
+                        try:
+                            connection.request("GET", "/")
+                            response = connection.getresponse()
+                            request_results.append((response.status, response.read()))
+                        except Exception as exc:
+                            request_results.append(exc)
+                        finally:
+                            connection.close()
+
+                    requester = threading.Thread(target=make_request, daemon=True)
+                    requester.start()
+                    self.assertTrue(
+                        request_entered.wait(2),
+                        "The HTTP request handler did not enter its blocking section",
+                    )
+
+                    stopper = threading.Thread(target=stop_host, daemon=True)
+                    stopper.start()
+                    self.assertFalse(
+                        engine_close_entered.wait(0.2),
+                        "EngineBridge.close ran while an accepted HTTP handler was still active",
+                    )
+
+                    release_request.set()
+                    requester.join(timeout=3)
+                    stopper.join(timeout=3)
+                    self.assertFalse(requester.is_alive(), "HTTP request did not finish")
+                    self.assertFalse(stopper.is_alive(), "Host shutdown did not finish")
+                    self.assertFalse(stop_errors, stop_errors)
+                    self.assertTrue(engine_close_entered.is_set())
+                    self.assertEqual(request_results, [(200, b"request-complete")])
+                    self.assertIsNone(android_host._HTTPD)
+                    self.assertIsNone(android_host._HTTP_THREAD)
+                finally:
+                    release_request.set()
+                    if android_host._HTTPD is not None:
+                        android_host.stop()
+
     def test_start_rejects_out_of_range_ports(self):
         for port in (-1, 65536):
             with self.subTest(port=port):
