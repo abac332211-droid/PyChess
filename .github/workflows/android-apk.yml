@@ -32,7 +32,7 @@ jobs:
     name: Determine whether Android instrumentation is required
     runs-on: ubuntu-latest
     outputs:
-      run_android: \${{ steps.scope.outputs.run_android }}
+      run_android: ${{ steps.scope.outputs.run_android }}
     steps:
       - name: Classify PR impact or scheduled batch threshold
         id: scope
@@ -42,7 +42,7 @@ jobs:
             const { owner, repo } = context.repo;
             const setDecision = (run, reason) => {
               core.setOutput("run_android", run ? "true" : "false");
-              core.info(\`\${run ? "RUN" : "SKIP"} Android instrumentation: \${reason}\`);
+              core.info(`${run ? "RUN" : "SKIP"} Android instrumentation: ${reason}`);
             };
 
             if (context.eventName === "pull_request") {
@@ -107,9 +107,9 @@ jobs:
               });
 
               if (comparison.status === "ahead" && comparison.ahead_by >= 5) {
-                setDecision(true, \`\${comparison.ahead_by} main commits since the last successful full integration run\`);
+                setDecision(true, `${comparison.ahead_by} main commits since the last successful full integration run`);
               } else if (comparison.status === "ahead" || comparison.status === "identical") {
-                setDecision(false, \`\${comparison.ahead_by ?? 0} main commits since the last successful full integration run; threshold is five\`);
+                setDecision(false, `${comparison.ahead_by ?? 0} main commits since the last successful full integration run; threshold is five`);
               } else {
                 setDecision(true, "main history comparison was not a simple fast-forward; fail-closed");
               }
@@ -122,7 +122,7 @@ jobs:
   android:
     name: Build PyChess APK and test on Android emulator
     needs: android-scope
-    if: \${{ always() && (needs.android-scope.result != 'success' || needs.android-scope.outputs.run_android == 'true') }}
+    if: ${{ always() && (needs.android-scope.result != 'success' || needs.android-scope.outputs.run_android == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
