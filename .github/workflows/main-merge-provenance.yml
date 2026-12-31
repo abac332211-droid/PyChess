@@ -2,87 +2,146 @@ name: main-merge-provenance
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
+  actions: read
+  checks: read
   contents: read
   pull-requests: read
 
 jobs:
-  verify-merge-source:
-    name: Verify merged commit provenance
+  verify-merge-source-and-tested-tree:
+    name: Verify merged source tree and PR validation
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Check out exact pushed commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Verify checkout matches the push SHA
-        shell: bash
-        run: |
-          actual="$(git rev-parse HEAD)"
-          if [ "$actual" != "$GITHUB_SHA" ]; then
-            echo "::error::Checkout SHA ($actual) does not match push SHA ($GITHUB_SHA)."
-            exit 1
-          fi
-          echo "Verified exact main commit: $GITHUB_SHA"
-
-      - name: Verify the pushed SHA maps to a merged main pull request
+      - name: Verify merged PR, source tree, and required checks
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          set -euo pipefail
+
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]] || {
+            echo "::error::Checkout SHA differs from pushed main SHA."
+            exit 1
+          }
+
           matched_pr=""
           for attempt in 1 2 3 4 5 6; do
-            response="$(gh api \
-              -H "Accept: application/vnd.github+json" \
-              "/repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" 2>/dev/null || true)"
-
-            if [ -n "$response" ]; then
+            response="$(gh api "/repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" 2>/dev/null || true)"
+            if [[ -n "$response" ]]; then
               matched_pr="$(jq -c --arg sha "$GITHUB_SHA" '
-                [.[] |
-                  select(
-                    .base.ref == "main" and
-                    .merged_at != null and
-                    .merge_commit_sha == $sha
-                  )
-                ] | .[0] // empty
+                [.[] | select(.base.ref == "main" and .merged_at != null and .merge_commit_sha == $sha)]
+                | .[0] // empty
               ' <<< "$response" 2>/dev/null || true)"
             fi
-
-            if [ -n "$matched_pr" ] && [ "$matched_pr" != "null" ]; then
-              break
-            fi
-
-            if [ "$attempt" -lt 6 ]; then
-              sleep 5
-            fi
+            [[ -n "$matched_pr" && "$matched_pr" != "null" ]] && break
+            [[ "$attempt" -eq 6 ]] || sleep 5
           done
-
-          if [ -z "$matched_pr" ] || [ "$matched_pr" = "null" ]; then
-            echo "::error::No merged PR associated with exact main SHA $GITHUB_SHA was found."
-            echo "This check is fail-closed; inspect the push source and GitHub PR association."
+          [[ -n "$matched_pr" && "$matched_pr" != "null" ]] || {
+            echo "::error::No merged main PR is associated with this exact SHA."
             exit 1
-          fi
+          }
 
           pr_number="$(jq -r '.number' <<< "$matched_pr")"
-          pr_url="$(jq -r '.html_url' <<< "$matched_pr")"
-          pr_title="$(jq -r '.title' <<< "$matched_pr")"
           pr_head_sha="$(jq -r '.head.sha' <<< "$matched_pr")"
-          merged_at="$(jq -r '.merged_at' <<< "$matched_pr")"
+          pr_title="$(jq -r '.title' <<< "$matched_pr")"
+          pr_url="$(jq -r '.html_url' <<< "$matched_pr")"
+
+          merge_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq '.tree.sha')"
+          tested_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$pr_head_sha" --jq '.tree.sha')"
+          [[ -n "$merge_tree" && "$merge_tree" == "$tested_tree" ]] || {
+            echo "::error::Merged main tree differs from the validated PR head tree."
+            echo "merge=$merge_tree tested=$tested_tree"
+            exit 1
+          }
+
+          checks="$(gh api "/repos/$GITHUB_REPOSITORY/commits/$pr_head_sha/check-runs?per_page=100")"
+          android_check=""
+          for required in \
+            "Validate Python 3.11" \
+            "Validate Python 3.12" \
+            "Browser integration and evidence (Python 3.12)" \
+            "Build PyChess APK and test on Android emulator"
+          do
+            check="$(jq -c --arg name "$required" --arg sha "$pr_head_sha" --argjson pr "$pr_number" '
+              [.check_runs[]
+                | select(.name == $name and .head_sha == $sha)
+                | select(any(.pull_requests[]?; .number == $pr))
+              ] | sort_by(.started_at // "") | last // empty
+            ' <<< "$checks")"
+            [[ -n "$check" && "$check" != "null" ]] || {
+              echo "::error::Missing required PR check on tested SHA: $required"
+              exit 1
+            }
+            check_status="$(jq -r '.status // ""' <<< "$check")"
+            check_conclusion="$(jq -r '.conclusion // ""' <<< "$check")"
+            [[ "$check_status" == "completed" && "$check_conclusion" == "success" ]] || {
+              echo "::error::Required PR check did not pass: $required ($check_status/$check_conclusion)"
+              exit 1
+            }
+            [[ "$required" != "Build PyChess APK and test on Android emulator" ]] || android_check="$check"
+          done
+
+          # Verify emulator instrumentation itself for every non-docs PR.
+          files_json="$(gh api --paginate "/repos/$GITHUB_REPOSITORY/pulls/$pr_number/files?per_page=100" | jq -s 'add')"
+          docs_only="$(jq -r '
+            length > 0 and all(.[];
+              ((.filename | test("^docs/.+\\.(md|rst|txt)$"; "i")) or
+               (.filename | test("^(README|CHANGELOG|CONTRIBUTING)([-_.][A-Za-z0-9_-]+)?\\.(md|rst|txt)$"; "i")))
+            )
+          ' <<< "$files_json")"
+
+          android_details="$(jq -r '.details_url // ""' <<< "$android_check")"
+          android_run_id="$(sed -nE 's#^.*/actions/runs/([0-9]+)/job/.*#\1#p' <<< "$android_details")"
+          [[ -n "$android_run_id" ]] || {
+            echo "::error::Android check does not identify its Actions run."
+            exit 1
+          }
+          android_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$android_run_id/jobs?per_page=100")"
+          android_job="$(jq -c '[.jobs[] | select(.name == "Build PyChess APK and test on Android emulator")] | last // empty' <<< "$android_jobs")"
+          [[ -n "$android_job" && "$android_job" != "null" ]] || {
+            echo "::error::Android job missing from run $android_run_id."
+            exit 1
+          }
+          instrumentation="$(jq -r '[.steps[] | select(.name == "Run instrumentation test on Android emulator")][0].conclusion // ""' <<< "$android_job")"
+
+          if [[ "$docs_only" == "true" ]]; then
+            [[ "$instrumentation" == "skipped" || "$instrumentation" == "success" ]] || {
+              echo "::error::Unexpected docs-only Android instrumentation state: $instrumentation"
+              exit 1
+            }
+          else
+            [[ "$instrumentation" == "success" ]] || {
+              echo "::error::Android instrumentation did not pass: $instrumentation"
+              exit 1
+            }
+          fi
 
           {
-            echo "## Main merge provenance"
+            echo "## Main merge validation provenance"
             echo
-            echo "- Pushed main SHA: \`$GITHUB_SHA\`"
+            echo "- Exact pushed main SHA: $GITHUB_SHA"
             echo "- Merged PR: [#$pr_number — $pr_title]($pr_url)"
-            echo "- PR head SHA: \`$pr_head_sha\`"
-            echo "- Merge timestamp: \`$merged_at\`"
+            echo "- Validated PR head SHA: $pr_head_sha"
+            echo "- Validated PR tree SHA: $tested_tree"
+            echo "- Merged main tree SHA: $merge_tree"
+            echo "- Python 3.11, Python 3.12, and Browser: completed successfully on the PR head."
+            if [[ "$docs_only" == "true" ]]; then
+              echo "- Android: required job succeeded; instrumentation was skipped under the docs-only policy."
+            else
+              echo "- Android: required job and emulator instrumentation completed successfully on the PR head."
+            fi
             echo
-            echo "This is a provenance check only; it does not claim to repeat Python, Browser, Android, or physical-device tests on the merge SHA."
+            echo "The merge commit SHA differs from the tested PR SHA, but the Git tree SHA is identical. This verifies the exact merged source tree and the required PR check evidence; it does not claim that expensive suites were rerun on the merge commit."
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Verified main SHA $GITHUB_SHA came from merged PR #$pr_number."
+          echo "Verified main merge SHA $GITHUB_SHA against successful PR #$pr_number checks and identical source tree."
