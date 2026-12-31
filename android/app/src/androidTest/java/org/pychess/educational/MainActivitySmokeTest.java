@@ -846,7 +846,7 @@ public final class MainActivitySmokeTest {
                         // cannot create the replacement Activity until this
                         // callback returns, so these responses are guaranteed
                         // to overlap the actual old-Activity destruction window.
-                        if (!firstAssetResponsesCompleted.await(15, TimeUnit.SECONDS)) {
+                        if (!firstAssetResponsesCompleted.await(3, TimeUnit.SECONDS)) {
                             lifecycleCallbackFailure.set(new AssertionError(
                                     "Asset readers did not complete during onActivityDestroyed"
                             ));
