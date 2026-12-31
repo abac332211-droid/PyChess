@@ -124,10 +124,25 @@ public final class MainActivitySmokeTest {
     public void launchesArabicBoardAndRunsEmbeddedEngine() throws Exception {
         // Hold the historical fixed port while the app starts. The embedded host
         // must bind to a fresh OS-assigned loopback port rather than fail startup.
-        ServerSocket legacyPortReservation = new ServerSocket(
-            18765, 1, InetAddress.getByName("127.0.0.1")
-        );
-        ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class);
+        ServerSocket legacyPortReservation = new ServerSocket();
+        legacyPortReservation.setReuseAddress(false);
+        try {
+            legacyPortReservation.bind(
+                new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 18765)
+            );
+        } catch (java.net.BindException alreadyOccupied) {
+            // If another process already owns the legacy port, the intended
+            // collision precondition is already satisfied.
+            legacyPortReservation.close();
+            legacyPortReservation = null;
+        }
+        ActivityScenario<MainActivity> scenario;
+        try {
+            scenario = ActivityScenario.launch(MainActivity.class);
+        } catch (Exception | Error launchFailure) {
+            if (legacyPortReservation != null) legacyPortReservation.close();
+            throw launchFailure;
+        }
         AtomicReference<WebView> retainedWebView = new AtomicReference<>();
         try {
             long deadline = System.nanoTime()
@@ -736,7 +751,7 @@ public final class MainActivitySmokeTest {
                 1, getRendererRestartCount(scenario));
         } finally {
             scenario.close();
-            legacyPortReservation.close();
+            if (legacyPortReservation != null) legacyPortReservation.close();
         }
 
         assertNotNull("Activity did not create its initial WebView", retainedWebView.get());
