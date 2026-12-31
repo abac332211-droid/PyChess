@@ -103,6 +103,48 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     android_host.start(tmp, 0, "B" * 43)
                 android_host.stop()
 
+    def test_start_rejects_a_different_asset_root_for_the_active_session(self):
+        android_host.stop()
+
+        class FakeHTTPServer:
+            def __init__(self, address, _handler):
+                self.server_address = (address[0], 19002)
+                self._stopped = threading.Event()
+
+            def serve_forever(self):
+                self._stopped.wait()
+
+            def shutdown(self):
+                self._stopped.set()
+
+            def server_close(self):
+                self._stopped.set()
+
+        with tempfile.TemporaryDirectory(prefix="pychess-host-assets-a-") as first, \
+             tempfile.TemporaryDirectory(prefix="pychess-host-assets-b-") as second:
+            Path(first, "index.html").write_text("<!doctype html><title>A</title>", encoding="utf-8")
+            Path(second, "index.html").write_text("<!doctype html><title>B</title>", encoding="utf-8")
+
+            with patch.object(android_host, "_ensure_started_in_process", new=lambda _self: None), \
+                 patch.object(app, "BoundedThreadingHTTPServer", FakeHTTPServer):
+                try:
+                    first_url = android_host.start(first, 0, TEST_SESSION_TOKEN)
+                    self.assertEqual(first_url, "http://127.0.0.1:19002/")
+                    self.assertEqual(android_host._HTTPD.web_root, Path(first).resolve())
+                    self.assertEqual(app.WEB_ROOT, Path(first).resolve())
+
+                    with self.assertRaisesRegex(RuntimeError, "different web asset version"):
+                        android_host.start(second, 0, TEST_SESSION_TOKEN)
+
+                    # A rejected second Activity must not retarget the live
+                    # handler's global web root or replace its active listener.
+                    self.assertEqual(android_host._HTTPD.web_root, Path(first).resolve())
+                    self.assertEqual(app.WEB_ROOT, Path(first).resolve())
+                    self.assertEqual(android_host._HTTPD.server_address[1], 19002)
+                finally:
+                    if android_host._HTTPD is not None:
+                        android_host.stop()
+
     def test_queue_reader_close_unblocks_a_waiting_consumer(self):
         reader = _QueueReader(queue.Queue(), _OUTPUT_END)
         finished = threading.Event()
