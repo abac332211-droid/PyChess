@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.res.AssetManager;
 import android.os.Build;
 import android.security.NetworkSecurityPolicy;
 import android.view.View;
@@ -30,10 +31,19 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
@@ -46,9 +56,9 @@ public final class MainActivitySmokeTest {
     private static final long UI_CLICK_TIMEOUT_SECONDS = 30;
     private static final long UI_RENDER_TIMEOUT_SECONDS = 120;
 
-    private static String probeLocalHealthEndpoint(String sessionToken) throws Exception {
+    private static String probeLocalHealthEndpoint(String baseUrl, String sessionToken) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(
-            "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/api/health"
+            baseUrl + "api/health"
         ).openConnection();
         connection.setRequestMethod("GET");
         connection.setConnectTimeout(10000);
@@ -85,6 +95,23 @@ public final class MainActivitySmokeTest {
         }
     }
 
+    private static String hostBaseUrl(MainActivity activity) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("appUrl");
+        field.setAccessible(true);
+        String value = (String) field.get(activity);
+        assertNotNull("Android host URL was not initialized", value);
+        assertTrue("Android host URL is empty", !value.isEmpty());
+        return value;
+    }
+
+    private static File hostWebRoot(MainActivity activity) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("webRoot");
+        field.setAccessible(true);
+        File value = (File) field.get(activity);
+        assertNotNull("Versioned Android web asset root was not assigned", value);
+        return value;
+    }
+
     private static String hostSessionToken() throws Exception {
         Field field = MainActivity.class.getDeclaredField("hostSessionToken");
         field.setAccessible(true);
@@ -95,6 +122,11 @@ public final class MainActivitySmokeTest {
 
     @Test
     public void launchesArabicBoardAndRunsEmbeddedEngine() throws Exception {
+        // Hold the historical fixed port while the app starts. The embedded host
+        // must bind to a fresh OS-assigned loopback port rather than fail startup.
+        ServerSocket legacyPortReservation = new ServerSocket(
+            18765, 1, InetAddress.getByName("127.0.0.1")
+        );
         ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class);
         AtomicReference<WebView> retainedWebView = new AtomicReference<>();
         try {
@@ -142,10 +174,15 @@ public final class MainActivitySmokeTest {
                 hostStarted.get()
             );
 
-            String deniedHealth = probeLocalHealthEndpoint(null);
+            final String appUrl = hostBaseUrl(activity);
+            int actualPort = android.net.Uri.parse(appUrl).getPort();
+            assertTrue("The dynamically assigned host port must be valid and must not be the occupied legacy port",
+                actualPort > 0 && actualPort <= 65535 && actualPort != 18765);
+
+            String deniedHealth = probeLocalHealthEndpoint(appUrl, null);
             assertTrue("Unauthenticated local health probe should be denied",
                 deniedHealth.contains("session token"));
-            String health = probeLocalHealthEndpoint(hostSessionToken());
+            String health = probeLocalHealthEndpoint(appUrl, hostSessionToken());
             assertTrue("Authenticated local HTTP health response was empty", !health.isEmpty());
 
             while (System.nanoTime() < deadline && !activity.isPageLoaded()) {
@@ -170,8 +207,7 @@ public final class MainActivitySmokeTest {
             assertNotNull("Initial WebView was not created after the embedded host became ready",
                 retainedWebView.get());
 
-            final String failedUrl = "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/__missing_main_frame_smoke__";
-            final String appUrl = "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/";
+            final String failedUrl = appUrl + "__missing_main_frame_smoke__";
 
             // A main-frame HTTP error may be followed by onPageFinished on some
             // WebView versions. The failure UI must remain visible until navigation
@@ -547,10 +583,10 @@ public final class MainActivitySmokeTest {
             );
 
             startEmbeddedHostForRetry(activity);
-            String restartedDeniedHealth = probeLocalHealthEndpoint(null);
+            String restartedDeniedHealth = probeLocalHealthEndpoint(appUrl, null);
             assertTrue("Restarted host should still reject unauthenticated health probes",
                 restartedDeniedHealth.contains("session token"));
-            String restartedHealth = probeLocalHealthEndpoint(hostSessionToken());
+            String restartedHealth = probeLocalHealthEndpoint(appUrl, hostSessionToken());
             assertTrue("Embedded host did not become healthy after restart",
                 restartedHealth.contains("\"ok\": true"));
 
@@ -700,6 +736,7 @@ public final class MainActivitySmokeTest {
                 1, getRendererRestartCount(scenario));
         } finally {
             scenario.close();
+            legacyPortReservation.close();
         }
 
         assertNotNull("Activity did not create its initial WebView", retainedWebView.get());
@@ -710,6 +747,175 @@ public final class MainActivitySmokeTest {
     }
 
 
+    @Test
+    public void versionedAssetsRemainCompleteDuringActivityRecreation() throws Exception {
+        ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class);
+        ExecutorService readers = Executors.newFixedThreadPool(2);
+        try {
+            long startupDeadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            AtomicReference<MainActivity> initialActivity = new AtomicReference<>();
+            boolean ready = false;
+            while (System.nanoTime() < startupDeadline && !ready) {
+                scenario.onActivity(activity -> initialActivity.set(activity));
+                MainActivity activity = initialActivity.get();
+                assertNotNull("Activity was not created for the asset lifecycle test", activity);
+                if (activity.getStartupError() != null) {
+                    throw new AssertionError("Asset lifecycle test startup failed: "
+                            + activity.getStartupError());
+                }
+                ready = activity.isHostStarted() && activity.isPageLoaded();
+                if (!ready) Thread.sleep(250);
+            }
+            assertTrue("Android host/page did not become ready for asset lifecycle test", ready);
+
+            MainActivity before = initialActivity.get();
+            final String beforeUrl = hostBaseUrl(before);
+            final File beforeRoot = hostWebRoot(before).getCanonicalFile();
+            final String tokenBefore = hostSessionToken();
+            final AssetManager assets = before.getAssets();
+            final String expectedIndex = sha256Asset(assets, "www/index.html");
+            final String expectedApp = sha256Asset(assets, "www/app.js");
+            final String expectedStyle = sha256Asset(assets, "www/style.css");
+
+            assertTrue("Asset root must be a content-addressed published directory",
+                    beforeRoot.getName().matches("pychess-web-[0-9a-f]{64}"));
+            assertTrue("Published asset root is missing index.html",
+                    new File(beforeRoot, "index.html").isFile());
+            assertTrue("Published asset root is missing app.js",
+                    new File(beforeRoot, "app.js").isFile());
+            assertTrue("Published asset root is missing style.css",
+                    new File(beforeRoot, "style.css").isFile());
+
+            AtomicBoolean recreationInProgress = new AtomicBoolean(false);
+            CountDownLatch requestStartedDuringRecreation = new CountDownLatch(1);
+            CountDownLatch readersReady = new CountDownLatch(2);
+            CountDownLatch startReaders = new CountDownLatch(1);
+            List<Future<?>> futures = new ArrayList<>();
+            for (int worker = 0; worker < 2; worker++) {
+                futures.add(readers.submit(() -> {
+                    readersReady.countDown();
+                    assertTrue("Asset reader did not receive its start signal",
+                            startReaders.await(10, TimeUnit.SECONDS));
+                    String[] paths = {"index.html", "app.js", "style.css"};
+                    String[] hashes = {expectedIndex, expectedApp, expectedStyle};
+                    for (int iteration = 0; iteration < 80; iteration++) {
+                        int index = iteration % paths.length;
+                        boolean duringRecreation = recreationInProgress.get();
+                        assertAssetResponse(beforeUrl + paths[index], hashes[index], paths[index]);
+                        if (duringRecreation) requestStartedDuringRecreation.countDown();
+                        Thread.sleep(15);
+                    }
+                    return null;
+                }));
+            }
+            assertTrue("Asset readers did not become ready",
+                    readersReady.await(10, TimeUnit.SECONDS));
+            startReaders.countDown();
+
+            recreationInProgress.set(true);
+            scenario.recreate();
+            recreationInProgress.set(false);
+
+            assertTrue("No static-asset request overlapped Activity recreation",
+                    requestStartedDuringRecreation.await(5, TimeUnit.SECONDS));
+
+            long pageDeadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            AtomicReference<MainActivity> recreatedActivity = new AtomicReference<>();
+            boolean recreatedReady = false;
+            while (System.nanoTime() < pageDeadline && !recreatedReady) {
+                scenario.onActivity(activity -> recreatedActivity.set(activity));
+                MainActivity activity = recreatedActivity.get();
+                recreatedReady = activity != null
+                        && activity.isHostStarted()
+                        && activity.isPageLoaded()
+                        && activity.getPageLoadError() == null;
+                if (!recreatedReady) Thread.sleep(250);
+            }
+            assertTrue("Recreated Activity did not regain an authenticated ready page",
+                    recreatedReady);
+
+            MainActivity after = recreatedActivity.get();
+            assertEquals("Activity recreation must keep the exact live loopback URL",
+                    beforeUrl, hostBaseUrl(after));
+            assertEquals("Same APK assets must reuse the same immutable published directory",
+                    beforeRoot, hostWebRoot(after).getCanonicalFile());
+            assertEquals("Activity recreation must retain the active host session token",
+                    tokenBefore, hostSessionToken());
+            assertTrue("Authenticated host health failed after Activity recreation",
+                    probeLocalHealthEndpoint(beforeUrl, tokenBefore).contains("\"ok\": true"));
+
+            for (Future<?> future : futures) {
+                future.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            readers.shutdownNow();
+            readers.awaitTermination(10, TimeUnit.SECONDS);
+            scenario.close();
+        }
+    }
+
+    private static String sha256Asset(AssetManager assets, String assetPath) throws Exception {
+        try (InputStream input = assets.open(assetPath)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                digest.update(buffer, 0, count);
+            }
+            return toHex(digest.digest());
+        }
+    }
+
+    private static String sha256(byte[] value) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        return toHex(digest.digest(value));
+    }
+
+    private static String toHex(byte[] value) {
+        final char[] digits = "0123456789abcdef".toCharArray();
+        StringBuilder output = new StringBuilder(value.length * 2);
+        for (byte item : value) {
+            int unsigned = item & 0xff;
+            output.append(digits[unsigned >>> 4]);
+            output.append(digits[unsigned & 0x0f]);
+        }
+        return output.toString();
+    }
+
+    private static void assertAssetResponse(String url, String expectedSha, String assetName)
+            throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setRequestMethod("GET");
+        connection.setConnectTimeout(10000);
+        connection.setReadTimeout(10000);
+        connection.setInstanceFollowRedirects(false);
+        try {
+            int status = connection.getResponseCode();
+            assertEquals("Static asset returned an unsuccessful HTTP status: " + assetName,
+                    200, status);
+            int declaredLength = connection.getContentLength();
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            try (InputStream input = connection.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    body.write(buffer, 0, count);
+                }
+            }
+            byte[] received = body.toByteArray();
+            if (declaredLength >= 0) {
+                assertEquals("Static asset Content-Length was truncated: " + assetName,
+                        declaredLength, received.length);
+            }
+            assertEquals("Static asset body did not match the exact APK asset: " + assetName,
+                    expectedSha, sha256(received));
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     private static void stopEmbeddedHostForRetry() {
         Python.getInstance()
             .getModule("educational_arrows.android_host")
@@ -717,16 +923,18 @@ public final class MainActivitySmokeTest {
     }
 
     private static void startEmbeddedHostForRetry(MainActivity activity) throws Exception {
-        File webRoot = new File(activity.getFilesDir(), "pychess-web");
+        File webRoot = hostWebRoot(activity);
+        String expectedUrl = hostBaseUrl(activity);
+        int previouslyAssignedPort = android.net.Uri.parse(expectedUrl).getPort();
         String localUrl = Python.getInstance()
             .getModule("educational_arrows.android_host")
             .callAttr(
-                "start", webRoot.getAbsolutePath(), MainActivity.SERVER_PORT, hostSessionToken()
+                "start", webRoot.getAbsolutePath(), previouslyAssignedPort, hostSessionToken()
             )
             .toString();
         assertEquals(
-            "Embedded host restart must retain the exact loopback APP_URL",
-            "http://127.0.0.1:" + MainActivity.SERVER_PORT + "/",
+            "Embedded host restart must rebind the current dynamically assigned loopback port",
+            expectedUrl,
             localUrl
         );
     }
