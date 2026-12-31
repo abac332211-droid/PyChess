@@ -67,9 +67,10 @@ jobs:
           # Resolve Actions evidence through workflow runs, not check-runs PR
           # associations. GitHub may omit pull_requests[] from generated check runs.
           workflow_runs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$pr_head_sha&event=pull_request&per_page=100")"
-          run_ids="$(jq -r --arg sha "$pr_head_sha" '
+          run_ids="$(jq -r --arg sha "$pr_head_sha" --argjson pr "$pr_number" '
             [.workflow_runs[]
-              | select(.head_sha == $sha and .event == "pull_request")]
+              | select(.head_sha == $sha and .event == "pull_request")
+              | select(any(.pull_requests[]?; .number == $pr and .head.sha == $sha))]
             | sort_by(.run_started_at // .created_at // "")
             | reverse
             | .[].id
@@ -108,7 +109,7 @@ jobs:
               selected_run=""
               while IFS= read -r run_id; do
                 [[ -n "$run_id" ]] || continue
-                run_record="$(jq -c --argjson id "$run_id" '.workflow_runs[] | select(.id == $id)' <<< "$workflow_runs")"
+                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" --argjson pr "$pr_number" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .event == "pull_request" and any(.pull_requests[]?; .number == $pr and .head.sha == $sha))' <<< "$workflow_runs")"
                 run_name="$(jq -r '.name // ""' <<< "$run_record")"
                 if [[ "$run_name" == "$expected_workflow" ]]; then
                   selected_run="$run_record"
@@ -128,7 +129,13 @@ jobs:
               selected_workflow_jobs_json["$expected_workflow"]="$selected_workflow_jobs"
             fi
 
-            job="$(jq -c --arg name "$required" '[.jobs[] | select(.name == $name)] | last // empty' <<< "${selected_workflow_jobs_json[$expected_workflow]}")"
+            matching_jobs="$(jq -c --arg name "$required" '[.jobs[] | select(.name == $name)]' <<< "${selected_workflow_jobs_json[$expected_workflow]}")"
+            matching_job_count="$(jq 'length' <<< "$matching_jobs")"
+            [[ "$matching_job_count" -eq 1 ]] || {
+              echo "::error::Expected exactly one required job, found $matching_job_count: $required (workflow=$expected_workflow run=${selected_workflow_run_ids[$expected_workflow]})"
+              exit 1
+            }
+            job="$(jq -c '.[0]' <<< "$matching_jobs")"
             [[ -n "$job" && "$job" != "null" ]] || {
               echo "::error::Required job is missing from the newest matching workflow run: $required (workflow=$expected_workflow run=${selected_workflow_run_ids[$expected_workflow]})"
               exit 1
@@ -164,7 +171,13 @@ jobs:
 
           android_run_id="${selected_run_ids["Build PyChess APK and test on Android emulator"]}"
           android_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$android_run_id/jobs?per_page=100")"
-          android_job="$(jq -c '[.jobs[] | select(.name == "Build PyChess APK and test on Android emulator")] | last // empty' <<< "$android_jobs")"
+          android_matching_jobs="$(jq -c '[.jobs[] | select(.name == "Build PyChess APK and test on Android emulator")]' <<< "$android_jobs")"
+          android_job_count="$(jq 'length' <<< "$android_matching_jobs")"
+          [[ "$android_job_count" -eq 1 ]] || {
+            echo "::error::Expected exactly one Android job, found $android_job_count in run $android_run_id."
+            exit 1
+          }
+          android_job="$(jq -c '.[0]' <<< "$android_matching_jobs")"
           [[ -n "$android_job" && "$android_job" != "null" ]] || {
             echo "::error::Android job missing from workflow run $android_run_id."
             exit 1
