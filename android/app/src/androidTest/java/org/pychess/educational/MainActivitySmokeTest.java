@@ -114,17 +114,15 @@ public final class MainActivitySmokeTest {
     }
 
     private static String hostSessionToken() throws Exception {
-        Field field = MainActivity.class.getDeclaredField("hostSessionToken");
-        field.setAccessible(true);
-        String token = (String) field.get(null);
+        String token = hostSessionTokenOrNull();
         assertNotNull("Android host session token was not initialized", token);
         return token;
     }
 
     private static String hostSessionTokenOrNull() throws Exception {
-        Field field = MainActivity.class.getDeclaredField("hostSessionToken");
-        field.setAccessible(true);
-        return (String) field.get(null);
+        Method accessor = MainActivity.class.getDeclaredMethod("currentHostSessionToken");
+        accessor.setAccessible(true);
+        return (String) accessor.invoke(null);
     }
 
     @Test
