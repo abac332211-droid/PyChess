@@ -339,25 +339,29 @@ def stop():
         httpd, thread = _HTTPD, _HTTP_THREAD
         try:
             if httpd is not None:
-                try:
-                    httpd.shutdown()
-                finally:
-                    httpd.server_close()
+                httpd.shutdown()
         finally:
             try:
+                # Closing the engine first unblocks accepted HTTP handlers
+                # waiting on UCI work. Only then may server_close() drain
+                # those handlers; reversing this order can deadlock teardown.
                 app.ENGINE.close()
             finally:
-                if httpd is not None:
-                    httpd.session_token = None
-                    httpd.require_session_token = True
-                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
-                if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
-                    app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
-                    _PREVIOUS_HANDSHAKE_TIMEOUT = None
-                if _PREVIOUS_WEB_ROOT is not None:
-                    app.WEB_ROOT = _PREVIOUS_WEB_ROOT
-                    _PREVIOUS_WEB_ROOT = None
-                _HTTPD = None
-                _HTTP_THREAD = None
-                if thread is not None and thread is not threading.current_thread():
-                    thread.join(timeout=2.0)
+                try:
+                    if httpd is not None:
+                        httpd.server_close()
+                finally:
+                    if httpd is not None:
+                        httpd.session_token = None
+                        httpd.require_session_token = True
+                    app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+                    if _PREVIOUS_HANDSHAKE_TIMEOUT is not None:
+                        app.ENGINE.HANDSHAKE_TIMEOUT = _PREVIOUS_HANDSHAKE_TIMEOUT
+                        _PREVIOUS_HANDSHAKE_TIMEOUT = None
+                    if _PREVIOUS_WEB_ROOT is not None:
+                        app.WEB_ROOT = _PREVIOUS_WEB_ROOT
+                        _PREVIOUS_WEB_ROOT = None
+                    _HTTPD = None
+                    _HTTP_THREAD = None
+                    if thread is not None and thread is not threading.current_thread():
+                        thread.join(timeout=2.0)
