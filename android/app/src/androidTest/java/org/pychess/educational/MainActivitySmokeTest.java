@@ -17,6 +17,7 @@ import android.widget.TextView;
 import android.webkit.WebView;
 import android.webkit.WebViewRenderProcess;
 
+import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
@@ -118,6 +119,12 @@ public final class MainActivitySmokeTest {
         String token = (String) field.get(null);
         assertNotNull("Android host session token was not initialized", token);
         return token;
+    }
+
+    private static String hostSessionTokenOrNull() throws Exception {
+        Field field = MainActivity.class.getDeclaredField("hostSessionToken");
+        field.setAccessible(true);
+        return (String) field.get(null);
     }
 
     @Test
@@ -872,6 +879,99 @@ public final class MainActivitySmokeTest {
             readers.shutdownNow();
             readers.awaitTermination(10, TimeUnit.SECONDS);
             scenario.close();
+        }
+    }
+
+    @Test
+    public void embeddedHostSurvivesBackgroundForegroundAndColdActivityRestart() throws Exception {
+        ActivityScenario<MainActivity> first = ActivityScenario.launch(MainActivity.class);
+        String firstUrl;
+        String firstToken;
+        WebView firstWebView = null;
+        try {
+            long startupDeadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            AtomicReference<MainActivity> active = new AtomicReference<>();
+            boolean ready = false;
+            while (System.nanoTime() < startupDeadline && !ready) {
+                first.onActivity(activity -> active.set(activity));
+                MainActivity activity = active.get();
+                if (activity.getStartupError() != null || activity.getPageLoadError() != null) {
+                    throw new AssertionError("Initial Activity startup failed: "
+                            + describeActivity(activity));
+                }
+                ready = activity.isHostStarted() && activity.isPageLoaded();
+                if (!ready) Thread.sleep(250);
+            }
+            assertTrue("Initial Activity did not become ready", ready);
+            first.onActivity(activity -> active.set(activity));
+            MainActivity beforePause = active.get();
+            firstUrl = hostBaseUrl(beforePause);
+            firstToken = hostSessionToken();
+            firstWebView = beforePause.getGameWebView();
+            assertNotNull("Initial WebView was not attached", firstWebView);
+
+            first.moveToState(Lifecycle.State.CREATED);
+            first.moveToState(Lifecycle.State.RESUMED);
+
+            long resumeDeadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(30);
+            boolean resumedReady = false;
+            while (System.nanoTime() < resumeDeadline && !resumedReady) {
+                first.onActivity(activity -> active.set(activity));
+                MainActivity activity = active.get();
+                resumedReady = activity.isHostStarted()
+                        && activity.isPageLoaded()
+                        && activity.getPageLoadError() == null
+                        && activity.getGameWebView() == firstWebView;
+                if (!resumedReady) Thread.sleep(200);
+            }
+            assertTrue("Host/WebView did not recover after background-to-foreground transition",
+                    resumedReady);
+            assertEquals("Backgrounding must not change the active loopback endpoint",
+                    firstUrl, hostBaseUrl(active.get()));
+            assertEquals("Backgrounding must not replace the host session token",
+                    firstToken, hostSessionToken());
+            assertTrue("Authenticated health failed after foreground transition",
+                    probeLocalHealthEndpoint(firstUrl, firstToken).contains("\"ok\": true"));
+        } finally {
+            first.close();
+        }
+
+        long stopDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < stopDeadline && hostSessionTokenOrNull() != null) {
+            Thread.sleep(100);
+        }
+        assertNull("Host shutdown did not release the Activity-owned session before relaunch",
+                hostSessionTokenOrNull());
+
+        ActivityScenario<MainActivity> second = ActivityScenario.launch(MainActivity.class);
+        try {
+            long restartDeadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(WEB_STARTUP_TIMEOUT_SECONDS);
+            AtomicReference<MainActivity> restarted = new AtomicReference<>();
+            boolean restartedReady = false;
+            while (System.nanoTime() < restartDeadline && !restartedReady) {
+                second.onActivity(activity -> restarted.set(activity));
+                MainActivity activity = restarted.get();
+                if (activity.getStartupError() != null || activity.getPageLoadError() != null) {
+                    throw new AssertionError("Reopened Activity startup failed: "
+                            + describeActivity(activity));
+                }
+                restartedReady = activity.isHostStarted()
+                        && activity.isPageLoaded();
+                if (!restartedReady) Thread.sleep(250);
+            }
+            assertTrue("Activity did not reopen with a ready host and page", restartedReady);
+            String restartedUrl = hostBaseUrl(restarted.get());
+            String restartedToken = hostSessionToken();
+            assertTrue("A new Activity lifetime must receive a new session token",
+                    !firstToken.equals(restartedToken));
+            assertTrue("Reopened host health failed",
+                    probeLocalHealthEndpoint(restartedUrl, restartedToken)
+                            .contains("\"ok\": true"));
+        } finally {
+            second.close();
         }
     }
 
