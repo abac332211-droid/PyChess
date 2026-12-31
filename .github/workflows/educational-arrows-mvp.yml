@@ -3,6 +3,7 @@ name: educational-arrows-mvp
 on:
   push:
     branches:
+      - main # Run exact-SHA CI after every merge to main.
       - feature/educational-arrows-mvp
       - fix/engineering-remediation
       - hardening/tt-uci-atomic-2026-12-08
