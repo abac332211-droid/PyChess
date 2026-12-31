@@ -113,6 +113,50 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                         TEST_SESSION_TOKEN,
                     )
 
+    def test_http_thread_start_failure_closes_socket_and_restores_host_globals(self):
+        android_host.stop()
+        previous_ensure_started = app.EngineBridge._ensure_started
+        previous_timeout = app.ENGINE.HANDSHAKE_TIMEOUT
+        previous_web_root = app.WEB_ROOT
+        cleanup_calls = []
+
+        class FakeHTTPServer:
+            def __init__(self, _address, _handler):
+                self.server_address = ("127.0.0.1", 19003)
+                self.session_token = TEST_SESSION_TOKEN
+                self.closed = False
+
+            def server_close(self):
+                self.closed = True
+                cleanup_calls.append("socket")
+
+        fake_server = None
+
+        def make_server(address, handler):
+            nonlocal fake_server
+            fake_server = FakeHTTPServer(address, handler)
+            return fake_server
+
+        with tempfile.TemporaryDirectory(prefix="pychess-host-thread-start-") as tmp:
+            Path(tmp, "index.html").write_text("<!doctype html>", encoding="utf-8")
+            with patch.object(android_host, "_ensure_started_in_process", new=lambda _self: None), \\
+                 patch.object(app, "BoundedThreadingHTTPServer", side_effect=make_server), \\
+                 patch.object(threading.Thread, "start", side_effect=RuntimeError("thread start denied")), \\
+                 patch.object(app.ENGINE, "close", side_effect=lambda: cleanup_calls.append("engine")):
+                with self.assertRaisesRegex(RuntimeError, "thread start denied"):
+                    android_host.start(tmp, 0, TEST_SESSION_TOKEN)
+
+        self.assertIsNotNone(fake_server)
+        self.assertTrue(fake_server.closed)
+        self.assertEqual(cleanup_calls, ["socket", "engine"])
+        self.assertIsNone(android_host._HTTPD)
+        self.assertIsNone(android_host._HTTP_THREAD)
+        self.assertIsNone(android_host._PREVIOUS_HANDSHAKE_TIMEOUT)
+        self.assertIsNone(android_host._PREVIOUS_WEB_ROOT)
+        self.assertIs(app.EngineBridge._ensure_started, previous_ensure_started)
+        self.assertEqual(app.ENGINE.HANDSHAKE_TIMEOUT, previous_timeout)
+        self.assertIs(app.WEB_ROOT, previous_web_root)
+
     def test_start_rejects_a_different_asset_root_for_the_active_session(self):
         android_host.stop()
 
