@@ -13,7 +13,6 @@ on:
       - hardening-http-admission-and-storage-2026-12-12
   workflow_dispatch:
   schedule:
-    # Daily low-cost check; full instrumentation runs after five new squash merges.
     - cron: "37 4 * * *"
 
 permissions:
@@ -21,165 +20,220 @@ permissions:
   contents: read
   pull-requests: read
 
-# Cancel superseded updates only within the same PR. Scheduled/manual runs
-# are keyed to their exact SHA and do not cancel an active integration run.
+# Keep classification and emulator work in one job. A newer PR update cancels
+# the required job itself rather than leaving a dependent emulator job behind.
 concurrency:
   group: pychess-android-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  android-scope:
-    name: Determine whether Android instrumentation is required
+  android:
+    name: Build PyChess APK and test on Android emulator
     runs-on: ubuntu-latest
-    outputs:
-      run_android: ${{ steps.scope.outputs.run_android }}
+    timeout-minutes: 90
     steps:
-      - name: Classify PR impact or scheduled batch threshold
+      - name: Classify Android impact or scheduled batch threshold
         id: scope
+        continue-on-error: true
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const setDecision = (run, reason) => {
               core.setOutput("run_android", run ? "true" : "false");
-              core.info(`${run ? "RUN" : "SKIP"} Android instrumentation: ${reason}`);
+              core.setOutput("reason", reason);
+              core.info((run ? "RUN" : "SKIP") + " Android instrumentation: " + reason);
             };
+            // Default is run. Only a positively proven safe case may skip Android.
+            setDecision(true, "default fail-closed decision");
 
             try {
               if (context.eventName === "pull_request") {
-              const files = await github.paginate(github.rest.pulls.listFiles, {
-                owner,
-                repo,
-                pull_number: context.issue.number,
-                per_page: 100,
-              });
-              const documentationOnly = files.length > 0 && files.every(({ filename }) =>
-                /^docs\/.+\.(md|rst|txt)$/i.test(filename) ||
-                /^(README|CHANGELOG|CONTRIBUTING)([-_.][A-Za-z0-9_-]+)?\.(md|rst|txt)$/i.test(filename)
-              );
-              setDecision(!documentationOnly, documentationOnly
-                ? "all changed files are allow-listed documentation formats"
-                : "one or more changed files may affect application behavior, build, assets, or workflow safety");
-              return;
-            }
-
-            if (context.eventName === "schedule") {
-              const { data } = await github.rest.actions.listWorkflowRuns({
-                owner,
-                repo,
-                workflow_id: "android-apk.yml",
-                branch: "main",
-                per_page: 100,
-              });
-
-              let baselineSha = null;
-              for (const run of data.workflow_runs) {
-                if (run.id === context.runId ||
-                    run.conclusion !== "success" ||
-                    !["schedule", "workflow_dispatch"].includes(run.event) ||
-                    run.head_branch !== "main") {
-                  continue;
+                const eventHead = context.payload.pull_request?.head?.sha;
+                if (!eventHead) {
+                  setDecision(true, "PR head SHA missing; fail-closed");
+                  return;
                 }
-                const { data: jobData } = await github.rest.actions.listJobsForWorkflowRun({
-                  owner,
-                  repo,
-                  run_id: run.id,
-                  per_page: 100,
+                const currentPr = await github.rest.pulls.get({
+                  owner, repo, pull_number: context.issue.number,
                 });
-                const androidJob = jobData.jobs.find(job =>
-                  job.name === "Build PyChess APK and test on Android emulator"
-                );
-                if (androidJob?.conclusion === "success") {
-                  baselineSha = run.head_sha;
-                  break;
+                if (currentPr.data.head.sha !== eventHead) {
+                  setDecision(false, "superseded PR SHA; newer head is current");
+                  return;
                 }
-              }
 
-              if (!baselineSha) {
-                setDecision(true, "no prior successful full main-branch integration run; establishing baseline");
+                const files = await github.paginate(github.rest.pulls.listFiles, {
+                  owner, repo, pull_number: context.issue.number, per_page: 100,
+                });
+                const documentationOnly = files.length > 0 && files.every(({ filename }) =>
+                  /^docs\/.+\.(md|rst|txt)$/i.test(filename) ||
+                  /^(README|CHANGELOG|CONTRIBUTING)([-_.][A-Za-z0-9_-]+)?\.(md|rst|txt)$/i.test(filename)
+                );
+                setDecision(!documentationOnly, documentationOnly
+                  ? "all changed files are in the narrow documentation-only allow-list"
+                  : "at least one file may affect code, Android, assets, build, or CI");
                 return;
               }
 
-              const { data: comparison } = await github.rest.repos.compareCommits({
-                owner,
-                repo,
-                base: baselineSha,
-                head: context.sha,
-              });
-
-              if (comparison.status === "ahead" && comparison.ahead_by >= 5) {
-                setDecision(true, `${comparison.ahead_by} main commits since the last successful full integration run`);
-              } else if (comparison.status === "ahead" || comparison.status === "identical") {
-                setDecision(false, `${comparison.ahead_by ?? 0} main commits since the last successful full integration run; threshold is five`);
-              } else {
-                setDecision(true, "main history comparison was not a simple fast-forward; fail-closed");
+              if (context.eventName === "schedule") {
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  owner, repo, workflow_id: "android-apk.yml", branch: "main", per_page: 100,
+                });
+                let baselineSha = null;
+                for (const run of data.workflow_runs) {
+                  if (run.id === context.runId || run.conclusion !== "success" ||
+                      !["schedule", "workflow_dispatch"].includes(run.event) ||
+                      run.head_branch !== "main") continue;
+                  const { data: jobData } = await github.rest.actions.listJobsForWorkflowRun({
+                    owner, repo, run_id: run.id, per_page: 100,
+                  });
+                  const androidJob = jobData.jobs.find(job =>
+                    job.name === "Build PyChess APK and test on Android emulator"
+                  );
+                  const instrumentation = androidJob?.steps?.find(step =>
+                    step.name === "Run instrumentation test on Android emulator"
+                  );
+                  // A successful no-op threshold check is not a full-test baseline.
+                  if (androidJob?.conclusion === "success" &&
+                      instrumentation?.conclusion === "success") {
+                    baselineSha = run.head_sha;
+                    break;
+                  }
+                }
+                if (!baselineSha) {
+                  setDecision(true, "no prior successful full main integration; establish baseline");
+                  return;
+                }
+                const { data: comparison } = await github.rest.repos.compareCommits({
+                  owner, repo, base: baselineSha, head: context.sha,
+                });
+                if (comparison.status === "ahead" && comparison.ahead_by >= 5) {
+                  setDecision(true, comparison.ahead_by + " main commits since last full integration");
+                } else if (comparison.status === "ahead" || comparison.status === "identical") {
+                  setDecision(false, (comparison.ahead_by || 0) + " commits since last full run; threshold is five");
+                } else {
+                  setDecision(true, "main history comparison is not a simple fast-forward; fail-closed");
+                }
+                return;
               }
-              return;
-            }
-
-            // Manual dispatch and the retained maintenance-branch push trigger always run the full test.
-            setDecision(true, "manual dispatch or explicitly configured maintenance-branch push");
-
+              // Manual dispatch and configured maintenance-branch pushes run fully.
+              setDecision(true, "manual dispatch or configured maintenance-branch push");
             } catch (error) {
-              core.warning(`Android scope classification failed; falling back to full instrumentation: ${error.message}`);
-              setDecision(true, "scope/API failure; fail-closed fallback");
+              core.warning("Scope classification failed; keep full Android test enabled: " + error.message);
+              setDecision(true, "scope/API failure; fail-closed");
             }
 
-  android:
-    name: Build PyChess APK and test on Android emulator
-    needs: android-scope
-    # A failed classifier is fail-closed. A cancelled classifier means this PR run
-    # was superseded; do not launch an emulator against that obsolete SHA.
-    if: ${{ always() && (needs.android-scope.result == 'failure' || (needs.android-scope.result == 'success' && needs.android-scope.outputs.run_android == 'true')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
+      - name: Verify PR head is still current before spending runner time
+        id: freshness
+        if: ${{ steps.scope.outputs.run_android != 'false' }}
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            core.setOutput("current", "true");
+            if (context.eventName !== "pull_request") return;
+            try {
+              const eventHead = context.payload.pull_request?.head?.sha;
+              const latest = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.issue.number,
+              });
+              if (eventHead && latest.data.head.sha !== eventHead) {
+                core.setOutput("current", "false");
+                core.info("Obsolete PR SHA; skip Android work.");
+              }
+            } catch (error) {
+              core.warning("Freshness API check failed; fail-closed and continue: " + error.message);
+            }
+
+      - name: Record safe skip
+        if: ${{ steps.scope.outputs.run_android == 'false' }}
+        shell: bash
+        run: |
+          {
+            echo "## Android instrumentation safely skipped"
+            echo
+            echo "- Reason: ${{ steps.scope.outputs.reason }}"
+            echo "- Required job completed; no workflow-level path filter was used."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check out source
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         uses: actions/checkout@v4
 
       - name: Set up Java 17
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Python for Chaquopy build
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up Android SDK
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0 emulator"
 
       - name: Set up Gradle
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
 
       - name: Verify embedded Android web assets match the PWA
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         run: |
           cmp web/index.html android/app/src/main/assets/www/index.html
           cmp web/app.js android/app/src/main/assets/www/app.js
           cmp web/style.css android/app/src/main/assets/www/style.css
 
       - name: Build debug APK and Android test APK
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         working-directory: android
         run: gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
 
       - name: Verify 16 KiB alignment of native Android libraries
+        if: ${{ steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         run: python tools/check_android_apk_16kb.py android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Calculate APK checksum
-        if: success()
+        if: ${{ success() && steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
         working-directory: android
         run: sha256sum app/build/outputs/apk/debug/app-debug.apk | tee app/build/outputs/apk/debug/SHA256SUMS.txt
 
-      # Publish the installable debug package immediately after a successful
-      # build so a tester can install it even while emulator coverage runs.
+      - name: Verify PR head is still current before emulator boot
+        id: final-freshness
+        if: ${{ success() && steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' }}
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            core.setOutput("current", "true");
+            if (context.eventName !== "pull_request") return;
+            try {
+              const eventHead = context.payload.pull_request?.head?.sha;
+              const latest = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.issue.number,
+              });
+              if (eventHead && latest.data.head.sha !== eventHead) {
+                core.setOutput("current", "false");
+                core.info("PR advanced during APK build; skip emulator on obsolete SHA.");
+              }
+            } catch (error) {
+              core.warning("Final freshness API check failed; fail-closed and continue: " + error.message);
+            }
+
       - name: Upload installable APK
-        if: success()
+        if: ${{ success() && steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' && steps.final-freshness.outputs.current != 'false' }}
         uses: actions/upload-artifact@v4
         with:
           name: pychess-android-debug-${{ github.sha }}
@@ -190,19 +244,15 @@ jobs:
           retention-days: 14
 
       - name: Add ADB input-service readiness guard
+        if: ${{ success() && steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' && steps.final-freshness.outputs.current != 'false' }}
         run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
 
       - name: Run instrumentation test on Android emulator
+        if: ${{ success() && steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' && steps.final-freshness.outputs.current != 'false' }}
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          # The hosted Linux runner has no /dev/kvm. Current emulator builds
-          # refuse -accel off unless TCG fallback is explicitly acknowledged.
           ANDROID_I_WANT_MY_TCG: "yes"
         with:
-          # The full API 35 Google APIs image repeatedly ANR'd core services
-          # under hosted TCG emulation. Google ATD is purpose-built to reduce
-          # emulator CPU/RAM use for instrumentation. Its API 30 x86 image is
-          # supported by this app's Python 3.11 x86 runtime ABI.
           api-level: 30
           target: google_atd
           arch: x86
@@ -213,17 +263,12 @@ jobs:
           ram-size: 2048M
           heap-size: 512M
           emulator-boot-timeout: 1200
-          # The hosted TCG emulator lost ADB while the action was issuing its
-          # post-boot animation-scale commands. Tests use bounded waits, so do
-          # not add those non-essential ADB writes before instrumentation.
           disable-animations: false
           working-directory: android
-          # The action splits its script input into separate shell commands.
-          # Keep this as one invocation; the multiline logic lives in the file.
           script: bash ../.github/scripts/run-android-instrumentation.sh
 
       - name: Upload Android instrumentation reports
-        if: always()
+        if: ${{ always() && steps.scope.outputs.run_android != 'false' && steps.freshness.outputs.current != 'false' && steps.final-freshness.outputs.current != 'false' }}
         uses: actions/upload-artifact@v4
         with:
           name: pychess-android-test-reports-${{ github.sha }}
