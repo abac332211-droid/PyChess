@@ -103,6 +103,16 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     android_host.start(tmp, 0, "B" * 43)
                 android_host.stop()
 
+    def test_start_rejects_out_of_range_ports(self):
+        for port in (-1, 65536):
+            with self.subTest(port=port):
+                with self.assertRaises(ValueError):
+                    android_host.start(
+                        "/does/not/need/to/exist",
+                        port,
+                        TEST_SESSION_TOKEN,
+                    )
+
     def test_start_rejects_a_different_asset_root_for_the_active_session(self):
         android_host.stop()
 
@@ -132,6 +142,11 @@ class TestAndroidEmbeddedHost(unittest.TestCase):
                     self.assertEqual(first_url, "http://127.0.0.1:19002/")
                     self.assertEqual(android_host._HTTPD.web_root, Path(first).resolve())
                     self.assertEqual(app.WEB_ROOT, Path(first).resolve())
+                    self.assertEqual(
+                        android_host.start(first, 0, TEST_SESSION_TOKEN),
+                        first_url,
+                        "A same-session start with port=0 must reuse its assigned endpoint",
+                    )
 
                     with self.assertRaisesRegex(RuntimeError, "different web asset version"):
                         android_host.start(second, 0, TEST_SESSION_TOKEN)
