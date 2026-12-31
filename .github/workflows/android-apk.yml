@@ -3,7 +3,6 @@ name: Android APK and emulator validation
 on:
   push:
     branches:
-      - main # Run Android validation on every exact main commit.
       - feature/search-depth-8-2026-12-14
   pull_request:
     branches:
@@ -13,9 +12,14 @@ on:
       - fix/stale-claim-process-reaping-2026-12-11
       - hardening-http-admission-and-storage-2026-12-12
   workflow_dispatch:
+  schedule:
+    # Daily low-cost check; full instrumentation runs after five new squash merges.
+    - cron: "37 4 * * *"
 
 permissions:
+  actions: read
   contents: read
+  pull-requests: read
 
 # Coalesce superseded updates within a PR, but retain a run for every distinct
 # pushed SHA (including each post-merge main commit).
@@ -24,8 +28,101 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  android-scope:
+    name: Determine whether Android instrumentation is required
+    runs-on: ubuntu-latest
+    outputs:
+      run_android: \${{ steps.scope.outputs.run_android }}
+    steps:
+      - name: Classify PR impact or scheduled batch threshold
+        id: scope
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const setDecision = (run, reason) => {
+              core.setOutput("run_android", run ? "true" : "false");
+              core.info(\`\${run ? "RUN" : "SKIP"} Android instrumentation: \${reason}\`);
+            };
+
+            if (context.eventName === "pull_request") {
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: context.issue.number,
+                per_page: 100,
+              });
+              const documentationOnly = files.length > 0 && files.every(({ filename }) =>
+                /^docs\/.+\.(md|rst|txt)$/i.test(filename) ||
+                /^(README|CHANGELOG|CONTRIBUTING)([-_.][A-Za-z0-9_-]+)?\.(md|rst|txt)$/i.test(filename)
+              );
+              setDecision(!documentationOnly, documentationOnly
+                ? "all changed files are allow-listed documentation formats"
+                : "one or more changed files may affect application behavior, build, assets, or workflow safety");
+              return;
+            }
+
+            if (context.eventName === "schedule") {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner,
+                repo,
+                workflow_id: "android-apk.yml",
+                branch: "main",
+                per_page: 100,
+              });
+
+              let baselineSha = null;
+              for (const run of data.workflow_runs) {
+                if (run.id === context.runId ||
+                    run.conclusion !== "success" ||
+                    !["schedule", "workflow_dispatch"].includes(run.event) ||
+                    run.head_branch !== "main") {
+                  continue;
+                }
+                const { data: jobData } = await github.rest.actions.listJobsForWorkflowRun({
+                  owner,
+                  repo,
+                  run_id: run.id,
+                  per_page: 100,
+                });
+                const androidJob = jobData.jobs.find(job =>
+                  job.name === "Build PyChess APK and test on Android emulator"
+                );
+                if (androidJob?.conclusion === "success") {
+                  baselineSha = run.head_sha;
+                  break;
+                }
+              }
+
+              if (!baselineSha) {
+                setDecision(true, "no prior successful full main-branch integration run; establishing baseline");
+                return;
+              }
+
+              const { data: comparison } = await github.rest.repos.compareCommits({
+                owner,
+                repo,
+                base: baselineSha,
+                head: context.sha,
+              });
+
+              if (comparison.status === "ahead" && comparison.ahead_by >= 5) {
+                setDecision(true, \`\${comparison.ahead_by} main commits since the last successful full integration run\`);
+              } else if (comparison.status === "ahead" || comparison.status === "identical") {
+                setDecision(false, \`\${comparison.ahead_by ?? 0} main commits since the last successful full integration run; threshold is five\`);
+              } else {
+                setDecision(true, "main history comparison was not a simple fast-forward; fail-closed");
+              }
+              return;
+            }
+
+            // Manual dispatch and the retained maintenance-branch push trigger always run the full test.
+            setDecision(true, "manual dispatch or explicitly configured maintenance-branch push");
+
   android:
     name: Build PyChess APK and test on Android emulator
+    needs: android-scope
+    if: \${{ always() && (needs.android-scope.result != 'success' || needs.android-scope.outputs.run_android == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
