@@ -32,9 +32,14 @@ import com.chaquo.python.android.AndroidPlatform;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,8 +47,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public final class MainActivity extends Activity {
     private static final String TAG = "PyChessStartup";
-    public static final int SERVER_PORT = 18765;
-    private static final String APP_URL = "http://127.0.0.1:" + SERVER_PORT + "/";
+    private static final int REQUESTED_SERVER_PORT = 0;
+    private volatile String appUrl = "";
+    private volatile File webRoot;
     private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
     // Some older WebView providers can deliver a main-frame error just before
     // onPageStarted for the same navigation.
@@ -102,6 +108,32 @@ public final class MainActivity extends Activity {
         synchronized (HOST_SESSION_LOCK) {
             return hostSessionToken;
         }
+    }
+
+    private static String validateLocalServerUrl(String value) throws Exception {
+        URI uri = new URI(value);
+        if (!"http".equals(uri.getScheme())
+                || !"127.0.0.1".equals(uri.getHost())
+                || uri.getPort() < 1
+                || uri.getPort() > 65535
+                || !"/".equals(uri.getRawPath())
+                || uri.getRawUserInfo() != null
+                || uri.getRawQuery() != null
+                || uri.getRawFragment() != null) {
+            throw new IllegalStateException("Unexpected local server address: " + value);
+        }
+        return uri.toASCIIString();
+    }
+
+    private boolean isAllowedLocalNavigation(android.net.Uri target) {
+        String activeUrl = appUrl;
+        if (activeUrl == null || activeUrl.isEmpty()) return false;
+        android.net.Uri active = android.net.Uri.parse(activeUrl);
+        return "http".equals(target.getScheme())
+                && "127.0.0.1".equals(target.getHost())
+                && target.getPort() > 0
+                && target.getPort() == active.getPort()
+                && target.getUserInfo() == null;
     }
 
     @Override
@@ -271,13 +303,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView currentView, WebResourceRequest request) {
-                android.net.Uri target = request.getUrl();
-                String host = target.getHost();
-                boolean localHost = "127.0.0.1".equals(host) || "localhost".equals(host);
-                boolean allowed = "http".equals(target.getScheme())
-                        && localHost
-                        && target.getPort() == SERVER_PORT;
-                return !allowed;
+                return !isAllowedLocalNavigation(request.getUrl());
             }
         });
         return view;
@@ -396,7 +422,7 @@ public final class MainActivity extends Activity {
                     + finishedUrl + " error=" + pageLoadError);
             return;
         }
-        if (!APP_URL.equals(finishedUrl)) {
+        if (!appUrl.equals(finishedUrl)) {
             pageLoaded = false;
             Log.w(TAG, "webview:onPageFinished refused session injection for unexpected URL="
                     + finishedUrl);
@@ -517,7 +543,7 @@ public final class MainActivity extends Activity {
                     replacement.post(() -> {
                         if (!activityDestroyed && webView == replacement) {
                             try {
-                                replacement.loadUrl(APP_URL);
+                                replacement.loadUrl(appUrl);
                             } catch (Throwable error) {
                                 pageLoadError = failure + "; renderer reload failed: "
                                         + error.getClass().getSimpleName() + ": "
@@ -585,7 +611,7 @@ public final class MainActivity extends Activity {
         // successful retry. Use a fresh WebView as the attempt identity.
         String retryUrl = !failedMainFrameUrl.isEmpty()
                 ? failedMainFrameUrl
-                : (!currentPageUrl.isEmpty() ? currentPageUrl : APP_URL);
+                : (!currentPageUrl.isEmpty() ? currentPageUrl : appUrl);
         WebView previousView = webView;
         WebView replacement;
         try {
@@ -712,6 +738,8 @@ public final class MainActivity extends Activity {
                     Log.w(TAG, "android-host:shutdown failed", error);
                 } finally {
                     hostSessionToken = null;
+                    appUrl = "";
+                    webRoot = null;
                 }
             }
         }, "pychess-android-shutdown");
@@ -723,16 +751,18 @@ public final class MainActivity extends Activity {
         startupExecutor.execute(() -> {
             long workerStartedAt = SystemClock.elapsedRealtime();
             try {
-                File webRoot = new File(getFilesDir(), "pychess-web");
-                Log.i(TAG, "startup:asset-copy begin");
-                if (activityDestroyed) return;
+                Log.i(TAG, "startup:asset-stage begin");
+                if (activityDestroyed || activityGeneration != HOST_ACTIVITY_GENERATION.get()) return;
+                File preparedWebRoot;
                 synchronized (WEB_ASSET_COPY_LOCK) {
-                    if (activityDestroyed) return;
-                    copyAssetDirectory("www", webRoot);
+                    if (activityDestroyed || activityGeneration != HOST_ACTIVITY_GENERATION.get()) return;
+                    preparedWebRoot = prepareVersionedWebAssets();
+                    webRoot = preparedWebRoot;
                 }
-                Log.i(TAG, "startup:asset-copy complete elapsedMs="
-                        + (SystemClock.elapsedRealtime() - workerStartedAt));
+                Log.i(TAG, "startup:asset-stage complete root=" + preparedWebRoot.getName()
+                        + " elapsedMs=" + (SystemClock.elapsedRealtime() - workerStartedAt));
 
+                if (activityDestroyed || activityGeneration != HOST_ACTIVITY_GENERATION.get()) return;
                 if (!Python.isStarted()) {
                     long pythonStartedAt = SystemClock.elapsedRealtime();
                     Log.i(TAG, "startup:chaquopy-start begin");
@@ -747,23 +777,22 @@ public final class MainActivity extends Activity {
                         + (SystemClock.elapsedRealtime() - importStartedAt));
                 long hostStartedAt = SystemClock.elapsedRealtime();
                 Log.i(TAG, "startup:python-host-start begin");
-                PyObject result;
+                String localUrl;
                 synchronized (HOST_SESSION_LOCK) {
+                    if (activityDestroyed || activityGeneration != HOST_ACTIVITY_GENERATION.get()) return;
                     String sessionToken = ensureHostSessionTokenLocked();
-                    result = host.callAttr(
-                            "start", webRoot.getAbsolutePath(), SERVER_PORT, sessionToken
+                    PyObject result = host.callAttr(
+                            "start", preparedWebRoot.getAbsolutePath(), REQUESTED_SERVER_PORT, sessionToken
                     );
+                    localUrl = validateLocalServerUrl(result.toString());
+                    appUrl = localUrl;
                 }
                 Log.i(TAG, "startup:python-host-start complete elapsedMs="
                         + (SystemClock.elapsedRealtime() - hostStartedAt));
-                String localUrl = result.toString();
-                if (!APP_URL.equals(localUrl)) {
-                    throw new IllegalStateException("Unexpected local server address: " + localUrl);
-                }
                 hostStarted = true;
-                Log.i(TAG, "startup:host-ready totalElapsedMs="
-                        + (SystemClock.elapsedRealtime() - workerStartedAt));
-                if (activityDestroyed) {
+                Log.i(TAG, "startup:host-ready url=" + localUrl
+                        + " totalElapsedMs=" + (SystemClock.elapsedRealtime() - workerStartedAt));
+                if (activityDestroyed || activityGeneration != HOST_ACTIVITY_GENERATION.get()) {
                     if (!activityChangingConfiguration) {
                         stopEmbeddedHostAsync();
                     }
@@ -771,8 +800,8 @@ public final class MainActivity extends Activity {
                 }
 
                 runOnUiThread(() -> {
-                    if (activityDestroyed || isFinishing() || isDestroyed()
-                            || rootView == null) {
+                    if (activityDestroyed || activityGeneration != HOST_ACTIVITY_GENERATION.get()
+                            || isFinishing() || isDestroyed() || rootView == null) {
                         if (!activityChangingConfiguration) {
                             stopEmbeddedHostAsync();
                         }
@@ -795,8 +824,8 @@ public final class MainActivity extends Activity {
                         progressBar.setVisibility(View.GONE);
                         statusText.setVisibility(View.GONE);
                         initialWebView.setVisibility(View.VISIBLE);
-                        initialWebView.loadUrl(APP_URL);
-                        Log.i(TAG, "startup:webview-load requested url=" + APP_URL);
+                        initialWebView.loadUrl(appUrl);
+                        Log.i(TAG, "startup:webview-load requested url=" + appUrl);
                     } catch (Throwable error) {
                         if (initialWebView != null) {
                             if (webView == initialWebView) {
@@ -817,7 +846,8 @@ public final class MainActivity extends Activity {
                 Log.e(TAG, "startup:failed totalElapsedMs="
                         + (SystemClock.elapsedRealtime() - workerStartedAt), error);
                 runOnUiThread(() -> {
-                    if (activityDestroyed || isFinishing() || isDestroyed()
+                    if (activityDestroyed || activityGeneration != HOST_ACTIVITY_GENERATION.get()
+                            || isFinishing() || isDestroyed()
                             || statusText == null || progressBar == null) {
                         return;
                     }
@@ -829,30 +859,181 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void copyAssetDirectory(String assetPath, File destination) throws Exception {
-        String[] children = getAssets().list(assetPath);
-        if (children == null || children.length == 0) {
-            File parent = destination.getParentFile();
-            if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                throw new IllegalStateException("Cannot create " + parent);
+    private File prepareVersionedWebAssets() throws Exception {
+        File versionsRoot = new File(getFilesDir(), "pychess-web-versions");
+        if (!versionsRoot.isDirectory() && !versionsRoot.mkdirs()) {
+            throw new IllegalStateException("Cannot create " + versionsRoot);
+        }
+
+        File staging = new File(
+                versionsRoot,
+                ".stage-" + activityGeneration + "-" + System.nanoTime()
+        );
+        if (!staging.mkdir()) {
+            throw new IllegalStateException("Cannot create staging directory " + staging);
+        }
+
+        try {
+            MessageDigest assetDigest = MessageDigest.getInstance("SHA-256");
+            copyAssetDirectory("www", staging, "", assetDigest);
+            String expectedDigest = toHex(assetDigest.digest());
+            String stagedDigest = digestDirectory(staging, "");
+            if (!expectedDigest.equals(stagedDigest)) {
+                throw new IllegalStateException("Staged Android web assets failed SHA-256 verification");
             }
-            try (InputStream input = getAssets().open(assetPath);
-                 FileOutputStream output = new FileOutputStream(destination)) {
-                byte[] buffer = new byte[8192];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    output.write(buffer, 0, count);
+
+            if (!new File(staging, "index.html").isFile()
+                    || !new File(staging, "app.js").isFile()
+                    || !new File(staging, "style.css").isFile()) {
+                throw new IllegalStateException("Staged Android web assets are incomplete");
+            }
+
+            File published = new File(versionsRoot, "pychess-web-" + expectedDigest);
+            if (published.exists()) {
+                if (!published.isDirectory()
+                        || !expectedDigest.equals(digestDirectory(published, ""))) {
+                    throw new IllegalStateException("Existing immutable web asset version is corrupt");
                 }
+                if (!deleteRecursively(staging)) {
+                    throw new IllegalStateException("Cannot remove redundant web asset staging directory");
+                }
+                return published;
+            }
+
+            // Staging and published directories share a parent filesystem. The
+            // final name becomes visible only after every asset is copied and verified.
+            if (!staging.renameTo(published)) {
+                if (published.isDirectory()
+                        && expectedDigest.equals(digestDirectory(published, ""))) {
+                    if (!deleteRecursively(staging)) {
+                        throw new IllegalStateException("Cannot remove raced web asset staging directory");
+                    }
+                    return published;
+                }
+                throw new IllegalStateException("Cannot atomically publish web asset version " + published);
+            }
+            if (!expectedDigest.equals(digestDirectory(published, ""))) {
+                throw new IllegalStateException("Published Android web assets failed SHA-256 verification");
+            }
+            return published;
+        } finally {
+            if (staging.exists() && !deleteRecursively(staging)) {
+                Log.w(TAG, "startup:could not remove abandoned staging directory=" + staging);
+            }
+        }
+    }
+
+    private void copyAssetDirectory(
+            String assetPath,
+            File destination,
+            String relativePath,
+            MessageDigest aggregateDigest
+    ) throws Exception {
+        String[] children = getAssets().list(assetPath);
+        if (children != null && children.length > 0) {
+            if (!destination.exists() && !destination.mkdirs()) {
+                throw new IllegalStateException("Cannot create " + destination);
+            }
+            Arrays.sort(children);
+            for (String child : children) {
+                String childRelativePath = relativePath.isEmpty()
+                        ? child : relativePath + "/" + child;
+                copyAssetDirectory(
+                        assetPath + "/" + child,
+                        new File(destination, child),
+                        childRelativePath,
+                        aggregateDigest
+                );
             }
             return;
         }
 
-        if (!destination.exists() && !destination.mkdirs()) {
-            throw new IllegalStateException("Cannot create " + destination);
+        File parent = destination.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new IllegalStateException("Cannot create " + parent);
         }
-        for (String child : children) {
-            copyAssetDirectory(assetPath + "/" + child, new File(destination, child));
+        MessageDigest fileDigest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = getAssets().open(assetPath);
+             FileOutputStream output = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+                fileDigest.update(buffer, 0, count);
+            }
+            output.getFD().sync();
         }
+        updateAssetManifest(aggregateDigest, relativePath, fileDigest.digest());
+    }
+
+    private static String digestDirectory(File root, String relativePath) throws Exception {
+        MessageDigest aggregate = MessageDigest.getInstance("SHA-256");
+        updateDirectoryDigest(aggregate, root, relativePath);
+        return toHex(aggregate.digest());
+    }
+
+    private static void updateDirectoryDigest(
+            MessageDigest aggregate,
+            File current,
+            String relativePath
+    ) throws Exception {
+        File[] children = current.listFiles();
+        if (children == null) {
+            throw new IllegalStateException("Cannot read staged web asset directory " + current);
+        }
+        Arrays.sort(children, (left, right) -> left.getName().compareTo(right.getName()));
+        for (File child : children) {
+            String childRelativePath = relativePath.isEmpty()
+                    ? child.getName() : relativePath + "/" + child.getName();
+            if (child.isDirectory()) {
+                updateDirectoryDigest(aggregate, child, childRelativePath);
+            } else if (child.isFile()) {
+                MessageDigest fileDigest = MessageDigest.getInstance("SHA-256");
+                try (InputStream input = new FileInputStream(child)) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        fileDigest.update(buffer, 0, count);
+                    }
+                }
+                updateAssetManifest(aggregate, childRelativePath, fileDigest.digest());
+            } else {
+                throw new IllegalStateException("Unsupported staged web asset entry " + child);
+            }
+        }
+    }
+
+    private static void updateAssetManifest(
+            MessageDigest aggregate,
+            String relativePath,
+            byte[] fileDigest
+    ) {
+        aggregate.update(relativePath.getBytes(StandardCharsets.UTF_8));
+        aggregate.update((byte) 0);
+        aggregate.update(fileDigest);
+    }
+
+    private static String toHex(byte[] value) {
+        final char[] digits = "0123456789abcdef".toCharArray();
+        StringBuilder output = new StringBuilder(value.length * 2);
+        for (byte item : value) {
+            int unsigned = item & 0xff;
+            output.append(digits[unsigned >>> 4]);
+            output.append(digits[unsigned & 0x0f]);
+        }
+        return output.toString();
+    }
+
+    private static boolean deleteRecursively(File target) {
+        if (!target.exists()) return true;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children == null) return false;
+            for (File child : children) {
+                if (!deleteRecursively(child)) return false;
+            }
+        }
+        return target.delete();
     }
 
     public boolean isPageLoaded() {
