@@ -6,7 +6,6 @@ on:
 
 permissions:
   actions: read
-  checks: read
   contents: read
   pull-requests: read
 
@@ -64,13 +63,14 @@ jobs:
             exit 1
           }
 
-          # Resolve Actions evidence through workflow runs, not check-runs PR
-          # associations. GitHub may omit pull_requests[] from generated check runs.
+          # Resolve Actions evidence by exact tested SHA and event.
+          # GitHub can omit pull_requests[] from generated workflow runs after merge.
+          # The PR number and head SHA were already tied to the pushed merge commit above.
           workflow_runs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$pr_head_sha&event=pull_request&per_page=100")"
-          run_ids="$(jq -r --arg sha "$pr_head_sha" --argjson pr "$pr_number" '
+          run_ids="$(jq -r --arg sha "$pr_head_sha" '
             [.workflow_runs[]
               | select(.head_sha == $sha and .event == "pull_request")
-              | select(any(.pull_requests[]?; .number == $pr and .head.sha == $sha))]
+]
             | sort_by(.run_started_at // .created_at // "")
             | reverse
             | .[].id
@@ -109,7 +109,7 @@ jobs:
               selected_run=""
               while IFS= read -r run_id; do
                 [[ -n "$run_id" ]] || continue
-                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" --argjson pr "$pr_number" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .event == "pull_request" and any(.pull_requests[]?; .number == $pr and .head.sha == $sha))' <<< "$workflow_runs")"
+                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .event == "pull_request")' <<< "$workflow_runs")"
                 run_name="$(jq -r '.name // ""' <<< "$run_record")"
                 if [[ "$run_name" == "$expected_workflow" ]]; then
                   selected_run="$run_record"
