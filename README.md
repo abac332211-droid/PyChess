@@ -29,6 +29,8 @@ The full python engine.py verify run requires the pinned chess==2.0.0 dependency
 
 The browser runner's dependencies are pinned and hash-locked in requirements-browser.txt for the Ubuntu x86_64 / CPython 3.12 CI evidence job. The CI installs verified wheels with --require-hashes --only-binary=:all:; Chromium is installed separately by Playwright. CI tests Python 3.11 and 3.12; only those versions are declared validated. The Chromium evidence job runs on Python 3.12 after the complete matrix passes.
 
+> **سياسة التطوير والحوكمة (مرجع تشغيلي):** [سياسة التطوير والحوكمة لمشروع PyChess](docs/DEVELOPMENT_POLICY_AR.md). توضح نموذج المالك الواحد والاستعانة بالذكاء الاصطناعي، وترتيب الأولويات، وإدارة Git، والأدلة والاختبارات وبوابات الإصدار.
+>
 > **سياسة شرح أفضل نقلة (مرجع إلزامي):** [EDUCATIONAL_EXPLANATION_POLICY_AR.md](EDUCATIONAL_EXPLANATION_POLICY_AR.md). تضبط حدود الادعاءات ودقة التفسير واختبارات القبول.
 >
 > **قرار النطاق:** [قرار ضبط النطاق التعليمي](docs/EDUCATIONAL_SCOPE_DECISION_AR.md). الدروس والمناهج والتمارين والتلميحات المتدرجة وتقييم إجابات الطلاب وتتبع تقدمهم متوقفة؛ المسموح فقط هو شرح أفضل نقلة للموقف الكامل.
