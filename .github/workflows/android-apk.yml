@@ -21,8 +21,8 @@ permissions:
   contents: read
   pull-requests: read
 
-# Coalesce superseded updates within a PR, but retain a run for every distinct
-# pushed SHA (including each post-merge main commit).
+# Cancel superseded updates only within the same PR. Scheduled/manual runs
+# are keyed to their exact SHA and do not cancel an active integration run.
 concurrency:
   group: pychess-android-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -45,7 +45,8 @@ jobs:
               core.info(`${run ? "RUN" : "SKIP"} Android instrumentation: ${reason}`);
             };
 
-            if (context.eventName === "pull_request") {
+            try {
+              if (context.eventName === "pull_request") {
               const files = await github.paginate(github.rest.pulls.listFiles, {
                 owner,
                 repo,
@@ -118,6 +119,11 @@ jobs:
 
             // Manual dispatch and the retained maintenance-branch push trigger always run the full test.
             setDecision(true, "manual dispatch or explicitly configured maintenance-branch push");
+
+            } catch (error) {
+              core.warning(`Android scope classification failed; falling back to full instrumentation: ${error.message}`);
+              setDecision(true, "scope/API failure; fail-closed fallback");
+            }
 
   android:
     name: Build PyChess APK and test on Android emulator
