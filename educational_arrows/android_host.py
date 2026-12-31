@@ -297,8 +297,35 @@ def start(web_root: str, port: int, session_token: str) -> str:
             name="pychess-android-http",
             daemon=True,
         )
+        try:
+            # Publish the listener only after its serving thread has started.
+            # If Thread.start() fails (for example, resource exhaustion), keep
+            # the bound socket and embedded engine from becoming a false-ready
+            # host that later shutdown() could wait on forever.
+            thread.start()
+        except BaseException as start_error:
+            httpd.session_token = None
+            try:
+                httpd.server_close()
+            except BaseException as cleanup_error:
+                start_error.add_note(
+                    f"HTTP socket cleanup also failed: {type(cleanup_error).__name__}: {cleanup_error}"
+                )
+            try:
+                app.ENGINE.close()
+            except BaseException as cleanup_error:
+                start_error.add_note(
+                    f"Embedded engine cleanup also failed: {type(cleanup_error).__name__}: {cleanup_error}"
+                )
+            finally:
+                app.EngineBridge._ensure_started = _ORIGINAL_ENSURE_STARTED
+                app.ENGINE.HANDSHAKE_TIMEOUT = previous_handshake_timeout
+                app.WEB_ROOT = previous_web_root
+                _PREVIOUS_HANDSHAKE_TIMEOUT = None
+                _PREVIOUS_WEB_ROOT = None
+            raise
+
         _HTTPD, _HTTP_THREAD = httpd, thread
-        thread.start()
         return f"http://127.0.0.1:{httpd.server_address[1]}/"
 
 
