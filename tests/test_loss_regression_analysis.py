@@ -457,27 +457,27 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         py_command = [sys.executable, str(ROOT / "engine.py")]
         stockfish_command = [shutil.which("stockfish")]
         comparisons = []
-        with chess.engine.SimpleEngine.popen_uci(py_command, timeout=20) as py_engine, \\
-             chess.engine.SimpleEngine.popen_uci(stockfish_command, timeout=20) as sf_engine:
-            for engine in (py_engine, sf_engine):
-                options = getattr(engine, "options", {})
-                requested = {k: v for k, v in {"Threads": 1, "Hash": 16}.items() if k in options}
-                if requested:
-                    engine.configure(requested)
-            for position in positions:
-                py_eval = analyse_snapshot(py_engine, position, chess.WHITE, 4, 1)
-                sf_eval = analyse_snapshot(sf_engine, position, chess.WHITE, 4, 1)
-                self.assertIn(py_eval["score"]["kind"], {"cp", "mate"})
-                self.assertIn(sf_eval["score"]["kind"], {"cp", "mate"})
-                delta_cp = None
-                if py_eval["score"]["kind"] == sf_eval["score"]["kind"] == "cp":
-                    delta_cp = py_eval["score"]["value_cp"] - sf_eval["score"]["value_cp"]
-                comparisons.append({
-                    "fen": position.fen(en_passant="fen"),
-                    "pychess": py_eval["score"],
-                    "stockfish": sf_eval["score"],
-                    "delta_cp": delta_cp,
-                })
+        with chess.engine.SimpleEngine.popen_uci(py_command, timeout=20) as py_engine:
+            with chess.engine.SimpleEngine.popen_uci(stockfish_command, timeout=20) as sf_engine:
+                for engine in (py_engine, sf_engine):
+                    options = getattr(engine, "options", {})
+                    requested = {k: v for k, v in {"Threads": 1, "Hash": 16}.items() if k in options}
+                    if requested:
+                        engine.configure(requested)
+                for position in positions:
+                    py_eval = analyse_snapshot(py_engine, position, chess.WHITE, 4, 1)
+                    sf_eval = analyse_snapshot(sf_engine, position, chess.WHITE, 4, 1)
+                    self.assertIn(py_eval["score"]["kind"], {"cp", "mate"})
+                    self.assertIn(sf_eval["score"]["kind"], {"cp", "mate"})
+                    delta_cp = None
+                    if py_eval["score"]["kind"] == sf_eval["score"]["kind"] == "cp":
+                        delta_cp = py_eval["score"]["value_cp"] - sf_eval["score"]["value_cp"]
+                    comparisons.append({
+                        "fen": position.fen(en_passant="fen"),
+                        "pychess": py_eval["score"],
+                        "stockfish": sf_eval["score"],
+                        "delta_cp": delta_cp,
+                    })
         self.assertEqual(len(comparisons), 2)
         # This is an evaluation cross-check, not an assertion that two different
         # engines must agree or a claim about playing strength.
