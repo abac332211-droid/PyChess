@@ -182,6 +182,116 @@ def _validate_reported_move_facts(
     return all(key not in facts or facts[key] == expected[key] for key in expected)
 
 
+def _finite_score_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _valid_score_record(score: Any, expected_side: str) -> bool:
+    if not isinstance(score, dict) or score.get("perspective") != expected_side:
+        return False
+    kind = score.get("kind")
+    if kind == "cp":
+        return _finite_score_number(score.get("value_cp")) is not None
+    if kind == "mate":
+        value = score.get("value")
+        return _is_int(value)
+    if kind == "unknown":
+        return True
+    if kind == "terminal":
+        return (
+            score.get("terminal_status") in {"checkmate", "stalemate", "draw"}
+            and isinstance(score.get("termination"), str)
+            and bool(score.get("termination"))
+            and score.get("winner") in {"white", "black", None}
+        )
+    return False
+
+
+def _derive_score_metadata(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Recompute comparison fields from the two mover-perspective score records."""
+    before_kind = before["kind"]
+    after_kind = after["kind"]
+    result: dict[str, Any] = {
+        "cp_loss": None,
+        "score_delta_cp": None,
+        "mate_transition": None,
+        "score_transition": None,
+    }
+
+    if before_kind == "cp" and after_kind == "cp":
+        before_cp = _finite_score_number(before["value_cp"])
+        after_cp = _finite_score_number(after["value_cp"])
+        if before_cp is None or after_cp is None:
+            return result
+        delta = after_cp - before_cp
+        result["score_delta_cp"] = delta
+        result["cp_loss"] = max(0.0, -delta)
+        if before_cp >= 100 and after_cp <= -100:
+            result["score_transition"] = "advantage_to_disadvantage"
+        elif before_cp >= 100 and after_cp <= 0:
+            result["score_transition"] = "advantage_to_draw_or_worse"
+        return result
+
+    if after_kind == "terminal":
+        status = after.get("terminal_status")
+        if status == "checkmate":
+            result["mate_transition"] = "delivered_checkmate"
+        elif status == "stalemate":
+            result["mate_transition"] = "stalemate"
+        elif status == "draw":
+            result["mate_transition"] = "terminal_draw"
+        return result
+
+    if before_kind == "mate" and after_kind == "mate":
+        before_mate = before.get("value")
+        after_mate = after.get("value")
+        if _is_int(before_mate) and _is_int(after_mate):
+            if before_mate > 0 and after_mate < 0:
+                result["mate_transition"] = "winning_mate_to_losing_mate"
+            elif before_mate > 0 and after_mate <= 0:
+                result["mate_transition"] = "winning_mate_lost_or_changed"
+            elif before_mate <= 0 and after_mate < 0:
+                result["mate_transition"] = "mate_distance_worsened"
+        return result
+
+    if before_kind == "mate" and after_kind == "cp" and before.get("value", 0) > 0:
+        result["mate_transition"] = "winning_mate_no_longer_proven"
+    elif before_kind == "cp" and after_kind == "mate" and after.get("value", 0) < 0:
+        result["mate_transition"] = "allowed_forced_mate"
+    elif before_kind != after_kind:
+        result["mate_transition"] = "score_kind_changed"
+    return result
+
+
+def _validate_score_evidence(
+    move_record: dict[str, Any],
+    expected_side: str,
+    before_analysis: dict[str, Any],
+    after_analysis: dict[str, Any],
+) -> tuple[bool, dict[str, Any]]:
+    """Validate score provenance and derive all score-comparison metadata afresh."""
+    before = move_record.get("score_before")
+    after = move_record.get("score_after")
+    if not _valid_score_record(before, expected_side) or not _valid_score_record(after, expected_side):
+        return False, {}
+
+    if before_analysis.get("score") != before or after_analysis.get("score") != after:
+        return False, {}
+    if before_analysis.get("terminal") is not (before.get("kind") == "terminal"):
+        return False, {}
+    if after_analysis.get("terminal") is not (after.get("kind") == "terminal"):
+        return False, {}
+
+    derived = _derive_score_metadata(before, after)
+    return True, derived
+
+
 def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> bool:
     """Anchor played/best/reply fact records to legal moves and the reported FEN."""
     try:
@@ -221,16 +331,15 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
                 return False
 
             best_lines = move_record.get("best_lines_before")
-            if best_facts:
-                if (
-                    not isinstance(best_lines, list)
-                    or not best_lines
-                    or not isinstance(best_lines[0], dict)
-                    or not isinstance(best_lines[0].get("pv_uci"), list)
-                    or not best_lines[0]["pv_uci"]
-                    or best_lines[0]["pv_uci"][0] != best_uci
-                ):
-                    return False
+            if (
+                not isinstance(best_lines, list)
+                or not best_lines
+                or not isinstance(best_lines[0], dict)
+                or not isinstance(best_lines[0].get("pv_uci"), list)
+                or not best_lines[0]["pv_uci"]
+                or best_lines[0]["pv_uci"][0] != best_uci
+            ):
+                return False
         elif best_facts:
             return False
 
@@ -765,6 +874,8 @@ def aggregate_reports(
     invalid_cp_loss_count = 0
     missing_cp_loss_count = 0
     invalid_move_fact_count = 0
+    invalid_score_record_count = 0
+    score_metadata_mismatches = 0
     classification_label_mismatches = 0
 
     games_seen = 0
@@ -1027,23 +1138,65 @@ def aggregate_reports(
                     malformed_moves_skipped += 1
                     continue
 
+                score_valid, derived_scores = _validate_score_evidence(
+                    move, side, before_obj or {}, after_obj or {}
+                )
+                if not score_valid:
+                    invalid_score_record_count += 1
+                    malformed_moves_skipped += 1
+                    continue
+
+                # Use scores as the source of truth. cp_loss, score_delta_cp,
+                # score_transition and mate_transition are derived fields and
+                # must never be able to override the paired score records.
+                expected_loss = derived_scores["cp_loss"]
                 raw_loss = move.get("cp_loss")
-                loss = _as_valid_nonnegative_number(raw_loss)
-                if raw_loss is None:
-                    missing_cp_loss_count += 1
-                elif loss is None:
-                    if not isinstance(raw_loss, bool) and isinstance(raw_loss, (int, float)):
-                        try:
-                            if math.isfinite(float(raw_loss)) and float(raw_loss) < 0:
-                                negative_cp_loss_count += 1
+                loss = None
+                if expected_loss is not None:
+                    if raw_loss is None:
+                        missing_cp_loss_count += 1
+                        score_metadata_mismatches += 1
+                    else:
+                        reported_loss = _as_valid_nonnegative_number(raw_loss)
+                        if reported_loss is None:
+                            if not isinstance(raw_loss, bool) and isinstance(raw_loss, (int, float)):
+                                try:
+                                    if math.isfinite(float(raw_loss)) and float(raw_loss) < 0:
+                                        negative_cp_loss_count += 1
+                                    else:
+                                        invalid_cp_loss_count += 1
+                                except OverflowError:
+                                    invalid_cp_loss_count += 1
                             else:
                                 invalid_cp_loss_count += 1
-                        except OverflowError:
+                            score_metadata_mismatches += 1
+                        elif not math.isclose(
+                            reported_loss, expected_loss, rel_tol=0.0, abs_tol=1e-9
+                        ):
                             invalid_cp_loss_count += 1
-                    else:
-                        invalid_cp_loss_count += 1
+                            score_metadata_mismatches += 1
+                        else:
+                            loss = expected_loss
+                elif raw_loss is not None:
+                    invalid_cp_loss_count += 1
+                    score_metadata_mismatches += 1
 
-                mate_transition = move.get("mate_transition")
+                for key in ("score_delta_cp", "score_transition", "mate_transition"):
+                    expected_value = derived_scores[key]
+                    reported_value = move.get(key)
+                    if key == "score_delta_cp" and expected_value is not None:
+                        reported_number = _finite_score_number(reported_value)
+                        if reported_number is None or not math.isclose(
+                            reported_number, expected_value, rel_tol=0.0, abs_tol=1e-9
+                        ):
+                            score_metadata_mismatches += 1
+                    elif reported_value != expected_value:
+                        score_metadata_mismatches += 1
+
+                mate_transition = derived_scores["mate_transition"]
+                classification_move = dict(move)
+                classification_move.update(derived_scores)
+                classification_move["cp_loss"] = loss
                 if mate_transition is not None and not isinstance(mate_transition, str):
                     malformed_moves_skipped += 1
                     continue
@@ -1057,9 +1210,7 @@ def aggregate_reports(
                     and (depths_match is True or "depths_match" not in quality_obj)
                 )
 
-                sev = move.get("severity")
-                if not isinstance(sev, str) or sev not in SEVERITY_RANK:
-                    sev = _fallback_severity(loss) if loss is not None else "not_comparable"
+                sev = _fallback_severity(loss) if loss is not None else "not_comparable"
 
                 is_cp_event = (
                     not is_unstable_event
@@ -1073,7 +1224,7 @@ def aggregate_reports(
 
                 critical_events_total += 1
                 stored_classification = move.get("classification")
-                classification = classify_move(move)
+                classification = classify_move(classification_move)
                 recomputed_category = classification["category"]
                 if stored_classification is not None:
                     stored_category = (
@@ -1358,6 +1509,8 @@ def aggregate_reports(
             "missing_focus_metadata_games": missing_focus_metadata_games,
             "classification_label_mismatches": classification_label_mismatches,
             "invalid_move_fact_count": invalid_move_fact_count,
+            "invalid_score_record_count": invalid_score_record_count,
+            "score_metadata_mismatches": score_metadata_mismatches,
             "plies_seen": total_plies_seen,
             "eligible_plies_scanned": eligible_plies_scanned,
             "critical_events_total": critical_events_total,
@@ -1375,6 +1528,8 @@ def aggregate_reports(
                 "missing_cp_loss_count": missing_cp_loss_count,
                 "classification_label_mismatches": classification_label_mismatches,
                 "invalid_move_fact_count": invalid_move_fact_count,
+                "invalid_score_record_count": invalid_score_record_count,
+                "score_metadata_mismatches": score_metadata_mismatches,
             },
         },
         "derived_metrics": {
