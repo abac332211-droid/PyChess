@@ -271,6 +271,13 @@ def _validate_score_record(
         value = record.get("value")
         if not isinstance(value, int) or isinstance(value, bool):
             raise _report_error(report_name, f"{field_path}.value", "an integer", value)
+    elif kind == "terminal":
+        if record.get("terminal_status") not in {"checkmate", "stalemate", "draw"}:
+            raise ValueError(
+                f"report {report_name!r}: {field_path}.terminal_status is invalid"
+            )
+        if record.get("winner") not in {None, "white", "black"}:
+            raise ValueError(f"report {report_name!r}: {field_path}.winner is invalid")
     if "perspective" in record and record["perspective"] not in {"white", "black"}:
         raise ValueError(
             f"report {report_name!r}: {field_path}.perspective must be 'white' or 'black'"
@@ -296,12 +303,17 @@ def _validate_analysis_record(
     for line_index, line_value in enumerate(lines):
         line_path = f"{field_path}.lines[{line_index}]"
         line = _require_dict(line_value, report_name, line_path)
-        if "score" in line:
-            _validate_score_record(line["score"], report_name, f"{line_path}.score")
-        if "pv_uci" in line:
-            _require_list(line["pv_uci"], report_name, f"{line_path}.pv_uci")
-        if "pv_san" in line:
-            _require_list(line["pv_san"], report_name, f"{line_path}.pv_san")
+        for required in ("score", "pv_uci", "pv_san"):
+            if required not in line:
+                raise ValueError(f"report {report_name!r}: missing required field {line_path}.{required}")
+        _validate_score_record(line["score"], report_name, f"{line_path}.score")
+        for pv_field in ("pv_uci", "pv_san"):
+            pv = _require_list(line[pv_field], report_name, f"{line_path}.{pv_field}")
+            for move_index, move_text in enumerate(pv):
+                if not isinstance(move_text, str):
+                    raise _report_error(
+                        report_name, f"{line_path}.{pv_field}[{move_index}]", "a string", move_text
+                    )
     claims = _require_list(
         analysis["claimable_draws"], report_name, f"{field_path}.claimable_draws"
     )
@@ -323,6 +335,25 @@ def _normalise_player_identity(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(value.split()).casefold()
+
+
+def _validate_move_facts(
+    facts: dict[str, Any],
+    report_name: str,
+    field_path: str,
+) -> None:
+    for key in ("capture", "gives_check", "castle", "en_passant"):
+        if key in facts and not isinstance(facts[key], bool):
+            raise _report_error(report_name, f"{field_path}.{key}", "a boolean", facts[key])
+    for key in ("move_uci", "san"):
+        if key in facts and not isinstance(facts[key], str):
+            raise _report_error(report_name, f"{field_path}.{key}", "a string", facts[key])
+    piece_types = {"PAWN", "KNIGHT", "BISHOP", "ROOK", "QUEEN", "KING"}
+    for key in ("captured_piece_type", "promotion"):
+        value = facts.get(key)
+        allowed = piece_types if key == "captured_piece_type" else {"KNIGHT", "BISHOP", "ROOK", "QUEEN"}
+        if key in facts and value is not None and value not in allowed:
+            raise ValueError(f"report {report_name!r}: {field_path}.{key} has invalid value {value!r}")
 
 
 def validate_report_structure(
@@ -505,7 +536,8 @@ def validate_report_structure(
                 if schema_version >= 2 and field not in move:
                     raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
                 if field in move:
-                    _require_dict(move[field], report_name, f"{move_path}.{field}")
+                    facts_record = _require_dict(move[field], report_name, f"{move_path}.{field}")
+                    _validate_move_facts(facts_record, report_name, f"{move_path}.{field}")
             for field in ("best_lines_before", "best_lines_after"):
                 if schema_version >= 2 and field not in move:
                     raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
