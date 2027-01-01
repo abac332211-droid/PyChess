@@ -466,7 +466,8 @@ def main():
             assert migrated["gameStatus"] is None, migrated
             assert migrated["gameClaim"] is None, migrated
             assert migrated["studyAnalysisEnabled"] is True, migrated
-            assert migration_page.locator("#game-moves li").count() == 4
+            assert migration_page.locator("#game-moves li").count() == 1
+            assert "للدراسة والاسترداد" in migration_page.locator("#game-moves li").inner_text()
             legacy_backup = migration_page.evaluate("() => localStorage.getItem('pychess.game.v1')")
             migrated_v2 = migration_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
             assert legacy_backup, "Migration deleted the v1 recovery copy"
