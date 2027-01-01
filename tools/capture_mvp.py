@@ -2575,7 +2575,14 @@ def main():
                 "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'threefold_repetition'",
                 timeout=15000,
             )
-            assert "التكرار الثلاثي" in page.locator("#status").inner_text()
+            status_text = page.locator("#status").inner_text()
+            assert "التكرار الثلاثي" in status_text, {
+                "status_text": status_text,
+                "snapshot": page.evaluate("() => window.__PYCHESS_TEST__.snapshot()"),
+                "status_outer_html": page.locator("#status").evaluate("(el) => el.outerHTML"),
+                "result_text": page.locator("#game-result").inner_text(),
+                "overlay_text": page.locator("#game-result-overlay").inner_text(),
+            }
             assert page.locator("#claim-draw").is_hidden()
             assert page.locator("#game-result-overlay").is_visible()
             assert "draw" in (page.locator("#game-result-overlay").get_attribute("class") or "")
