@@ -498,6 +498,39 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         # engines must agree or a claim about playing strength.
         self.assertTrue(all(item["pychess"] and item["stockfish"] for item in comparisons))
 
+    def test_reference_pgn_fixture_runs_through_real_pychess_uci(self):
+        fixture = ROOT / "tests" / "data" / "loss_regression_reference.pgn"
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "reference.json"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "analyze_loss_regressions.py"),
+                    "--pgn", str(fixture),
+                    "--output", str(output_path),
+                    "--depth", "2",
+                    "--multipv", "1",
+                    "--threads", "1",
+                    "--hash-mb", "16",
+                    "--max-games", "0",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "completed")
+            self.assertEqual(report["summary"]["games_analyzed"], 3)
+            self.assertEqual(report["summary"]["plies_analyzed"], 19)
+            self.assertEqual([game["result"] for game in report["games"]], ["0-1", "1-0", "1/2-1/2"])
+            self.assertEqual(
+                [game["status"] for game in report["games"]],
+                ["completed", "completed", "completed"],
+            )
+
     def test_direct_cli_invocation_uses_real_pychess_uci_on_small_pgn(self):
         pgn = (
             '[Event "uci-smoke"]\n[GameId "uci-smoke-1"]\n'
