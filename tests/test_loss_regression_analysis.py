@@ -681,8 +681,8 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_focus_flags_are_null_when_no_player_is_selected(self):
         game = _parse_one(
-            '[Event "focus-none"]\\n[White "Alex"]\\n[Black "Alexandra"]\\n'
-            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+            '[Event "focus-none"]\n[White "Alex"]\n[Black "Alexandra"]\n'
+            '[Result "*"]\n\n1. e4 e5 *\n'
         )
         record = _analyze_one_game(FakeEngine(), game, 1, "focus.pgn", _args())
         self.assertEqual(record["status"], "completed")
@@ -690,8 +690,8 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_focus_player_matching_is_exact_and_case_insensitive(self):
         game = _parse_one(
-            '[Event "focus-exact"]\\n[White "Alex Smith"]\\n[Black "Alexandra"]\\n'
-            '[Result "*"]\\n\\n1. e4 e5 2. Nf3 Nc6 *\\n'
+            '[Event "focus-exact"]\n[White "Alex Smith"]\n[Black "Alexandra"]\n'
+            '[Result "*"]\n\n1. e4 e5 2. Nf3 Nc6 *\n'
         )
         record = _analyze_one_game(
             FakeEngine(), game, 1, "focus.pgn", _args(focus_player="  aLeX sMiTh  ")
@@ -702,8 +702,8 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_focus_player_does_not_match_similar_names_by_substring(self):
         game = _parse_one(
-            '[Event "focus-similar"]\\n[White "Alex Smith"]\\n[Black "Alexander"]\\n'
-            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+            '[Event "focus-similar"]\n[White "Alex Smith"]\n[Black "Alexander"]\n'
+            '[Result "*"]\n\n1. e4 e5 *\n'
         )
         record = _analyze_one_game(
             FakeEngine(), game, 1, "focus.pgn", _args(focus_player="Alex")
@@ -714,8 +714,8 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_ambiguous_duplicate_player_headers_invalidate_focus_identity(self):
         game = _parse_one(
-            '[Event "focus-ambiguous"]\\n[White "Alex"]\\n[Black " alex "]\\n'
-            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+            '[Event "focus-ambiguous"]\n[White "Alex"]\n[Black " alex "]\n'
+            '[Result "*"]\n\n1. e4 e5 *\n'
         )
         record = _analyze_one_game(
             FakeEngine(), game, 1, "focus.pgn", _args(focus_player="Alex")
@@ -726,8 +726,8 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_direct_cli_focus_player_records_schema_and_exact_filter_metadata(self):
         pgn = (
-            '[Event "focus-cli"]\\n[White "PyChess"]\\n[Black "Other"]\\n'
-            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+            '[Event "focus-cli"]\n[White "PyChess"]\n[Black "Other"]\n'
+            '[Result "*"]\n\n1. e4 e5 *\n'
         )
         with tempfile.TemporaryDirectory() as directory:
             pgn_path = Path(directory) / "focus.pgn"
