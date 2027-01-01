@@ -348,6 +348,21 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertEqual(high_quality["confidence"], "high")
         self.assertEqual(high_quality["confidence_factors"]["stable_analysis_count"], 4)
 
+    def test_partial_stability_check_cannot_produce_high_confidence(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        moves = [
+            _collapse_move(1, white, 35, "stable", 420, 385),
+            _collapse_move(3, white, 40, "stable", 350, 310),
+            _collapse_move(5, white, 50, "stable", 275, 225),
+            _collapse_move(7, white, 55, "stable", 220, 165),
+        ]
+        moves[0]["analysis_after"]["stability"]["status"] = "not_checked"
+        moves[0]["analysis_quality"]["after_stability"] = "not_checked"
+        result = detect_collapse(moves, chess.WHITE)
+        self.assertTrue(result["detected"])
+        self.assertNotEqual(result["confidence"], "high")
+        self.assertEqual(result["confidence_factors"]["partial_stability_analysis_count"], 1)
+
     def test_single_severe_blunder_is_detected_without_two_event_streak(self):
         white = chess.COLOR_NAMES[chess.WHITE]
         result = detect_collapse(
