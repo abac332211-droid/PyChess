@@ -494,6 +494,8 @@ class TestLossRegressionAnalysis(unittest.TestCase):
                         "delta_cp": delta_cp,
                     })
         self.assertEqual(len(comparisons), 2)
+        # Expose measured, small-sample score deltas in CI logs when Stockfish exists.
+        print("bounded PyChess/Stockfish evaluation cross-check:", json.dumps(comparisons, sort_keys=True))
         # This is an evaluation cross-check, not an assertion that two different
         # engines must agree or a claim about playing strength.
         self.assertTrue(all(item["pychess"] and item["stockfish"] for item in comparisons))
