@@ -550,7 +550,9 @@ def _validate_parameters(
             "Unknown share thresholds must satisfy 0 <= max_unknown_share <= hard_block_unknown_share <= 1"
         )
 
-    if unknown_gate_policy not in {"downgrade_then_block", "block_at_max", "downgrade_only"}:
+    if not isinstance(unknown_gate_policy, str) or unknown_gate_policy not in {
+        "downgrade_then_block", "block_at_max", "downgrade_only"
+    }:
         raise ValueError(f"Unsupported unknown_gate_policy: {unknown_gate_policy!r}")
     return mean_cp
 
@@ -569,15 +571,31 @@ def _extract_and_validate_input(aggregated: dict[str, Any]) -> tuple[list[dict[s
 
     if not isinstance(ranked, list):
         raise ValueError("ranked_categories must be a list")
+    seen_categories: set[str] = set()
+    category_total = 0
+    ranked_unknown_total = 0
     for idx, entry in enumerate(ranked):
         if not isinstance(entry, dict):
             raise ValueError(f"ranked_categories[{idx}] must be a dict")
+        raw_category = entry.get("category")
+        if not isinstance(raw_category, str) or not raw_category.strip():
+            raise ValueError(f"ranked_categories[{idx}].category must be a non-empty string")
+        category = raw_category.strip()
+        if category in seen_categories:
+            raise ValueError(f"ranked_categories contains duplicate category {category!r}")
+        seen_categories.add(category)
+        occurrences = entry.get("occurrences")
+        if not _is_int(occurrences) or occurrences < 0:
+            raise ValueError(f"ranked_categories[{idx}].occurrences must be a non-negative integer")
+        category_total += occurrences
+        if category == "unknown":
+            ranked_unknown_total += occurrences
         p_conf = entry.get("pattern_confidence")
         if p_conf is not None:
             if not isinstance(p_conf, dict):
                 raise ValueError(f"ranked_categories[{idx}].pattern_confidence must be a dict")
             level = p_conf.get("level")
-            if level not in VALID_CONFIDENCE_LEVELS:
+            if not isinstance(level, str) or level not in VALID_CONFIDENCE_LEVELS:
                 raise ValueError(
                     f"ranked_categories[{idx}].pattern_confidence.level must be one of "
                     f"{sorted(VALID_CONFIDENCE_LEVELS)}, got {level!r}"
@@ -590,9 +608,14 @@ def _extract_and_validate_input(aggregated: dict[str, Any]) -> tuple[list[dict[s
     if raw_metrics is not None and not isinstance(raw_metrics, dict):
         raise ValueError("raw_metrics must be a dict")
 
-    if isinstance(raw_metrics, dict) and (
-        "critical_events_total" in raw_metrics or "unknown_events" in raw_metrics
-    ):
+    has_critical_total = isinstance(raw_metrics, dict) and "critical_events_total" in raw_metrics
+    has_unknown_events = isinstance(raw_metrics, dict) and "unknown_events" in raw_metrics
+    if has_critical_total != has_unknown_events:
+        raise ValueError("raw_metrics must include both critical_events_total and unknown_events")
+    if isinstance(raw_metrics, dict) and "unknown_share_of_critical_events" in raw_metrics and not has_critical_total:
+        raise ValueError("raw_metrics.unknown_share_of_critical_events requires event counters")
+
+    if isinstance(raw_metrics, dict) and has_critical_total:
         critical_total = raw_metrics.get("critical_events_total")
         unknown_events = raw_metrics.get("unknown_events")
         if not _is_int(critical_total) or critical_total < 0:
@@ -614,6 +637,16 @@ def _extract_and_validate_input(aggregated: dict[str, Any]) -> tuple[list[dict[s
                     f"does not match unknown_events/critical_events_total ({expected_share:.4f})"
                 )
         unknown_share = expected_share
+        if category_total != critical_total:
+            raise ValueError(
+                f"Inconsistent raw_metrics: ranked category occurrences sum to {category_total}, "
+                f"but critical_events_total is {critical_total}"
+            )
+        if ranked_unknown_total != unknown_events:
+            raise ValueError(
+                f"Inconsistent raw_metrics: ranked unknown occurrences total {ranked_unknown_total}, "
+                f"but unknown_events is {unknown_events}"
+            )
     else:
         critical_total = 0
         unknown_events = 0
@@ -764,6 +797,12 @@ def _validate_category_entry(item: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"Category {category!r} has cp_count=0 but total_cp={total_cp!r}")
     if cp_count > 0 and mean_cp is None:
         raise ValueError(f"Category {category!r} has cp_count={cp_count} but mean_cp=None")
+    if cp_count > 0 and median_cp is None:
+        raise ValueError(f"Category {category!r} has cp_count={cp_count} but median_cp=None")
+    if cp_count > 0 and total_cp is None:
+        raise ValueError(f"Category {category!r} has cp_count={cp_count} but total_cp=None")
+    if cp_count >= 2 and std_cp is None:
+        raise ValueError(f"Category {category!r} has cp_count={cp_count} but std_cp=None")
 
     raw_by_mode = item.get("by_mode")
     by_mode: dict[str, dict[str, Any]] | None = None
