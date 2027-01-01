@@ -333,7 +333,7 @@ class TestAggregationHardening(unittest.TestCase):
                 [_make_move(
                     5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 150,
                     category="unknown",
-                    played_facts={"capture": False, "gives_check": False},
+                    played_facts={"move_uci": "f3g5", "capture": False, "gives_check": False},
                 )],
                 headers={"White": "PyChess", "Black": "SF", "Opening": f"Unk-{j}"},
             )
