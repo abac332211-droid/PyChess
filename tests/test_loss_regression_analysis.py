@@ -789,7 +789,7 @@ class TestChessRegressionClassifier(unittest.TestCase):
     ):
         def make_move(focus_flag, side):
             before = {
-                "score": {"kind": "cp", "value_cp": 30},
+                "score": {"kind": "cp", "value_cp": 30, "perspective": side},
                 "stability": {"status": "not_checked"},
                 "lines": [],
                 "claimable_draws": [],
@@ -797,7 +797,7 @@ class TestChessRegressionClassifier(unittest.TestCase):
                 "depth": 4,
             }
             after = {
-                "score": {"kind": "cp", "value_cp": 10},
+                "score": {"kind": "cp", "value_cp": 10, "perspective": side},
                 "stability": {"status": "not_checked"},
                 "lines": [],
                 "claimable_draws": [],
@@ -810,9 +810,18 @@ class TestChessRegressionClassifier(unittest.TestCase):
                 "is_focus_player": focus_flag,
                 "analysis_before": before,
                 "analysis_after": after,
-                "analysis_quality": {"status": "not_checked", "depths_match": True},
-                "score_before": {"kind": "cp", "value_cp": 30},
-                "score_after": {"kind": "cp", "value_cp": 10},
+                "analysis_quality": {
+                    "status": "not_checked",
+                    "before_depth": 4,
+                    "after_depth": 4,
+                    "depths_match": True,
+                    "score_kinds_match": True,
+                    "stability_checked": False,
+                    "before_stability": "not_checked",
+                    "after_stability": "not_checked",
+                },
+                "score_before": {"kind": "cp", "value_cp": 30, "perspective": side},
+                "score_after": {"kind": "cp", "value_cp": 10, "perspective": side},
                 "played_move_facts": {},
                 "best_move_facts": {},
                 "best_reply_facts": {},
