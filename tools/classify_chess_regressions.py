@@ -319,6 +319,12 @@ def _validate_analysis_record(
         _require_nonnegative_int(analysis["depth"], report_name, f"{field_path}.depth")
 
 
+def _normalise_player_identity(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split()).casefold()
+
+
 def validate_report_structure(
     report: Any,
     report_name: str = "<memory>",
@@ -432,8 +438,16 @@ def validate_report_structure(
 
         if schema_version >= 2 and "collapse" not in game:
             raise ValueError(f"report {report_name!r}: missing required field {game_path}.collapse")
-        if "headers" in game:
-            _require_dict(game["headers"], report_name, f"{game_path}.headers")
+        if schema_version >= 2 and "headers" not in game:
+            raise ValueError(f"report {report_name!r}: missing required field {game_path}.headers")
+        headers = _require_dict(game["headers"], report_name, f"{game_path}.headers") if "headers" in game else {}
+        if schema_version >= 2 and "focus_player_side" not in game:
+            raise ValueError(f"report {report_name!r}: missing required field {game_path}.focus_player_side")
+        focus_side = game.get("focus_player_side")
+        if schema_version >= 2 and focus_side not in {None, "white", "black"}:
+            raise ValueError(
+                f"report {report_name!r}: {game_path}.focus_player_side must be white, black, or null"
+            )
         if "parse_errors" in game:
             _require_list(game["parse_errors"], report_name, f"{game_path}.parse_errors")
         if "collapse" in game:
@@ -487,6 +501,11 @@ def validate_report_structure(
                 if flag is not None and not isinstance(flag, bool):
                     raise _report_error(report_name, f"{move_path}.is_focus_player", "a boolean or null", flag)
             if schema_version >= 2:
+                side = move.get("side")
+                if side not in {"white", "black"}:
+                    raise ValueError(
+                        f"report {report_name!r}: {move_path}.side must be white or black"
+                    )
                 if "is_focus_player" not in move:
                     raise ValueError(f"report {report_name!r}: missing required field {move_path}.is_focus_player")
                 if configuration["focus_filter_applied"] and not isinstance(move["is_focus_player"], bool):
@@ -499,6 +518,48 @@ def validate_report_structure(
                         f"report {report_name!r}: {move_path}.is_focus_player must be null "
                         "when no focus filter was applied"
                     )
+                if configuration["focus_filter_applied"]:
+                    focus_key = _normalise_player_identity(configuration["focus_player"])
+                    white_match = _normalise_player_identity(headers.get("White")) == focus_key
+                    black_match = _normalise_player_identity(headers.get("Black")) == focus_key
+                    if white_match and black_match:
+                        if game.get("status") != "invalid_player_identity" or moves:
+                            raise ValueError(
+                                f"report {report_name!r}: {game_path} has ambiguous focus-player headers"
+                            )
+                        expected_flag = False
+                    else:
+                        expected_side = "white" if white_match else "black" if black_match else None
+                        if game.get("status") in {"completed", "ply_limit_reached", "invalid_game"}:
+                            if focus_side != expected_side:
+                                raise ValueError(
+                                    f"report {report_name!r}: {game_path}.focus_player_side "
+                                    "does not match the exact player headers"
+                                )
+                        expected_flag = expected_side is not None and side == expected_side
+                    if move["is_focus_player"] is not expected_flag:
+                        raise ValueError(
+                            f"report {report_name!r}: {move_path}.is_focus_player does not match "
+                            "the exact PGN player identity and side"
+                        )
+                elif focus_side is not None:
+                    raise ValueError(
+                        f"report {report_name!r}: {game_path}.focus_player_side must be null "
+                        "when no focus filter was applied"
+                    )
+
+    if schema_version >= 2 and configuration["focus_filter_applied"]:
+        matched_games = sum(
+            1
+            for game in games
+            if game.get("status") in {"completed", "ply_limit_reached"}
+            and game.get("focus_player_side") in {"white", "black"}
+        )
+        if summary["focus_player_games_matched"] != matched_games:
+            raise ValueError(
+                f"report {report_name!r}: summary.focus_player_games_matched does not match "
+                "the number of completed games with an exact player-name match"
+            )
     return root
 
 
