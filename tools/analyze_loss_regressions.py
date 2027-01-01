@@ -592,7 +592,7 @@ def detect_collapse(
     window: int = 3,
     min_events: int = 2,
     cumulative_window: int = 4,
-    cumulative_min_events: int = 3,
+    cumulative_min_events: int = 2,
     cumulative_min_loss_cp: int = 20,
     cumulative_total_cp: int = 120,
     cumulative_min_net_drop_cp: int = 50,
@@ -1100,7 +1100,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--collapse-window", type=int, default=3)
     parser.add_argument("--collapse-min-events", type=int, default=2)
     parser.add_argument("--collapse-cumulative-window", type=int, default=4)
-    parser.add_argument("--collapse-cumulative-min-events", type=int, default=3)
+    parser.add_argument("--collapse-cumulative-min-events", type=int, default=2)
     parser.add_argument("--collapse-cumulative-min-loss-cp", type=int, default=20)
     parser.add_argument("--collapse-cumulative-total-cp", type=int, default=120)
     parser.add_argument("--collapse-cumulative-min-net-drop-cp", type=int, default=50)
