@@ -286,12 +286,33 @@ class TestAggregationHardening(unittest.TestCase):
 
     def test_high_unknown_share_downgrades_other_categories_in_aggregation(self):
         games = [
-            _make_game(f"h{i}", [_make_move(13 + i * 2, "white", MIDDLEGAME_WHITE_FEN, "a2a3", "d3d4", 200, category="piece_hanging")],
-                       headers={"White": "PyChess", "Black": "SF", "Opening": f"Line-{i}"})
+            _make_game(
+                f"h{i}",
+                [_make_move(
+                    5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 200,
+                    category="piece_hanging",
+                    played_facts={"capture": False, "gives_check": False},
+                    best_facts={"move_uci": "f3e5", "capture": True},
+                    reply_facts={
+                        "move_uci": "d8g5",
+                        "capture": True,
+                        "captured_piece_type": "KNIGHT",
+                    },
+                    pv_material_loss=300,
+                )],
+                headers={"White": "PyChess", "Black": "SF", "Opening": f"Line-{i}"},
+            )
             for i in range(5)
         ] + [
-            _make_game(f"u{j}", [_make_move(13 + j * 2, "white", MIDDLEGAME_WHITE_FEN, "h2h3", "g2g3", 150, category="unknown")],
-                       headers={"White": "PyChess", "Black": "SF", "Opening": f"Unk-{j}"})
+            _make_game(
+                f"u{j}",
+                [_make_move(
+                    5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 150,
+                    category="unknown",
+                    played_facts={"capture": False, "gives_check": False},
+                )],
+                headers={"White": "PyChess", "Black": "SF", "Opening": f"Unk-{j}"},
+            )
             for j in range(6)
         ]
         agg = aggregate_reports([{"games": games}])
@@ -329,7 +350,12 @@ class TestAggregationHardening(unittest.TestCase):
         raw = {
             "games": [_make_game(
                 "cli-agg",
-                [_make_move(13, "white", MIDDLEGAME_WHITE_FEN, "a2a3", "d3d4", 210, category="missed_tactic")],
+                [_make_move(
+                    5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 210,
+                    category="missed_tactic",
+                    played_facts={"capture": False, "gives_check": False},
+                    best_facts={"move_uci": "f3e5", "capture": True},
+                )],
             )]
         }
         with tempfile.TemporaryDirectory() as directory:
