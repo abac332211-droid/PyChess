@@ -482,6 +482,19 @@ def validate_report_structure(
         if schema_version >= 2 and "headers" not in game:
             raise ValueError(f"report {report_name!r}: missing required field {game_path}.headers")
         headers = _require_dict(game["headers"], report_name, f"{game_path}.headers") if "headers" in game else {}
+        if schema_version >= 2:
+            for header_name in ("White", "Black"):
+                if header_name not in headers:
+                    raise ValueError(
+                        f"report {report_name!r}: missing required field {game_path}.headers.{header_name}"
+                    )
+                if not isinstance(headers[header_name], str):
+                    raise _report_error(
+                        report_name,
+                        f"{game_path}.headers.{header_name}",
+                        "a string",
+                        headers[header_name],
+                    )
         if schema_version >= 2 and "focus_player_side" not in game:
             raise ValueError(f"report {report_name!r}: missing required field {game_path}.focus_player_side")
         focus_side = game.get("focus_player_side")
@@ -528,16 +541,40 @@ def validate_report_structure(
                         _validate_score_record(move[field], report_name, f"{move_path}.{field}")
                     else:
                         quality = _require_dict(move[field], report_name, f"{move_path}.{field}")
+                        if schema_version >= 2:
+                            for required in (
+                                "status", "before_depth", "after_depth", "depths_match",
+                                "score_kinds_match", "stability_checked",
+                                "before_stability", "after_stability",
+                            ):
+                                if required not in quality:
+                                    raise ValueError(
+                                        f"report {report_name!r}: missing required field "
+                                        f"{move_path}.{field}.{required}"
+                                    )
                         if "status" not in quality or not isinstance(quality["status"], str):
                             raise _report_error(
                                 report_name, f"{move_path}.{field}.status", "a string",
                                 quality.get("status"),
                             )
-                        if "depths_match" in quality and not isinstance(quality["depths_match"], bool):
-                            raise _report_error(
-                                report_name, f"{move_path}.{field}.depths_match", "a boolean",
-                                quality["depths_match"],
-                            )
+                        for flag_name in ("depths_match", "score_kinds_match", "stability_checked"):
+                            if flag_name in quality and not isinstance(quality[flag_name], bool):
+                                raise _report_error(
+                                    report_name, f"{move_path}.{field}.{flag_name}", "a boolean",
+                                    quality[flag_name],
+                                )
+                        for depth_name in ("before_depth", "after_depth"):
+                            depth_value = quality.get(depth_name)
+                            if depth_value is not None:
+                                _require_nonnegative_int(
+                                    depth_value, report_name, f"{move_path}.{field}.{depth_name}"
+                                )
+                        for stability_name in ("before_stability", "after_stability"):
+                            if stability_name in quality and not isinstance(quality[stability_name], str):
+                                raise _report_error(
+                                    report_name, f"{move_path}.{field}.{stability_name}", "a string",
+                                    quality[stability_name],
+                                )
 
             for field in ("played_move_facts", "best_move_facts", "best_reply_facts"):
                 if schema_version >= 2 and field not in move:
@@ -563,6 +600,15 @@ def validate_report_structure(
                                 report_name, f"{move_path}.{field}[{claim_index}]",
                                 "a string", claim,
                             )
+            if schema_version >= 2:
+                side = move["side"]
+                for score_field in ("score_before", "score_after"):
+                    perspective = move[score_field].get("perspective")
+                    if perspective != side:
+                        raise ValueError(
+                            f"report {report_name!r}: {move_path}.{score_field}.perspective "
+                            "must match the move side"
+                        )
             if "cp_loss" in move and move["cp_loss"] is not None:
                 if not isinstance(move["cp_loss"], int) or isinstance(move["cp_loss"], bool) or move["cp_loss"] < 0:
                     raise _report_error(report_name, f"{move_path}.cp_loss", "a non-negative integer or null", move["cp_loss"])
