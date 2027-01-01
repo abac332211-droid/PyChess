@@ -375,7 +375,13 @@ def _analysis_quality(before: dict[str, Any], after: dict[str, Any]) -> dict[str
     }
 
 
-def _severity(cp_loss: int | None, thresholds: dict[str, int]) -> str:
+def _severity(
+    cp_loss: int | None,
+    thresholds: dict[str, int],
+    quality_status: str,
+) -> str:
+    if quality_status in {"incomparable", "unstable"}:
+        return "not_comparable"
     if cp_loss is None or cp_loss < thresholds["review"]:
         return "below_review"
     if cp_loss >= thresholds["severe"]:
@@ -383,6 +389,19 @@ def _severity(cp_loss: int | None, thresholds: dict[str, int]) -> str:
     if cp_loss >= thresholds["major"]:
         return "major"
     return "review"
+
+
+def _cp_loss_is_comparable(move: dict[str, Any]) -> bool:
+    quality = move.get("analysis_quality") or {}
+    before = move.get("score_before") or {}
+    after = move.get("score_after") or {}
+    return (
+        quality.get("status") in {"stable", "not_checked"}
+        and quality.get("depths_match") is True
+        and before.get("kind") == "cp"
+        and after.get("kind") == "cp"
+        and isinstance(move.get("cp_loss"), int)
+    )
 
 
 def detect_collapse(
@@ -404,13 +423,21 @@ def detect_collapse(
         transition = move.get("score_transition")
         mate_transition = move.get("mate_transition")
 
-        if (
-            (isinstance(loss, int) and loss >= limits["severe"])
-            or transition == "advantage_to_disadvantage"
-            or mate_transition in {
+        quality = move.get("analysis_quality") or {}
+        cp_usable = _cp_loss_is_comparable(move)
+        mate_usable = (
+            quality.get("depths_match") is True
+            and quality.get("status") != "unstable"
+            and mate_transition in {
                 "winning_mate_to_losing_mate",
+                "winning_mate_no_longer_proven",
                 "allowed_forced_mate",
             }
+        )
+        if (
+            (cp_usable and isinstance(loss, int) and loss >= limits["severe"])
+            or (cp_usable and transition == "advantage_to_disadvantage")
+            or mate_usable
         ):
             candidates.append({
                 "kind": "single_shock",
@@ -425,7 +452,7 @@ def detect_collapse(
         group = own_moves[index:index + window]
         qualifying = [
             item for item in group
-            if isinstance(item.get("cp_loss"), int)
+            if _cp_loss_is_comparable(item)
             and item["cp_loss"] >= limits["review"]
         ]
         if len(qualifying) >= min_events:
@@ -721,7 +748,11 @@ def _analyze_one_game(
             "score_perspective": side,
             "analysis_quality": quality,
             **comparison,
-            "severity": _severity(comparison.get("cp_loss"), args.thresholds),
+            "severity": _severity(
+                comparison.get("cp_loss"),
+                args.thresholds,
+                quality.get("status", "incomparable"),
+            ),
             "pv_material_loss_cp_after_two_plies": _pv_material_loss_after_two_plies(
                 board, move, after.get("lines", []), mover
             ),
@@ -850,6 +881,7 @@ def main() -> int:
             "games_invalid": 0,
             "plies_analyzed": 0,
             "critical_moves": 0,
+            "cp_loss_observations": 0,
             "collapse_candidates": 0,
         },
         "errors": [],
@@ -887,9 +919,14 @@ def main() -> int:
                     "parse_errors": game_record.get("parse_errors"),
                 })
             report["summary"]["plies_analyzed"] += len(game_record.get("moves", []))
-            report["summary"]["critical_moves"] += sum(
+            report["summary"]["cp_loss_observations"] += sum(
                 1 for move in game_record.get("moves", [])
                 if isinstance(move.get("cp_loss"), int)
+                and move["cp_loss"] >= args.thresholds["review"]
+            )
+            report["summary"]["critical_moves"] += sum(
+                1 for move in game_record.get("moves", [])
+                if _cp_loss_is_comparable(move)
                 and move["cp_loss"] >= args.thresholds["review"]
             )
             report["summary"]["collapse_candidates"] += sum(
