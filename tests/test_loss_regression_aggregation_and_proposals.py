@@ -301,6 +301,44 @@ class TestAggregationHardening(unittest.TestCase):
         category = agg["derived_metrics"]["ranked_categories"][0]
         self.assertEqual(category["sample_positions"][0]["side"], "black")
 
+    def test_unhashable_malformed_fields_fail_closed_without_crashing(self):
+        bad_status = _make_game(
+            "bad-status",
+            [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200, category="missed_tactic")],
+        )
+        bad_status["status"] = ["completed"]
+
+        bad_transition = _make_game(
+            "bad-transition",
+            [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200, category="missed_tactic")],
+        )
+        bad_transition["moves"][0]["mate_transition"] = ["winning_mate_to_losing_mate"]
+
+        bad_terminal = _make_game(
+            "bad-terminal",
+            [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200, category="missed_tactic")],
+        )
+        bad_terminal["moves"][0]["analysis_before"]["terminal"] = "false"
+
+        bad_category = _make_game(
+            "bad-category",
+            [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200, category="missed_tactic")],
+        )
+        bad_category["moves"][0]["classification"]["category"] = ["piece_hanging"]
+
+        agg = aggregate_reports([
+            {"configuration": {"focus_player": []}, "games": [bad_category]},
+            {"games": [bad_status]},
+            {"games": [bad_transition]},
+            {"games": [bad_terminal]},
+            {"games": [bad_category]},
+        ])
+        self.assertEqual(agg["raw_metrics"]["malformed_reports_skipped"], 1)
+        self.assertEqual(agg["raw_metrics"]["malformed_games_skipped"], 1)
+        self.assertEqual(agg["raw_metrics"]["data_quality"]["malformed_moves_skipped"], 2)
+        self.assertEqual(agg["raw_metrics"]["critical_events_total"], 1)
+        self.assertEqual(agg["raw_metrics"]["unknown_events"], 1)
+
     def test_malformed_configuration_and_analysis_records_fail_closed(self):
         valid_game = _make_game(
             "malformed-analysis",
@@ -398,6 +436,72 @@ class TestProposalsHardening(unittest.TestCase):
                             "unknown_share_of_critical_events": 0.0,
                         },
                         "derived_metrics": {"ranked_categories": [bad_entry]},
+                    }, repo_root=ROOT)
+
+    def test_proposal_input_rejects_unhashable_values_duplicate_categories_and_counter_mismatch(self):
+        valid_agg = self._three_legal_hanging_games_agg()
+        with self.assertRaises(ValueError):
+            generate_proposals(valid_agg, repo_root=ROOT, unknown_gate_policy=[])
+
+        bad_confidence = _valid_category_entry(pattern_confidence={"level": []})
+        with self.assertRaises(ValueError):
+            generate_proposals({
+                "raw_metrics": {
+                    "critical_events_total": 3,
+                    "unknown_events": 0,
+                    "unknown_share_of_critical_events": 0.0,
+                },
+                "derived_metrics": {"ranked_categories": [bad_confidence]},
+            }, repo_root=ROOT)
+
+        duplicate = _valid_category_entry()
+        with self.assertRaisesRegex(ValueError, "duplicate category"):
+            generate_proposals({
+                "raw_metrics": {
+                    "critical_events_total": 6,
+                    "unknown_events": 0,
+                    "unknown_share_of_critical_events": 0.0,
+                },
+                "derived_metrics": {"ranked_categories": [duplicate, dict(duplicate)]},
+            }, repo_root=ROOT)
+
+        with self.assertRaisesRegex(ValueError, "ranked category occurrences sum"):
+            generate_proposals({
+                "raw_metrics": {
+                    "critical_events_total": 4,
+                    "unknown_events": 0,
+                    "unknown_share_of_critical_events": 0.0,
+                },
+                "derived_metrics": {"ranked_categories": [_valid_category_entry()]},
+            }, repo_root=ROOT)
+
+        unknown_entry = _valid_category_entry(category="unknown")
+        with self.assertRaisesRegex(ValueError, "ranked unknown occurrences"):
+            generate_proposals({
+                "raw_metrics": {
+                    "critical_events_total": 3,
+                    "unknown_events": 1,
+                    "unknown_share_of_critical_events": 1.0 / 3.0,
+                },
+                "derived_metrics": {"ranked_categories": [unknown_entry]},
+            }, repo_root=ROOT)
+
+    def test_cp_statistics_are_complete_for_the_number_of_cp_samples(self):
+        incomplete_entries = [
+            _valid_category_entry(std_cp=None),
+            _valid_category_entry(median_cp=None),
+            _valid_category_entry(total_cp=None),
+        ]
+        for entry in incomplete_entries:
+            with self.subTest(entry=entry):
+                with self.assertRaises(ValueError):
+                    generate_proposals({
+                        "raw_metrics": {
+                            "critical_events_total": 3,
+                            "unknown_events": 0,
+                            "unknown_share_of_critical_events": 0.0,
+                        },
+                        "derived_metrics": {"ranked_categories": [entry]},
                     }, repo_root=ROOT)
 
     def test_unknown_share_contradiction_with_counts_is_rejected(self):
