@@ -228,6 +228,39 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 0)
 
+    def test_focus_only_rejects_inconsistent_flags_within_a_player_side(self):
+        game = _make_game(
+            "focus-inconsistent-flags",
+            [
+                _make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, is_focus=True, category="missed_tactic"),
+                _make_move(3, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 160, is_focus=False, category="missed_tactic"),
+                _make_move(2, "black", OPENING_BLACK_FEN, "e7e5", "c7c5", 170, is_focus=False, category="missed_tactic"),
+            ],
+        )
+        agg = aggregate_reports([{"games": [game]}], focus_only=True)
+        self.assertEqual(agg["raw_metrics"]["missing_focus_metadata_games"], 1)
+        self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 0)
+        self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
+
+    def test_focus_only_rejects_duplicate_player_names_in_both_headers(self):
+        game = _make_game(
+            "focus-ambiguous-headers",
+            [
+                _make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, is_focus=True, category="missed_tactic"),
+                _make_move(2, "black", OPENING_BLACK_FEN, "e7e5", "c7c5", 170, is_focus=True, category="missed_tactic"),
+            ],
+            white="Alex",
+            black=" alex ",
+            headers={"White": "Alex", "Black": " alex ", "Result": "0-1"},
+        )
+        agg = aggregate_reports(
+            [{"configuration": {"focus_player": "ALEX"}, "games": [game]}],
+            focus_only=True,
+        )
+        self.assertEqual(agg["raw_metrics"]["missing_focus_metadata_games"], 1)
+        self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 0)
+        self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
+
     def test_high_unknown_share_downgrades_other_categories_in_aggregation(self):
         games = [
             _make_game(f"h{i}", [_make_move(13 + i * 2, "white", MIDDLEGAME_WHITE_FEN, "a2a3", "d3d4", 200, category="piece_hanging")],
