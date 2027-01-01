@@ -1,0 +1,113 @@
+# PGN Loss-Regression Analysis
+
+## Scope of this stage
+
+This stage adds two independent diagnostic tools:
+
+- tools/analyze_loss_regressions.py replays standard-chess PGN games, evaluates each position before and after the played move with a selected UCI engine, records the mover-perspective score and engine telemetry, and detects configurable collapse patterns.
+- tools/classify_chess_regressions.py adds conservative, evidence-linked labels to the raw report. Unsupported causes remain unknown.
+
+The tools do not modify the engine, OPPONENT_PROFILES, production settings, or existing calibration code.
+
+## Existing-tool boundaries
+
+- tools/benchmark_opponent_tuning.py and tools/benchmark_opponent_strength.py remain responsible for opponent-level calibration.
+- educational_arrows/server.py remains the application/server integration layer. The analyzer does not import the HTTP server or depend on mutable server state.
+- tools/benchmark_engine_ab.py already provides exact-commit PyChess-vs-PyChess Fastchess A/B infrastructure. It is not replaced by this analyzer. It does not, by itself, establish a three-way PyChess-original / PyChess-candidate / Stockfish comparison.
+- The benchmark/stockfish-levels branch is a separate, diverged calibration line. It is not the base of this development branch.
+
+## Requirements
+
+Install the repository's pinned test dependency:
+
+    python -m pip install -r requirements-test.txt
+
+The dependency is pinned to chess==2.0.0.
+
+## Run a bounded analysis
+
+The default engine is the UCI engine in the current checkout. The default limits are intentionally bounded to ten PGN games, depth 8, one thread, and 32 MiB hash:
+
+    python tools/analyze_loss_regressions.py \
+      --pgn path/to/games.pgn \
+      --output artifacts/loss-regression-analysis.json
+
+The tool writes:
+- the machine-readable JSON report at the requested path;
+- a Markdown summary beside it, using the same basename.
+
+To analyze every game in the PGN, explicitly pass --max-games 0. This removes the game-count cap and may significantly increase runtime. --max-plies can bound each game. The analyzer does not start an analysis until this command is explicitly run.
+
+To use Stockfish or another UCI engine, pass its executable command:
+
+    python tools/analyze_loss_regressions.py \
+      --pgn path/to/games.pgn \
+      --engine-cmd "/path/to/stockfish" \
+      --depth 12 \
+      --multipv 3 \
+      --output artifacts/stockfish-reference.json
+
+The engine command is split into arguments without invoking a shell. The analyzer records engine identity, supported Threads/Hash options, requested limits, and the PyChess checkout commit SHA.
+
+## Score semantics
+
+Every before/after score is normalized to the player who made the recorded move. If the before and after scores are both centipawns, the tool calculates:
+
+    cp_loss = max(0, score_before_cp - score_after_cp)
+
+Mate and terminal results are serialized as separate score kinds and never converted into invented centipawn values. The report also records achieved depth, seldepth, nodes, elapsed search time, NPS, MultiPV lines, PV UCI/SAN, and score perspective.
+
+Depth mismatch, terminal positions, and score-kind mismatch are marked as incomparable. Optional stability verification can be enabled with --stability-depth-offset; it performs an additional deeper search on each analyzed position. A changed best move alone is recorded, but it does not automatically prove score instability.
+
+## Collapse detection
+
+Initial thresholds are configurable:
+
+- 100 CP: review;
+- 200 CP: major;
+- 400 CP: severe.
+
+The detector reports the first event in a repeated-loss pattern or a single severe evaluation shock. It operates per player color and includes evidence plies. It is a triage signal, not a causal diagnosis. The default collapse window is three turns by the same player and requires at least two qualifying losses.
+
+## Classification policy
+
+The classifier currently emits a narrow label only when the report contains direct evidence:
+- piece_hanging requires an engine reply capture of a non-pawn piece and a material deficit still present after the two-ply PV fragment;
+- missed_tactic requires a forcing best-move candidate, a non-forcing played move, and a measured CP loss;
+- unstable or incomparable analysis is not misreported as a strategic cause;
+- all other unsupported cases remain unknown.
+
+These labels do not prove that a specific engine function is defective. Code attribution requires a separate reproducible position-level test and source review.
+
+Run classification independently, preserving the raw report:
+
+    python tools/classify_chess_regressions.py \
+      --input artifacts/loss-regression-analysis.json
+
+## Checkpoint and failure behavior
+
+The analyzer atomically replaces JSON and Markdown report files using a temporary sibling file. It saves a checkpoint after each completed game and writes a final interrupted or failed status when it can handle the interruption or exception. An interrupted in-progress game may not have a completed-game record; the last completed games remain intact. Temporary files are replaced only after a complete serialization.
+
+A completed_with_limits_or_errors report is not a full-dataset PASS. In particular, reaching a non-zero --max-games cap means full PGN coverage has not been established.
+
+## Tests
+
+Focused unit tests are in:
+
+    python -m unittest tests.test_loss_regression_analysis
+
+The test suite uses a deterministic fake analysis engine. It does not launch Stockfish, run tournament games, or make any strength claim.
+
+## Not yet delivered by this stage
+
+The following requested phases remain separate work and must not be represented as completed:
+
+1. Cross-game aggregation and pattern ranking.
+2. Expanded tactical/positional diagnosis with evidence thresholds.
+3. Mapping replicated cases to engine source modules.
+4. Hypothesis generation and acceptance tracking.
+5. A three-way equal-resource A/B harness, including Stockfish.
+6. Independent holdout design, paired statistical analysis, confidence intervals, and bootstrap by opening pair.
+7. Any production-engine change or evidence of increased playing strength.
+
+No Fastchess, SPRT, Elo, Stockfish tournament, or large PGN run is authorized or performed by this stage.
