@@ -103,10 +103,10 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_cp_loss_is_calculated_only_for_cp_pairs(self):
         before = {"kind": "cp", "value_cp": 130}
-        after = {"kind": "cp", "value_cp": -90}
+        after = {"kind": "cp", "value_cp": -100}
         comparison = compare_scores(before, after)
-        self.assertEqual(comparison["cp_loss"], 220)
-        self.assertEqual(comparison["score_delta_cp"], -220)
+        self.assertEqual(comparison["cp_loss"], 230)
+        self.assertEqual(comparison["score_delta_cp"], -230)
         self.assertEqual(comparison["score_transition"], "advantage_to_disadvantage")
 
     def test_mate_transition_has_no_centipawn_loss(self):
