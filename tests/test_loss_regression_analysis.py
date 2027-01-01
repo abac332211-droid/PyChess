@@ -275,7 +275,7 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         move.update(measured)
         result = detect_collapse([move], chess.WHITE)
         self.assertTrue(result["detected"])
-        self.assertEqual(result["kind"], "advantage_to_draw")
+        self.assertEqual(result["kind"], "advantage_to_draw_or_worse")
         self.assertEqual(result["trigger"], "advantage_to_draw_or_worse")
 
     def test_advantage_to_loss_is_detected_as_distinct_transition(self):
