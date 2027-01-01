@@ -137,6 +137,110 @@ def _validate_fen_and_uci(fen_before: str, uci: Any) -> tuple[bool, bool, str]:
     return True, True, (chess.piece_name(piece.piece_type).upper() if piece else "unknown")
 
 
+def _validate_reported_move_facts(
+    board: chess.Board,
+    facts: Any,
+    *,
+    expected_uci: str | None = None,
+) -> bool:
+    """Verify every supplied move fact against a legal move on the supplied board."""
+    if facts is None:
+        return True
+    if not isinstance(facts, dict):
+        return False
+    if not facts:
+        return True
+
+    token = facts.get("move_uci")
+    if not isinstance(token, str) or not token.strip():
+        return False
+    token = token.strip()
+    if expected_uci is not None and token != expected_uci:
+        return False
+    try:
+        move = chess.Move.from_uci(token)
+    except (ValueError, TypeError):
+        return False
+    if move not in board.legal_moves:
+        return False
+
+    captured = board.piece_at(move.to_square)
+    if board.is_en_passant(move):
+        captured = chess.Piece(chess.PAWN, not board.turn)
+    expected = {
+        "move_uci": move.uci(),
+        "san": board.san(move),
+        "capture": board.is_capture(move),
+        "captured_piece_type": (
+            chess.piece_name(captured.piece_type).upper() if captured else None
+        ),
+        "gives_check": board.gives_check(move),
+        "promotion": chess.piece_name(move.promotion).upper() if move.promotion else None,
+        "castle": board.is_castling(move),
+        "en_passant": board.is_en_passant(move),
+    }
+    return all(key not in facts or facts[key] == expected[key] for key in expected)
+
+
+def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> bool:
+    """Anchor played/best/reply fact records to legal moves and the reported FEN."""
+    try:
+        board = chess.Board(fen_before)
+        played_uci = move_record.get("played_move_uci")
+        if not isinstance(played_uci, str):
+            return False
+        played_move = chess.Move.from_uci(played_uci)
+        if played_move not in board.legal_moves:
+            return False
+
+        if not _validate_reported_move_facts(
+            board, move_record.get("played_move_facts"), expected_uci=played_uci
+        ):
+            return False
+
+        best_uci = move_record.get("best_move_uci")
+        best_facts = move_record.get("best_move_facts")
+        if best_uci is not None:
+            if not isinstance(best_uci, str):
+                return False
+            try:
+                best_move = chess.Move.from_uci(best_uci)
+            except (ValueError, TypeError):
+                return False
+            if best_move not in board.legal_moves:
+                return False
+            if not _validate_reported_move_facts(
+                board, best_facts, expected_uci=best_uci
+            ):
+                return False
+        elif best_facts:
+            return False
+
+        after_play = board.copy(stack=False)
+        after_play.push(played_move)
+        reply_facts = move_record.get("best_reply_facts")
+        if not _validate_reported_move_facts(after_play, reply_facts):
+            return False
+
+        # When the UCI PV is present, its first reply must match the facts
+        # extracted for that reply; otherwise the facts are not traceable to it.
+        lines = move_record.get("best_lines_after")
+        if lines is not None:
+            if not isinstance(lines, list):
+                return False
+            if lines and isinstance(lines[0], dict):
+                pv = lines[0].get("pv_uci")
+                reply_token = (
+                    reply_facts.get("move_uci") if isinstance(reply_facts, dict) else None
+                )
+                if pv and reply_token is not None:
+                    if not isinstance(pv, list) or pv[0] != reply_token:
+                        return False
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def _side_outcome_score(result: Any, side: str) -> float | None:
     if result == "1-0":
         return 1.0 if side == "white" else 0.0
@@ -594,6 +698,7 @@ def aggregate_reports(
     negative_cp_loss_count = 0
     invalid_cp_loss_count = 0
     missing_cp_loss_count = 0
+    invalid_move_fact_count = 0
     classification_label_mismatches = 0
 
     games_seen = 0
@@ -848,6 +953,11 @@ def aggregate_reports(
                 ):
                     malformed_evidence_shape = True
                 if malformed_evidence_shape:
+                    malformed_moves_skipped += 1
+                    continue
+
+                if not _validate_move_evidence(fen_str, move):
+                    invalid_move_fact_count += 1
                     malformed_moves_skipped += 1
                     continue
 
@@ -1181,6 +1291,7 @@ def aggregate_reports(
             "malformed_games_skipped": malformed_games_skipped,
             "missing_focus_metadata_games": missing_focus_metadata_games,
             "classification_label_mismatches": classification_label_mismatches,
+            "invalid_move_fact_count": invalid_move_fact_count,
             "plies_seen": total_plies_seen,
             "eligible_plies_scanned": eligible_plies_scanned,
             "critical_events_total": critical_events_total,
@@ -1197,6 +1308,7 @@ def aggregate_reports(
                 "invalid_cp_loss_count": invalid_cp_loss_count,
                 "missing_cp_loss_count": missing_cp_loss_count,
                 "classification_label_mismatches": classification_label_mismatches,
+                "invalid_move_fact_count": invalid_move_fact_count,
             },
         },
         "derived_metrics": {
