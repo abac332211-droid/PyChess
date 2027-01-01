@@ -173,6 +173,16 @@ def _pv_material_loss_after_two_plies(
     return max(0, initial - material_balance_cp(position, perspective))
 
 
+def _claimable_draws(board: chess.Board) -> list[str]:
+    """Return claim options, including claims available after a legal next move."""
+    claims = []
+    if board.can_claim_threefold_repetition():
+        claims.append("threefold_repetition")
+    if board.can_claim_fifty_moves():
+        claims.append("fifty_move_rule")
+    return claims
+
+
 def _terminal_record(
     board: chess.Board,
     perspective: chess.Color,
@@ -205,6 +215,7 @@ def _terminal_record(
         "nps": None,
         "lines": [],
         "terminal": True,
+        "claimable_draws": [],
         "stability": {"status": "not_applicable"},
     }
 
@@ -301,6 +312,7 @@ def analyse_snapshot(
         ),
         "lines": lines,
         "terminal": False,
+        "claimable_draws": _claimable_draws(board),
         "multipv_requested": multipv,
         "multipv_used": actual_multipv,
         "multipv_fallback_reason": fallback_reason,
@@ -657,7 +669,6 @@ def _analyze_one_game(
     game_id = (
         headers.get("GameId")
         or headers.get("Site")
-        or headers.get("Event")
         or f"{source_name}:{index}"
     )
     record: dict[str, Any] = {
@@ -665,6 +676,7 @@ def _analyze_one_game(
         "game_id": str(game_id),
         "headers": headers,
         "result": headers.get("Result", "*"),
+        "event": headers.get("Event"),
         "white": headers.get("White"),
         "black": headers.get("Black"),
         "start_fen": game.board().fen(en_passant="fen"),
@@ -747,6 +759,8 @@ def _analyze_one_game(
             "score_before": before["score"],
             "score_after": after["score"],
             "score_perspective": side,
+            "claimable_draws_before": before.get("claimable_draws", []),
+            "claimable_draws_after": after.get("claimable_draws", []),
             "analysis_quality": quality,
             **comparison,
             "severity": _severity(
@@ -851,7 +865,8 @@ def main() -> int:
         "status": "running",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository": "abac332211-droid/PyChess",
-        "engine_commit_sha": _git_head_sha(),
+        "pychess_checkout_commit_sha": _git_head_sha(),
+        "engine_source_commit_sha": _git_head_sha() if args.engine_cmd is None else None,
         "input": {
             "path": str(args.pgn),
             "sha256": hashlib.sha256(source_bytes).hexdigest(),
