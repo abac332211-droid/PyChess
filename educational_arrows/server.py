@@ -1852,7 +1852,10 @@ def _require_game_session(
         raise GameFinishedError(entry["status"])
 
     if "gameStatus" in payload or "gameClaim" in payload:
-        pos = Position(fen, strict_fen=True)
+        # Draw-claim validity can depend on the complete repetition history.
+        # Rebuild from the same validated origin/history used by the session
+        # fingerprint; a FEN-only Position would lose threefold context.
+        pos, _ = _game_position(fen, history, start_fen)
         claimed_status, claimed_record = _resolve_game_outcome(
             pos,
             status_hint=payload.get("gameStatus"),
