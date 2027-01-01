@@ -2321,8 +2321,10 @@ def main():
                 holdPlay: false, playIntercepted: false, releasePlay: null, playReleased: false
               };
               window.fetch = async (...args) => {
-                const response = await originalFetch(...args);
                 const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
+                // Keep the claim request in flight before the server sees it.
+                // The newer move must commit first; then the delayed claim is
+                // stale and must not overwrite that newer game state.
                 if (url === '/api/claim' && window.__claimRaceTest.hold) {
                   window.__claimRaceTest.hold = false;
                   window.__claimRaceTest.intercepted = true;
@@ -2331,6 +2333,9 @@ def main():
                   });
                   window.__claimRaceTest.released = true;
                 }
+                const response = await originalFetch(...args);
+                // Hold the completed play response after the server has
+                // accepted the move, but before the browser commits the state.
                 if (url === '/api/play' && window.__claimRaceTest.holdPlay) {
                   window.__claimRaceTest.holdPlay = false;
                   window.__claimRaceTest.playIntercepted = true;
