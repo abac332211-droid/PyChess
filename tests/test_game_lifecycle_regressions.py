@@ -683,6 +683,59 @@ class TestGameLifecycleRegressions(unittest.TestCase):
         self.assertEqual(terminal_state["history"], normalized)
 
 
+    def test_stale_play_response_cannot_overwrite_explicit_new_game_with_same_position(self):
+        client_id = "stale-play-vs-same-position-reset-test"
+        base = {
+            "fen": START_FEN,
+            "startFen": START_FEN,
+            "history": [],
+            "clientId": client_id,
+            "requestId": "stale-play-before-reset",
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        opened = server.game_status_payload(base)
+        self.assertIsNone(opened["status"])
+        original_revision = server._lookup_game_session(client_id)["revision"]
+
+        with patch.object(
+            server.ENGINE, "best_move_for_level", return_value="e7e5"
+        ):
+            stale_play = server.play_payload({
+                **base,
+                "move": "e2e4",
+                "opponentLevel": 3,
+            })
+        self.assertEqual(
+            stale_play["_expectedSessionRevision"],
+            original_revision,
+        )
+        self.assertEqual(stale_play["history"], ["e2e4", "e7e5"])
+
+        reset = server.new_game_payload({
+            "clientId": client_id,
+            "gameContext": True,
+            "startFen": START_FEN,
+        })
+        self.assertEqual(reset["fen"], START_FEN)
+        self.assertEqual(reset["history"], [])
+        reset_revision = server._lookup_game_session(client_id)["revision"]
+        self.assertGreater(reset_revision, original_revision)
+
+        with self.assertRaisesRegex(server.GameSessionError, "أُعيد إنشاء جلسة المباراة"):
+            server._record_game_session_response(base, stale_play)
+
+        current = server.game_status_payload(base)
+        self.assertEqual(current["fen"], START_FEN)
+        self.assertEqual(current["history"], [])
+        self.assertIsNone(current["status"])
+        self.assertEqual(
+            server._lookup_game_session(client_id)["revision"],
+            reset_revision,
+        )
+
+
 
 if __name__ == "__main__":
     unittest.main()
