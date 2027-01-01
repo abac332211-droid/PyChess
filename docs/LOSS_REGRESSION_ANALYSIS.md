@@ -47,7 +47,7 @@ To use Stockfish or another UCI engine, pass its executable command:
       --multipv 3 \
       --output artifacts/stockfish-reference.json
 
-The engine command is split into arguments without invoking a shell. The analyzer records engine identity, supported Threads/Hash options, requested limits, and the PyChess checkout commit SHA.
+The engine command is split into arguments without invoking a shell. The analyzer records engine identity, supported Threads/Hash options, requested limits, and the PyChess checkout commit SHA separately from the engine source commit. For an external UCI engine, the PyChess checkout SHA is not presented as the external engine's source commit SHA.
 
 ## Score semantics
 
@@ -55,7 +55,7 @@ Every before/after score is normalized to the player who made the recorded move.
 
     cp_loss = max(0, score_before_cp - score_after_cp)
 
-Mate and terminal results are serialized as separate score kinds and never converted into invented centipawn values. The report also records achieved depth, seldepth, nodes, elapsed search time, NPS, MultiPV lines, PV UCI/SAN, and score perspective.
+Mate and terminal results are serialized as separate score kinds and never converted into invented centipawn values. The report also records claimable threefold-repetition and fifty-move draws before and after each move, separately from automatic terminal draws. The report also records achieved depth, seldepth, nodes, elapsed search time, NPS, MultiPV lines, PV UCI/SAN, and score perspective.
 
 Depth mismatch, terminal positions, and score-kind mismatch are marked as incomparable. Optional stability verification can be enabled with --stability-depth-offset; it performs an additional deeper search on each analyzed position. A changed best move alone is recorded, but it does not automatically prove score instability.
 
@@ -74,6 +74,7 @@ The detector reports the first event in a repeated-loss pattern or a single seve
 The classifier currently emits a narrow label only when the report contains direct evidence:
 - piece_hanging requires an engine reply capture of a non-pawn piece and a material deficit still present after the two-ply PV fragment;
 - missed_tactic requires a forcing best-move candidate, a non-forcing played move, and a measured CP loss;
+- missed_draw requires a recorded legal draw claim before the move and a non-winning post-move evaluation;
 - unstable or incomparable analysis is not misreported as a strategic cause;
 - all other unsupported cases remain unknown.
 
