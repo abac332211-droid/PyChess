@@ -150,7 +150,7 @@ case "$route" in
     jq '.prs' "$fixture"
     ;;
   "$repo_prefix"/git/commits/*)
-    sha="${{route##*/}"
+    sha="${route##*/}"
     tree="$(jq -r --arg sha "$sha" '.trees[$sha] // ""' "$fixture")"
     has_jq=false
     for arg in "$@"; do [[ "$arg" == "--jq" ]] && has_jq=true; done
@@ -164,8 +164,8 @@ case "$route" in
     jq '{workflow_runs:.runs}' "$fixture"
     ;;
   "$repo_prefix"/actions/runs/*/jobs\?*)
-    run_id="${{route#"$repo_prefix"/actions/runs/}"
-    run_id="${{run_id%%/*}"
+    run_id="${route#"$repo_prefix"/actions/runs/}"
+    run_id="${run_id%%/*}"
     jq --arg id "$run_id" '.jobs[$id] // {jobs:[]}' "$fixture"
     ;;
   "$repo_prefix"/pulls/*/files\?*)
@@ -350,7 +350,7 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
         android = (ROOT / ANDROID_PATH).read_text(encoding="utf-8")
         self.assertTrue(educational.startswith(f"name: {EDU_NAME}\n"))
         self.assertTrue(android.startswith(f"name: {ANDROID_NAME}\n"))
-        self.assertIn('name: Validate Python ${{{ matrix.python-version }}', educational)
+        self.assertIn('name: Validate Python ${{ matrix.python-version }}', educational)
         self.assertIn('python-version: ["3.11", "3.12"]', educational)
         self.assertIn('name: Browser integration and evidence (Python 3.12)', educational)
         self.assertIn(f"name: {ANDROID_JOB}", android)
