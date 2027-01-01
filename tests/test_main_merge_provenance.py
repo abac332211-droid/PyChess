@@ -361,6 +361,14 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
         fixture["runs"][0]["name"] = "unrelated-workflow"
         self.assert_rejected(fixture, "No matching workflow run found for required workflow")
 
+    def test_rejects_wrong_required_job_name(self):
+        fixture = base_fixture()
+        fixture["jobs"]["1100"]["jobs"][0]["name"] = "Validate Python 3.11 (renamed)"
+        self.assert_rejected(
+            fixture,
+            "Expected exactly one required job, found 0: Validate Python 3.11",
+        )
+
     def test_rejects_failed_android_instrumentation_for_code_pr(self):
         fixture = base_fixture()
         fixture["jobs"]["1200"]["jobs"][0]["steps"][0]["conclusion"] = "failure"
