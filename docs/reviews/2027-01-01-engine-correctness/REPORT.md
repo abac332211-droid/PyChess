@@ -18,13 +18,12 @@
 
 أُغلقت سبع فجوات اختبار مؤكدة، وأُدرجت اختبارات UCI process recovery وتكامل تاريخ النقلات عبر HTTP في مصفوفة CI المتخصصة بعد أن كانت موجودة في المستودع لكنها غير مشمولة في تلك المصفوفة.
 
-**حالة بوابات المستودع وقت إعداد التقرير:**
-- Engine Issue #105 matrix: SUCCESS.
-- Browser integration and evidence: SUCCESS.
-- Android APK build و16 KiB native-library alignment: SUCCESS.
-- Android emulator instrumentation: كان قيد التنفيذ عند تثبيت هذه النسخة من التقرير؛ لا أسجل له PASS أو FAIL قبل النتيجة النهائية.
+**حالة بوابات المستودع بعد اكتمال إعادة التحقق على رأس التقرير `94a6c457dab1ffe095de4182ebfb3e133c8e34e0`:**
+- Engine Issue #105 matrix: SUCCESS — [run 53100098848](https://github.com/abac332211-droid/PyChess/actions/runs/53100098848).
+- Browser integration and evidence: SUCCESS — [run 53100098840](https://github.com/abac332211-droid/PyChess/actions/runs/53100098840).
+- Android APK build و16 KiB native-library alignment وemulator instrumentation: SUCCESS — [run 53100098853](https://github.com/abac332211-droid/PyChess/actions/runs/53100098853).
 
-بالتالي، نجاح صحة المحرك مثبت. أما اكتمال جميع بوابات المستودع فيبقى مشروطاً بنتيجة Android instrumentation. PR #108 مفتوح للمراجعة وغير مدمج، وIssue #105 يبقى مفتوحاً.
+اكتملت جميع هذه البوابات على رأس التقرير نفسه. أُلغي تشغيل Android الأسبق `53099426934` بعد تحريك رأس PR بالتزام التقرير أثناء Instrumentation؛ لم يكن إلغاءً بسبب فشل الاختبار، وأثبت التشغيل الجديد نجاح Instrumentation كاملاً. PR #108 ظل مفتوحاً وغير مدمج وقت إعداد هذا التقرير، وIssue #105 بقيت مفتوحة.
 
 ## 2. تثبيت خط الأساس والمراجع
 
@@ -38,7 +37,7 @@
 | فرع العمل | `engine/issue-105-correctness-2026-12-31` |
 | رأس الاختبارات النهائي | `050db9b832c7e8b238a1a863c8af28285a9410f7` |
 
-تمت مقارنة الرأس النهائي مع `main`: أربعة التزامات متقدمة، وصفر التزامات متأخرة. لم تتم أي كتابة على `main`.
+تمت مقارنة الفرع النهائي مع `main`: خمسة التزامات متقدمة، وصفر التزامات متأخرة (أربعة التزامات للاختبارات وCI، والتزام توثيقي واحد). لم تتم أي كتابة على `main`.
 
 الخط الأساس المرجعي في Issue #104 سجّل 551 اختباراً ناجحاً على كل من Python 3.11 و3.12، مع compileall وselftest وverify وperft. مرجع تشغيل خط الأساس: [Actions run 53024669090](https://github.com/abac332211-droid/PyChess/actions/runs/53024669090).
 
@@ -124,12 +123,13 @@
 
 ## 6. تغييرات الملفات والالتزامات
 
-ملفات PR #108 النهائية هي خمسة ملفات جديدة فقط:
+يتضمن PR #108 ستة ملفات جديدة: خمسة ملفات للاختبارات وCI، وملف التقرير العربي:
 - `.github/workflows/engine-issue-105.yml`
 - `tests/test_issue105_multipv_boundaries.py`
 - `tests/test_issue105_pv_regressions.py`
 - `tests/test_issue105_quiescence_regressions.py`
 - `tests/test_issue105_syzygy_regressions.py`
+- `docs/reviews/2027-01-01-engine-correctness/REPORT.md`
 
 لا يوجد تعديل على `engine.py` أو `pychess_engine/*` أو ملفات الإنتاج.
 
@@ -141,7 +141,7 @@
 
 ## 7. نتائج التحقق الفعلية
 
-**Engine Actions run:** [53099422043](https://github.com/abac332211-droid/PyChess/actions/runs/53099422043) — انتهى SUCCESS على Python 3.11 و3.12 عند الرأس `050db9b832c7e8b238a1a863c8af28285a9410f7`.
+**تشغيل مصدر/اختبارات المحرك:** [53099422043](https://github.com/abac332211-droid/PyChess/actions/runs/53099422043) انتهى SUCCESS على Python 3.11 و3.12 عند الرأس `050db9b832c7e8b238a1a863c8af28285a9410f7`. وبعد إضافة التقرير، أعادت GitHub تشغيل مصفوفة المحرك على رأس PR `94a6c457dab1ffe095de4182ebfb3e133c8e34e0` وانتهت SUCCESS على الإصدارين في [run 53100098848](https://github.com/abac332211-droid/PyChess/actions/runs/53100098848).
 
 | خطوة | Python 3.11 | Python 3.12 |
 |---|---:|---:|
@@ -158,9 +158,9 @@
 
 **تفسير العدد:** خط الأساس 551؛ أضيفت سبع حالات جديدة، فصار العدد 558. تكرار المجموعة الكاملة داخل selftest لا يضيف اختبارات مستقلة إلى العدد، بل يعيد تشغيل المجموعة نفسها.
 
-**Browser Actions run:** [53099426925](https://github.com/abac332211-droid/PyChess/actions/runs/53099426925) — انتهى SUCCESS: Python 3.11 و3.12، وتكامل UCI/HTTP/Playwright، وإنشاء SHA-256 evidence manifest ورفع الأدلة المرتبطة بالالتزام.
+**Browser Actions run:** [53100098840](https://github.com/abac332211-droid/PyChess/actions/runs/53100098840) — انتهى SUCCESS: Python 3.11 و3.12، وتكامل UCI/HTTP/Playwright، وإنشاء SHA-256 evidence manifest ورفع الأدلة المرتبطة بالالتزام.
 
-**Android Actions run:** [53099426934](https://github.com/abac332211-droid/PyChess/actions/runs/53099426934) — بناء APK، وفحص محاذاة 16 KiB، وحساب checksum ورفع APK نجحت؛ كانت خطوة Android emulator instrumentation لا تزال قيد التنفيذ عند تسجيل هذه النسخة من التقرير. لا أعتبرها نجاحاً حتى تعلن GitHub نتيجة نهائية.
+**Android Actions run:** [53100098853](https://github.com/abac332211-droid/PyChess/actions/runs/53100098853) — انتهى SUCCESS: بناء APK، وفحص محاذاة 16 KiB، وحساب checksum، ورفع APK، وتشغيل Android emulator instrumentation ورفع تقاريره.
 
 ## 8. المخاطر المتبقية وحدود الإثبات
 
@@ -177,7 +177,7 @@
 - **عيوب إنتاجية مؤكدة في النطاق:** صفر مثبتة؛ لم تكن هناك حاجة لتعديل المصدر.
 - **فجوات الاختبار التي أُغلقت:** سبع حالات، مع توسيع Workflow لإدراج اختبارات UCI recovery وتكامل history الموجودة.
 - **جاهزية مراجعة PR:** نعم، PR #108 مفتوح للمراجعة على الرأس المختبر.
-- **الدمج:** غير منفّذ. لا تدمج PR #108 قبل إغلاق نتيجة Android instrumentation ومراجعة التغيير.
-- **Issue #105:** يبقى مفتوحاً لحين اكتمال المراجعة والدمج بقرار مستقل.
+- **الدمج:** لم يُنفّذ عند إعداد التقرير؛ أصبحت بوابات CI الحالية ناجحة، ويمكن متابعة قرار الدمج بعد مراجعة الرأس النهائي.
+- **Issue #105:** تبقى مفتوحة إلى حين دمج PR وإجراء إغلاق مستقل.
 
 هذه النتيجة تصف الأدلة التي نُفذت على SHA المحدد، ولا تدعي أكثر مما أثبتته الاختبارات وعمليات CI.
