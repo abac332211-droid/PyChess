@@ -239,17 +239,64 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
         reply_facts = move_record.get("best_reply_facts")
         if not _validate_reported_move_facts(after_play, reply_facts):
             return False
-        if reply_facts:
-            reply_lines = move_record.get("best_lines_after")
-            reply_token = reply_facts.get("move_uci")
+        reply_lines = move_record.get("best_lines_after")
+        pv_tokens: list[str] | None = None
+        if reply_lines is not None:
             if (
                 not isinstance(reply_lines, list)
                 or not reply_lines
                 or not isinstance(reply_lines[0], dict)
                 or not isinstance(reply_lines[0].get("pv_uci"), list)
-                or not reply_lines[0]["pv_uci"]
-                or reply_lines[0]["pv_uci"][0] != reply_token
             ):
+                return False
+            pv_tokens = reply_lines[0]["pv_uci"]
+
+        if reply_facts:
+            reply_token = reply_facts.get("move_uci")
+            if (
+                pv_tokens is None
+                or not pv_tokens
+                or pv_tokens[0] != reply_token
+            ):
+                return False
+
+        # Do not trust the serialized two-ply material-loss number. Recompute
+        # it from the pre-move FEN, played move and the first two post-move PV
+        # moves using the analyzer's documented piece values.
+        reported_material_loss = move_record.get("pv_material_loss_cp_after_two_plies")
+        if reported_material_loss is not None:
+            if pv_tokens is None or len(pv_tokens) < 2:
+                return False
+            piece_values = {
+                chess.PAWN: 100,
+                chess.KNIGHT: 300,
+                chess.BISHOP: 300,
+                chess.ROOK: 500,
+                chess.QUEEN: 900,
+                chess.KING: 0,
+            }
+
+            def material_balance(position: chess.Board) -> int:
+                white_score = sum(
+                    len(position.pieces(piece_type, chess.WHITE)) * value
+                    - len(position.pieces(piece_type, chess.BLACK)) * value
+                    for piece_type, value in piece_values.items()
+                )
+                return white_score if board.turn == chess.WHITE else -white_score
+
+            initial_material = material_balance(board)
+            pv_position = board.copy(stack=False)
+            pv_position.push(played_move)
+            for token in pv_tokens[:2]:
+                try:
+                    pv_move = chess.Move.from_uci(token)
+                except (ValueError, TypeError):
+                    return False
+                if pv_move not in pv_position.legal_moves:
+                    return False
+                pv_position.push(pv_move)
+            expected_material_loss = max(0, initial_material - material_balance(pv_position))
+            if reported_material_loss != expected_material_loss:
                 return False
         return True
     except (ValueError, TypeError, AttributeError):
