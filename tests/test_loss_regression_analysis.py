@@ -245,9 +245,9 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_repetition_claim_history_survives_after_move_analysis(self):
         game = _parse_one(
-            '[Event "repetition"]\\n[GameId "repeat-1"]\\n[White "PyChess"]\\n'
-            '[Black "Other"]\\n[Result "*"]\\n\\n'
-            '1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 5. e4 *\\n'
+            '[Event "repetition"]\n[GameId "repeat-1"]\n[White "PyChess"]\n'
+            '[Black "Other"]\n[Result "*"]\n\n'
+            '1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 5. e4 *\n'
         )
         record = _analyze_one_game(FakeEngine(), game, 1, "repetition.pgn", _args())
         self.assertEqual(record["status"], "completed")
