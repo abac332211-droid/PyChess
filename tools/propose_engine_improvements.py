@@ -1395,10 +1395,10 @@ def _atomic_write_pair(items: list[tuple[str, Path]]) -> None:
                 delete=False,
             ) as handle:
                 temporary = Path(handle.name)
+                staged.append((temporary, target, backup))
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
-            staged.append((temporary, target, backup))
 
         for temporary, target, backup in staged:
             os.replace(temporary, target)
