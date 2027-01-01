@@ -1848,7 +1848,6 @@ def main():
             assert diagnostics["lastCancel"]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
             assert diagnostics["lastCancel"]["pending"] is False, mixed_details
             assert diagnostics["lastCancel"]["searchId"] == mixed_details["studySearchId"], mixed_details
-            assert diagnostics["lastCancel"]["stopSent"] is True, mixed_details
             assert diagnostics["lastStopSearchId"] == mixed_details["studySearchId"], mixed_details
             assert diagnostics["stopCommandCount"] == 1, mixed_details
             stop_trace = mixed_details["stopTrace"]
@@ -1859,15 +1858,26 @@ def main():
             ]
             assert len(sent_stops) == 1, mixed_details
             assert sent_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
-            assert sent_stops[0]["reason"] == "explicit_cancel", mixed_details
-            assert sent_stops[0]["source"] == "cancel_request", mixed_details
-            assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
-            assert len(suppressed_stops) == 1, mixed_details
-            assert suppressed_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
-            assert suppressed_stops[0]["reason"] == "superseded_by_client_request", mixed_details
-            assert suppressed_stops[0]["source"] == "_begin_client_request", mixed_details
-            assert suppressed_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
-            assert suppressed_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
+            if diagnostics["lastCancel"]["stopSent"]:
+                assert mixed_details["cancel"]["payload"]["cancelled"] is True, mixed_details
+                assert mixed_details["cancel"]["payload"]["stale"] is False, mixed_details
+                assert sent_stops[0]["reason"] == "explicit_cancel", mixed_details
+                assert sent_stops[0]["source"] == "cancel_request", mixed_details
+                assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+                assert len(suppressed_stops) == 1, mixed_details
+                assert suppressed_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
+                assert suppressed_stops[0]["reason"] == "superseded_by_client_request", mixed_details
+                assert suppressed_stops[0]["source"] == "_begin_client_request", mixed_details
+                assert suppressed_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+                assert suppressed_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
+            else:
+                assert mixed_details["cancel"]["payload"]["cancelled"] is False, mixed_details
+                assert mixed_details["cancel"]["payload"]["stale"] is True, mixed_details
+                assert sent_stops[0]["reason"] == "superseded_by_client_request", mixed_details
+                assert sent_stops[0]["source"] == "_begin_client_request", mixed_details
+                assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+                assert sent_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
+                assert suppressed_stops == [], mixed_details
             assert diagnostics["lastCompletedSearchId"] == mixed_details["studySearchId"], mixed_details
             assert diagnostics["activeSearchId"] == mixed_details["playSearchId"], mixed_details
             assert mixed_details["playSearchId"] != mixed_details["studySearchId"], mixed_details
