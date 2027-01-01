@@ -460,32 +460,37 @@ def main():
             migration_page.goto(base_url + "/?test=1", wait_until="networkidle")
             migrated = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert migrated["fen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5", migrated
-            assert migrated["mode"] == "play", migrated
+            assert migrated["mode"] == "teach", migrated
             assert migrated["history"] == ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8"], migrated
-            assert migrated["gameStatus"] == "threefold_repetition", migrated
-            assert migrated["gameClaim"]["claim"] == "threefold_repetition", migrated
+            assert migrated["playHistoryUnavailable"] is True, migrated
+            assert migrated["gameStatus"] is None, migrated
+            assert migrated["gameClaim"] is None, migrated
+            assert migrated["studyAnalysisEnabled"] is True, migrated
             assert migration_page.locator("#game-moves li").count() == 4
             legacy_backup = migration_page.evaluate("() => localStorage.getItem('pychess.game.v1')")
             migrated_v2 = migration_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
             assert legacy_backup, "Migration deleted the v1 recovery copy"
-            assert migrated_v2["gameStatus"] == "threefold_repetition", migrated_v2
+            assert migrated_v2["playHistoryUnavailable"] is True, migrated_v2
+            assert migrated_v2["gameStatus"] is None, migrated_v2
+            assert migrated_v2["gameClaim"] is None, migrated_v2
             migration_page.reload(wait_until="networkidle")
             migrated_again = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert migrated_again["gameStatus"] == "threefold_repetition", migrated_again
-            assert migrated_again["gameClaim"]["claim"] == "threefold_repetition", migrated_again
-            # A claimed terminal game cannot accept another move after reload.
+            assert migrated_again["mode"] == "teach", migrated_again
+            assert migrated_again["playHistoryUnavailable"] is True, migrated_again
+            assert migrated_again["history"] == migrated["history"], migrated_again
+            assert migrated_again["gameStatus"] is None, migrated_again
+            migration_page.locator("#mode-play").click()
+            assert migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            # The legacy claim is not trusted as a live game result, but the
+            # preserved position and history remain available for study.
             migration_page.locator("#sq-e2").click()
-            claimed_after_click = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert claimed_after_click["fen"] == migrated_again["fen"], claimed_after_click
-            assert claimed_after_click["history"] == migrated_again["history"], claimed_after_click
-            assert claimed_after_click["gameStatus"] == "threefold_repetition", claimed_after_click
+            migration_page.locator("#move-list .move-option").first.wait_for(timeout=120000)
             evidence["v1_migration"] = {
-                "history": migrated["history"],
-                "reload_status": migrated_again["gameStatus"],
+                "history_preserved": migrated_again["history"],
+                "unverified_claim_locked_to_study": True,
                 "play_blocked_after_reload": True,
-                "game_status": migrated["gameStatus"],
                 "legacy_copy_retained": True,
-                "v2_claim_persisted": True
+                "study_analysis_available": True
             }
             migration_context.close()
 
