@@ -504,7 +504,7 @@ def _confidence_for_candidate(
 
     if kind == "progressive":
         persistence_bonus = 0.18
-    elif kind in {"advantage_to_draw", "advantage_to_loss"}:
+    elif kind in {"advantage_to_draw_or_worse", "advantage_to_loss"}:
         persistence_bonus = 0.08
     else:
         persistence_bonus = 0.05
@@ -646,7 +646,7 @@ def detect_collapse(
             ))
         elif cp_usable and transition == "advantage_to_draw_or_worse":
             add_candidate(_make_collapse_candidate(
-                "advantage_to_draw",
+                "advantage_to_draw_or_worse",
                 [move],
                 "advantage_to_draw_or_worse",
                 cumulative_total_cp,
@@ -748,8 +748,16 @@ def detect_collapse(
             ),
         }
 
+    priority = {
+        "advantage_to_loss": 0,
+        "advantage_to_draw_or_worse": 1,
+        "mate_transition": 2,
+        "single_shock": 3,
+        "progressive": 4,
+    }
     candidates.sort(key=lambda item: (
         item["start_ply"] if isinstance(item.get("start_ply"), int) else 10**9,
+        priority.get(item.get("kind"), 99),
         -item.get("evidence_count", 0),
         -item.get("confidence_score", 0.0),
     ))
