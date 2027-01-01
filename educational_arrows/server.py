@@ -1792,6 +1792,7 @@ def _lookup_game_session(client_id: str):
             "fingerprint": entry["fingerprint"],
             "status": entry["status"],
             "claim": dict(entry["claim"]) if isinstance(entry.get("claim"), dict) else None,
+            "revision": entry.get("revision", 1),
         }
 
 
@@ -1802,6 +1803,8 @@ def _remember_game_session(
     history,
     status=None,
     claim_record=None,
+    *,
+    force_new_revision: bool = False,
 ):
     if not _game_context_enabled(payload):
         return None
@@ -1815,12 +1818,25 @@ def _remember_game_session(
     fingerprint = _game_session_fingerprint(
         pos.to_fen(), start_fen, normalized_history
     )
-    entry = {
-        "fingerprint": fingerprint,
-        "status": resolved_status,
-        "claim": normalized_claim,
-    }
     with _GAME_SESSION_LOCK:
+        previous = _GAME_SESSIONS.get(client_id)
+        previous_revision = previous.get("revision", 1) if previous is not None else 0
+        unchanged = (
+            previous is not None
+            and previous.get("fingerprint") == fingerprint
+            and previous.get("status") == resolved_status
+            and previous.get("claim") == normalized_claim
+        )
+        if unchanged and not force_new_revision:
+            revision = previous_revision
+        else:
+            revision = previous_revision + 1 if previous is not None else 1
+        entry = {
+            "fingerprint": fingerprint,
+            "status": resolved_status,
+            "claim": normalized_claim,
+            "revision": revision,
+        }
         _GAME_SESSIONS.pop(client_id, None)
         _GAME_SESSIONS[client_id] = entry
         while len(_GAME_SESSIONS) > MAX_GAME_SESSIONS:
@@ -1874,6 +1890,12 @@ def _record_game_session_response(payload: dict, result: dict):
             "تحديث حالة الجلسة يحتاج لقطة الحالة التي تحقّق منها العميل."
         )
 
+    expected_session_revision = result.pop("_expectedSessionRevision", None)
+    if expected_session_revision is not None and (
+        type(expected_session_revision) is not int or expected_session_revision < 1
+    ):
+        raise GameSessionError("رقم مراجعة جلسة المباراة غير صالح.")
+
     status = result.get("status")
     claim_record = result.get("drawClaimedByEngine")
     if claim_record is None and status in (
@@ -1896,13 +1918,20 @@ def _record_game_session_response(payload: dict, result: dict):
     input_start_fen = _request_start_fen(payload)
     input_history = _payload_history(payload)
     with _GAME_SESSION_LOCK:
-        _require_game_session(
+        current_session = _require_game_session(
             payload,
             input_fen,
             input_start_fen,
             input_history,
             allow_terminal=True,
         )
+        if (
+            expected_session_revision is not None
+            and current_session["revision"] != expected_session_revision
+        ):
+            raise GameSessionError(
+                "أُعيد إنشاء جلسة المباراة بعد بدء الطلب؛ تم تجاهل الرد المتقادم."
+            )
         _remember_game_session(
             payload,
             result.get("fen"),
@@ -2445,6 +2474,7 @@ def new_game_payload(payload: dict) -> dict:
         [],
         None,
         None,
+        force_new_revision=True,
     )
     return {
         "fen": pos.to_fen(),
@@ -2698,10 +2728,12 @@ def play_payload(payload: dict) -> dict:
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    session_revision = None
     if _game_context_enabled(payload):
-        _require_game_session(
+        session = _require_game_session(
             payload, pos.to_fen(), start_fen, history, allow_terminal=False
         )
+        session_revision = session["revision"]
     engine_claim_status = payload.get("status") == "draw_claimed_by_engine"
     claim_record = (
         payload.get("drawClaimedByEngine", payload.get("claim"))
@@ -2811,7 +2843,7 @@ def play_payload(payload: dict) -> dict:
         "seventyfive_moves": "تعادل تلقائي: اكتملت خمس وسبعون نقلة لكل لاعب دون أخذ أو تحريك بيدق",
         "draw_claimed_by_engine": "طالب المحرك بالتعادل وفق قواعد المباراة",
     }
-    return {
+    response = {
         "fen": pos.to_fen(),
         "startFen": start_fen,
         "history": next_history,
@@ -2832,6 +2864,9 @@ def play_payload(payload: dict) -> dict:
         "claimable": legacy_draws["claimable"],
         "claimMoves": legacy_draws["claimMoves"],
     }
+    if session_revision is not None:
+        response["_expectedSessionRevision"] = session_revision
+    return response
 
 
 class Handler(BaseHTTPRequestHandler):
