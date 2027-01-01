@@ -20,6 +20,8 @@ from tools.analyze_loss_regressions import (
     move_facts,
     score_to_record,
     _write_json_atomic,
+    _claimable_draws,
+    analyse_snapshot,
 )
 from tools.classify_chess_regressions import classify_move, classify_report
 
@@ -125,6 +127,27 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertEqual(terminal["score"]["kind"], "terminal")
         self.assertEqual(terminal["score"]["terminal_status"], "checkmate")
         self.assertEqual(terminal["score"]["winner"], "black")
+
+
+    def test_fifty_move_draw_claim_is_recorded_without_making_game_terminal(self):
+        board = chess.Board()
+        board.halfmove_clock = 100
+        self.assertIsNone(board.outcome(claim_draw=False))
+        claims = _claimable_draws(board)
+        self.assertIn("fifty_move_rule", claims)
+        snapshot = analyse_snapshot(FakeEngine(), board, chess.WHITE, 4, 1)
+        self.assertFalse(snapshot["terminal"])
+        self.assertIn("fifty_move_rule", snapshot["claimable_draws"])
+
+    def test_threefold_draw_claim_is_recorded(self):
+        board = chess.Board()
+        for token in ("g1f3", "g8f6", "f3g1", "f6g8") * 2:
+            move = chess.Move.from_uci(token)
+            self.assertTrue(board.is_legal(move))
+            board.push(move)
+        self.assertIn("threefold_repetition", _claimable_draws(board))
+        snapshot = analyse_snapshot(FakeEngine(), board, board.turn, 4, 1)
+        self.assertIn("threefold_repetition", snapshot["claimable_draws"])
 
     def test_en_passant_move_facts_identify_the_captured_pawn(self):
         board = chess.Board("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2")
