@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,29 @@ def _make_move(
     best_lines_before: list | None = None,
     best_lines_after: list | None = None,
 ) -> dict:
+    score_before = {"kind": "cp", "value_cp": 500.0, "perspective": side}
+    reported_loss_number = (
+        float(cp_loss)
+        if isinstance(cp_loss, (int, float))
+        and not isinstance(cp_loss, bool)
+        and math.isfinite(float(cp_loss))
+        and 0 <= float(cp_loss) <= 10000
+        else 0.0
+    )
+    score_after = {
+        "kind": "cp",
+        "value_cp": 500.0 - reported_loss_number,
+        "perspective": side,
+    }
+    score_delta = score_after["value_cp"] - score_before["value_cp"]
+    derived_loss = max(0.0, -score_delta)
+    score_transition = (
+        "advantage_to_disadvantage"
+        if score_before["value_cp"] >= 100 and score_after["value_cp"] <= -100
+        else "advantage_to_draw_or_worse"
+        if score_before["value_cp"] >= 100 and score_after["value_cp"] <= 0
+        else None
+    )
     item = {
         "ply": ply,
         "side": side,
@@ -71,11 +95,16 @@ def _make_move(
         "played_move_uci": played,
         "best_move_uci": best,
         "cp_loss": cp_loss,
+        "score_before": score_before,
+        "score_after": score_after,
+        "score_perspective": side,
+        "score_delta_cp": score_delta,
+        "score_transition": score_transition,
         "severity": severity,
         "mate_transition": mate_transition,
         "analysis_quality": {"status": quality, "depths_match": depths_match},
-        "analysis_before": {"terminal": False},
-        "analysis_after": {"terminal": False},
+        "analysis_before": {"terminal": False, "score": score_before},
+        "analysis_after": {"terminal": False, "score": score_after},
         "best_move_facts": best_facts or {},
         "played_move_facts": played_facts or {},
         "best_reply_facts": reply_facts or {},
@@ -221,6 +250,37 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertAlmostEqual(cat["mean_cp"], 150.0, places=2)
         self.assertAlmostEqual(cat["total_cp"], 300.0, places=2)
         self.assertIsNotNone(cat["std_cp"])
+
+    def test_aggregator_recomputes_cp_loss_instead_of_trusting_reported_value(self):
+        move = _make_move(
+            5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 0,
+            category="unknown",
+            played_facts={"move_uci": "f3g5", "capture": False},
+            best_facts={"move_uci": "f3e5", "capture": True},
+            best_lines_before=[{"pv_uci": ["f3e5"]}],
+        )
+        move["score_before"]["value_cp"] = 500
+        move["score_after"]["value_cp"] = 250
+        move["analysis_before"]["score"] = move["score_before"]
+        move["analysis_after"]["score"] = move["score_after"]
+        move["score_delta_cp"] = -250
+        move["cp_loss"] = 250
+        move["severity"] = "below_review"
+        result = aggregate_reports([{"games": [_make_game("forged-cp-loss", [move])]}])
+        category = result["derived_metrics"]["ranked_categories"][0]
+        self.assertEqual(category["mean_cp"], 250.0)
+        self.assertEqual(result["raw_metrics"]["score_metadata_mismatches"], 1)
+
+    def test_aggregator_rejects_score_perspective_mismatch(self):
+        move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="missed_tactic",
+        )
+        move["score_after"]["perspective"] = "black"
+        move["analysis_after"]["score"] = move["score_after"]
+        result = aggregate_reports([{"games": [_make_game("wrong-score-pov", [move])]}])
+        self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
+        self.assertEqual(result["raw_metrics"]["data_quality"]["invalid_score_record_count"], 1)
 
     def test_focus_only_fails_closed_when_focus_metadata_is_missing(self):
         g_missing = _make_game(
