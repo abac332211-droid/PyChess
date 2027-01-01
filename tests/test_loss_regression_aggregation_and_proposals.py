@@ -187,27 +187,6 @@ class TestAggregationHardening(unittest.TestCase):
             1,
         )
 
-    def test_missing_opening_tags_do_not_infer_independence_from_move_prefixes(self):
-        agg = self._three_legal_hanging_games_agg(include_opening_tags=False)
-        category = agg["derived_metrics"]["ranked_categories"][0]
-        self.assertEqual(category["independent_games_affected"], 3)
-        self.assertEqual(category["independent_openings_affected"], 1)
-        result = generate_proposals(agg, repo_root=ROOT)
-        self.assertEqual(result["proposals"], [])
-        self.assertTrue(any(
-            "independent_openings 1 < 2" in item["reason"]
-            for item in result["skipped_or_unmapped"]
-        ))
-
-    def test_ECO_family_overrides_display_name_variants(self):
-        agg = self._three_legal_hanging_games_agg(same_eco=True)
-        category = agg["derived_metrics"]["ranked_categories"][0]
-        self.assertEqual(category["independent_openings_affected"], 1)
-        self.assertEqual(
-            _opening_key({"headers": {"ECO": "c20", "Opening": "Another Display Name"}}, []),
-            "eco:C20",
-        )
-
     def test_input_order_invariance_across_permutation(self):
         r1 = {"configuration": {"depth": 8}, "games": [_make_game("g1", [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")], result="0-1")]}
         r2 = {"configuration": {"depth": 8}, "games": [_make_game("g2", [_make_move(13, "white", MIDDLEGAME_WHITE_FEN, "a2a3", "d3d4", 250, category="piece_hanging")], result="1-0")]}
@@ -459,6 +438,27 @@ class TestProposalsHardening(unittest.TestCase):
                 move.pop("analysis_after", None)
         legacy_report = {"schema_version": 1, "configuration": {}, "games": games}
         return aggregate_reports([classify_report(legacy_report)])
+
+    def test_missing_opening_tags_do_not_infer_independence_from_move_prefixes(self):
+        agg = self._three_legal_hanging_games_agg(include_opening_tags=False)
+        category = agg["derived_metrics"]["ranked_categories"][0]
+        self.assertEqual(category["independent_games_affected"], 3)
+        self.assertEqual(category["independent_openings_affected"], 1)
+        result = generate_proposals(agg, repo_root=ROOT)
+        self.assertEqual(result["proposals"], [])
+        self.assertTrue(any(
+            "independent_openings 1 < 2" in item["reason"]
+            for item in result["skipped_or_unmapped"]
+        ))
+
+    def test_ECO_family_overrides_display_name_variants(self):
+        agg = self._three_legal_hanging_games_agg(same_eco=True)
+        category = agg["derived_metrics"]["ranked_categories"][0]
+        self.assertEqual(category["independent_openings_affected"], 1)
+        self.assertEqual(
+            _opening_key({"headers": {"ECO": "c20", "Opening": "Another Display Name"}}, []),
+            "eco:C20",
+        )
 
     def test_generate_proposals_validates_thresholds_types_and_std_cp_directly(self):
         valid_agg = self._three_legal_hanging_games_agg()
