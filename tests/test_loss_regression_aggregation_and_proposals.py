@@ -61,6 +61,8 @@ def _make_move(
     played_facts: dict | None = None,
     reply_facts: dict | None = None,
     pv_material_loss: int | None = None,
+    best_lines_before: list | None = None,
+    best_lines_after: list | None = None,
 ) -> dict:
     item = {
         "ply": ply,
@@ -77,6 +79,8 @@ def _make_move(
         "best_move_facts": best_facts or {},
         "played_move_facts": played_facts or {},
         "best_reply_facts": reply_facts or {},
+        "best_lines_before": best_lines_before or [],
+        "best_lines_after": best_lines_after or [],
         "pv_material_loss_cp_after_two_plies": pv_material_loss,
     }
     if is_focus is not None:
@@ -323,6 +327,8 @@ class TestAggregationHardening(unittest.TestCase):
                         "captured_piece_type": "KNIGHT",
                     },
                     pv_material_loss=300,
+                    best_lines_before=[{"pv_uci": ["f3e5"]}],
+                    best_lines_after=[{"pv_uci": ["d8g5", "a1a2"]}],
                 )],
                 headers={"White": "PyChess", "Black": "SF", "Opening": f"Line-{i}"},
             )
@@ -379,6 +385,7 @@ class TestAggregationHardening(unittest.TestCase):
                     category="missed_tactic",
                     played_facts={"move_uci": "f3g5", "capture": False, "gives_check": False},
                     best_facts={"move_uci": "f3e5", "capture": True},
+                    best_lines_before=[{"pv_uci": ["f3e5"]}],
                 )],
             )]
         }
@@ -522,6 +529,8 @@ class TestProposalsHardening(unittest.TestCase):
                         best_facts={"move_uci": best, "capture": True},
                         reply_facts={"move_uci": reply, "capture": True, "captured_piece_type": cap_type},
                         pv_material_loss=pv_loss,
+                        best_lines_before=[{"pv_uci": [best]}],
+                        best_lines_after=[{"pv_uci": [reply, "a2a3"]}],
                     )],
                     headers=headers,
                 )
