@@ -1766,7 +1766,7 @@ def main():
             # is exactly one STOP for search A before search B can start.
             cancel = pre_release["cancel"]
             assert cancel["status"] == 200, pre_release
-            assert cancel["body"]["requestId"] == pre_release["health"]["testDiagnostics"]["lastCancel"]["requestId"], pre_release
+            assert str(cancel["body"]["requestId"]) == pre_release["health"]["testDiagnostics"]["lastCancel"]["requestId"], pre_release
             assert cancel["payload"].get("pending") is not True, pre_release
             explicit_cancel_won = (
                 cancel["payload"].get("cancelled") is True
