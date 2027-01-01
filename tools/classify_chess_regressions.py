@@ -496,6 +496,35 @@ def validate_report_structure(
                                 quality["depths_match"],
                             )
 
+            for field in ("played_move_facts", "best_move_facts", "best_reply_facts"):
+                if schema_version >= 2 and field not in move:
+                    raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
+                if field in move:
+                    _require_dict(move[field], report_name, f"{move_path}.{field}")
+            for field in ("best_lines_before", "best_lines_after"):
+                if schema_version >= 2 and field not in move:
+                    raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
+                if field in move:
+                    line_values = _require_list(move[field], report_name, f"{move_path}.{field}")
+                    for line_index, line in enumerate(line_values):
+                        _require_dict(line, report_name, f"{move_path}.{field}[{line_index}]")
+            for field in ("claimable_draws_before", "claimable_draws_after"):
+                if schema_version >= 2 and field not in move:
+                    raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
+                if field in move:
+                    claims = _require_list(move[field], report_name, f"{move_path}.{field}")
+                    for claim_index, claim in enumerate(claims):
+                        if not isinstance(claim, str):
+                            raise _report_error(
+                                report_name, f"{move_path}.{field}[{claim_index}]",
+                                "a string", claim,
+                            )
+            if "cp_loss" in move and move["cp_loss"] is not None:
+                if not isinstance(move["cp_loss"], int) or isinstance(move["cp_loss"], bool) or move["cp_loss"] < 0:
+                    raise _report_error(report_name, f"{move_path}.cp_loss", "a non-negative integer or null", move["cp_loss"])
+            if "ply" in move:
+                _require_nonnegative_int(move["ply"], report_name, f"{move_path}.ply")
+
             if "is_focus_player" in move:
                 flag = move["is_focus_player"]
                 if flag is not None and not isinstance(flag, bool):
