@@ -582,7 +582,8 @@ def _write_markdown(report: dict[str, Any], path: Path) -> None:
         f"- Generated: {report.get('generated_at_utc')}",
         f"- PGN: {report.get('input', {}).get('path')}",
         f"- Engine: {report.get('engine', {}).get('id', {})}",
-        f"- Engine commit: {report.get('engine_commit_sha') or 'unknown'}",
+        f"- PyChess checkout commit: {report.get('pychess_checkout_commit_sha') or 'unknown'}",
+        f"- Engine source commit: {report.get('engine_source_commit_sha') or 'not declared for external UCI engine'}",
         f"- Games analyzed: {report.get('summary', {}).get('games_analyzed', 0)}",
         f"- Plies analyzed: {report.get('summary', {}).get('plies_analyzed', 0)}",
         "",
@@ -860,13 +861,14 @@ def main() -> int:
     output_md = args.output.with_suffix(".md")
     command = _engine_command(args.engine_cmd)
     source_bytes = args.pgn.read_bytes()
+    checkout_sha = _git_head_sha()
     report: dict[str, Any] = {
         "schema_version": 1,
         "status": "running",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository": "abac332211-droid/PyChess",
-        "pychess_checkout_commit_sha": _git_head_sha(),
-        "engine_source_commit_sha": _git_head_sha() if args.engine_cmd is None else None,
+        "pychess_checkout_commit_sha": checkout_sha,
+        "engine_source_commit_sha": checkout_sha if args.engine_cmd is None else None,
         "input": {
             "path": str(args.pgn),
             "sha256": hashlib.sha256(source_bytes).hexdigest(),
