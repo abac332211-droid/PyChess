@@ -237,10 +237,13 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_advantage_to_draw_or_worse_is_detected(self):
         white = chess.COLOR_NAMES[chess.WHITE]
-        move = _collapse_move(
-            7, white, 150, before_cp=180, after_cp=0,
-            transition="advantage_to_draw_or_worse",
+        measured = compare_scores(
+            {"kind": "cp", "value_cp": 180},
+            {"kind": "cp", "value_cp": 0},
         )
+        self.assertEqual(measured["score_transition"], "advantage_to_draw_or_worse")
+        move = _collapse_move(7, white, 180, before_cp=180, after_cp=0)
+        move.update(measured)
         result = detect_collapse([move], chess.WHITE)
         self.assertTrue(result["detected"])
         self.assertEqual(result["kind"], "advantage_to_draw")
@@ -248,10 +251,13 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
     def test_advantage_to_loss_is_detected_as_distinct_transition(self):
         white = chess.COLOR_NAMES[chess.WHITE]
-        move = _collapse_move(
-            11, white, 330, before_cp=220, after_cp=-110,
-            transition="advantage_to_disadvantage",
+        measured = compare_scores(
+            {"kind": "cp", "value_cp": 220},
+            {"kind": "cp", "value_cp": -110},
         )
+        self.assertEqual(measured["score_transition"], "advantage_to_disadvantage")
+        move = _collapse_move(11, white, 330, before_cp=220, after_cp=-110)
+        move.update(measured)
         result = detect_collapse([move], chess.WHITE)
         self.assertTrue(result["detected"])
         self.assertEqual(result["kind"], "advantage_to_loss")
@@ -412,6 +418,70 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertNotEqual(first["fen_before"], first["fen_after"])
         self.assertIn("best_lines_before", first)
         self.assertIn("nodes", first["analysis_before"])
+
+
+    def test_reference_pgn_fixture_has_known_and_legal_results(self):
+        fixture = ROOT / "tests" / "data" / "loss_regression_reference.pgn"
+        games = list(iter_pgn_games(fixture))
+        self.assertEqual(len(games), 3)
+        expected = ["0-1", "1-0", "1/2-1/2"]
+        observed = []
+        for index, game in games:
+            board = game.board()
+            for move in game.mainline_moves():
+                self.assertTrue(board.is_legal(move), f"illegal move in fixture game {index}: {move}")
+                board.push(move)
+            observed.append(game.headers["Result"])
+            record = _analyze_one_game(FakeEngine(), game, index, fixture.name, _args())
+            self.assertEqual(record["status"], "completed")
+            self.assertEqual(record["result"], game.headers["Result"])
+        self.assertEqual(observed, expected)
+        fools_mate = games[0][1].end().board()
+        scholars_mate = games[1][1].end().board()
+        repetition = games[2][1].end().board()
+        self.assertTrue(fools_mate.is_checkmate())
+        self.assertEqual(fools_mate.outcome(claim_draw=False).winner, chess.BLACK)
+        self.assertTrue(scholars_mate.is_checkmate())
+        self.assertEqual(scholars_mate.outcome(claim_draw=False).winner, chess.WHITE)
+        self.assertTrue(repetition.can_claim_threefold_repetition())
+
+    @unittest.skipUnless(shutil.which("stockfish"), "Stockfish binary is not installed")
+    def test_reference_positions_are_compared_with_stockfish_when_available(self):
+        fixture = ROOT / "tests" / "data" / "loss_regression_reference.pgn"
+        games = list(iter_pgn_games(fixture))
+        board = games[1][1].board()
+        for move in list(games[1][1].mainline_moves())[:4]:
+            board.push(move)
+        positions = [chess.Board(), board]
+
+        py_command = [sys.executable, str(ROOT / "engine.py")]
+        stockfish_command = [shutil.which("stockfish")]
+        comparisons = []
+        with chess.engine.SimpleEngine.popen_uci(py_command, timeout=20) as py_engine, \\
+             chess.engine.SimpleEngine.popen_uci(stockfish_command, timeout=20) as sf_engine:
+            for engine in (py_engine, sf_engine):
+                options = getattr(engine, "options", {})
+                requested = {k: v for k, v in {"Threads": 1, "Hash": 16}.items() if k in options}
+                if requested:
+                    engine.configure(requested)
+            for position in positions:
+                py_eval = analyse_snapshot(py_engine, position, chess.WHITE, 4, 1)
+                sf_eval = analyse_snapshot(sf_engine, position, chess.WHITE, 4, 1)
+                self.assertIn(py_eval["score"]["kind"], {"cp", "mate"})
+                self.assertIn(sf_eval["score"]["kind"], {"cp", "mate"})
+                delta_cp = None
+                if py_eval["score"]["kind"] == sf_eval["score"]["kind"] == "cp":
+                    delta_cp = py_eval["score"]["value_cp"] - sf_eval["score"]["value_cp"]
+                comparisons.append({
+                    "fen": position.fen(en_passant="fen"),
+                    "pychess": py_eval["score"],
+                    "stockfish": sf_eval["score"],
+                    "delta_cp": delta_cp,
+                })
+        self.assertEqual(len(comparisons), 2)
+        # This is an evaluation cross-check, not an assertion that two different
+        # engines must agree or a claim about playing strength.
+        self.assertTrue(all(item["pychess"] and item["stockfish"] for item in comparisons))
 
     def test_direct_cli_invocation_uses_real_pychess_uci_on_small_pgn(self):
         pgn = (
