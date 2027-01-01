@@ -432,6 +432,11 @@ def validate_report_structure(
     for game_index, game_value in enumerate(games):
         game_path = f"games[{game_index}]"
         game = _require_dict(game_value, report_name, game_path)
+        if schema_version >= 2:
+            if "game_id" not in game or not isinstance(game["game_id"], str):
+                raise _report_error(report_name, f"{game_path}.game_id", "a string", game.get("game_id"))
+            if "status" not in game or not isinstance(game["status"], str):
+                raise _report_error(report_name, f"{game_path}.status", "a string", game.get("status"))
         if "moves" not in game:
             raise ValueError(f"report {report_name!r}: missing required field {game_path}.moves")
         moves = _require_list(game["moves"], report_name, f"{game_path}.moves")
