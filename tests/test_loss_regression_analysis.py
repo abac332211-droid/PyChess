@@ -55,6 +55,21 @@ class FakeEngine:
         return result if multipv > 1 else result[0]
 
 
+class DriftingFakeEngine(FakeEngine):
+    """Fake engine whose score changes materially when requested depth increases."""
+
+    def analyse(self, board, limit, multipv=1):
+        result = super().analyse(board, limit, multipv)
+        infos = result if isinstance(result, list) else [result]
+        score_cp = 0 if limit.depth <= 4 else 260
+        for info in infos:
+            info["score"] = chess.engine.PovScore(
+                chess.engine.Cp(score_cp),
+                board.turn,
+            )
+        return infos if multipv > 1 else infos[0]
+
+
 def _args(**overrides):
     values = {
         "max_plies": 0,
@@ -298,6 +313,21 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         ]
         result = detect_collapse(moves, chess.WHITE)
         self.assertFalse(result["detected"])
+
+
+    def test_deeper_search_score_drift_is_marked_unstable(self):
+        board = chess.Board()
+        snapshot = analyse_snapshot(
+            DriftingFakeEngine(),
+            board,
+            chess.WHITE,
+            depth=4,
+            multipv=1,
+            stability_depth_offset=1,
+            max_score_drift_cp=100,
+        )
+        self.assertEqual(snapshot["stability"]["status"], "unstable")
+        self.assertEqual(snapshot["stability"]["score_drift_cp"], 260)
 
     def test_analysis_quality_prefers_unstable_over_score_kind_mismatch(self):
         before = {
