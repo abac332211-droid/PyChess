@@ -16,6 +16,8 @@ from tools.aggregate_loss_regressions import (
     aggregate_reports,
     infer_game_phase,
     _opening_key,
+    _validate_move_evidence,
+    _validate_score_evidence,
 )
 from tools.propose_engine_improvements import (
     _atomic_write_pair as prop_atomic_write_pair,
@@ -630,20 +632,30 @@ class TestProposalsHardening(unittest.TestCase):
             elif include_opening_tags:
                 headers["Opening"] = "Same-Opening" if same_opening else f"Line-{i}"
 
+            move_record = _make_move(
+                ply, "white", fen, played, best, cp_loss,
+                played_facts={"move_uci": played, "capture": False, "gives_check": False},
+                best_facts={"move_uci": best, "capture": True},
+                reply_facts={"move_uci": reply, "capture": True, "captured_piece_type": cap_type},
+                pv_material_loss=pv_loss,
+                best_lines_before=[{"pv_uci": [best]}],
+                best_lines_after=[{"pv_uci": [reply, second_pv_move]}],
+            )
+            self.assertTrue(
+                _validate_move_evidence(fen, move_record),
+                f"Move/PV evidence invalid for fixture {i}: {move_record!r}",
+            )
+            score_valid, derived = _validate_score_evidence(
+                move_record, "white",
+                move_record["analysis_before"], move_record["analysis_after"],
+            )
+            self.assertTrue(
+                score_valid,
+                f"Score evidence invalid for fixture {i}: {move_record!r}",
+            )
+            self.assertEqual(derived["cp_loss"], cp_loss)
             games.append(
-                _make_game(
-                    f"g{i}",
-                    [_make_move(
-                        ply, "white", fen, played, best, cp_loss,
-                        played_facts={"move_uci": played, "capture": False, "gives_check": False},
-                        best_facts={"move_uci": best, "capture": True},
-                        reply_facts={"move_uci": reply, "capture": True, "captured_piece_type": cap_type},
-                        pv_material_loss=pv_loss,
-                        best_lines_before=[{"pv_uci": [best]}],
-                        best_lines_after=[{"pv_uci": [reply, second_pv_move]}],
-                    )],
-                    headers=headers,
-                )
+                _make_game(f"g{i}", [move_record], headers=headers)
             )
         for j in range(unknown_count):
             _assert_legal_move(MIDDLEGAME_WHITE_FEN, "a2a3")
