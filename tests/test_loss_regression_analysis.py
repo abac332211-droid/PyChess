@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 from argparse import Namespace
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,6 +24,7 @@ from tools.analyze_loss_regressions import (
     _write_json_atomic,
     _claimable_draws,
     analyse_snapshot,
+    ROOT,
 )
 from tools.classify_chess_regressions import classify_move, classify_report
 
@@ -242,6 +245,43 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertNotEqual(first["fen_before"], first["fen_after"])
         self.assertIn("best_lines_before", first)
         self.assertIn("nodes", first["analysis_before"])
+
+    def test_direct_cli_invocation_uses_real_pychess_uci_on_small_pgn(self):
+        pgn = (
+            '[Event "uci-smoke"]\n[GameId "uci-smoke-1"]\n'
+            '[White "PyChess"]\n[Black "Other"]\n[Result "*"]\n\n'
+            '1. e4 e5 *\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            pgn_path = Path(directory) / "smoke.pgn"
+            output_path = Path(directory) / "smoke.json"
+            pgn_path.write_text(pgn, encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "analyze_loss_regressions.py"),
+                    "--pgn", str(pgn_path),
+                    "--output", str(output_path),
+                    "--depth", "2",
+                    "--multipv", "1",
+                    "--threads", "1",
+                    "--hash-mb", "16",
+                    "--max-games", "0",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "completed")
+            self.assertEqual(report["summary"]["games_analyzed"], 1)
+            self.assertEqual(report["summary"]["plies_analyzed"], 2)
+            self.assertTrue(report["engine"]["id"])
+            self.assertEqual(len(report["games"][0]["moves"]), 2)
+            self.assertEqual(report["pychess_checkout_commit_sha"], report["engine_source_commit_sha"])
 
     def test_repetition_claim_history_survives_after_move_analysis(self):
         game = _parse_one(
