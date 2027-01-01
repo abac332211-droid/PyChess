@@ -298,7 +298,7 @@ class TestAggregationHardening(unittest.TestCase):
             reply_facts={"move_uci": "e7e5", "capture": True, "captured_piece_type": "KNIGHT"},
             pv_material_loss=300,
             best_lines_before=[{"pv_uci": ["d2d4"]}],
-            best_lines_after=[{"pv_uci": ["e7e5"]}],
+            best_lines_after=[{"pv_uci": ["e7e5", "g1f3"]}],
         )
         result = aggregate_reports([{"games": [_make_game("forged-reply", [move])]}])
         self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
@@ -315,6 +315,21 @@ class TestAggregationHardening(unittest.TestCase):
             best_lines_after=[{"pv_uci": ["d7d5"]}],
         )
         result = aggregate_reports([{"games": [_make_game("reply-not-in-pv", [move])]}])
+        self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
+        self.assertEqual(result["raw_metrics"]["data_quality"]["invalid_move_fact_count"], 1)
+
+    def test_aggregator_rejects_forged_two_ply_material_loss(self):
+        move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="piece_hanging",
+            played_facts={"move_uci": "e2e4", "capture": False},
+            best_facts={"move_uci": "d2d4", "capture": False},
+            reply_facts={"move_uci": "e7e5", "capture": False, "captured_piece_type": None},
+            pv_material_loss=500,
+            best_lines_before=[{"pv_uci": ["d2d4"]}],
+            best_lines_after=[{"pv_uci": ["e7e5", "g1f3"]}],
+        )
+        result = aggregate_reports([{"games": [_make_game("forged-material-loss", [move])]}])
         self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
         self.assertEqual(result["raw_metrics"]["data_quality"]["invalid_move_fact_count"], 1)
 
@@ -345,7 +360,7 @@ class TestAggregationHardening(unittest.TestCase):
                     },
                     pv_material_loss=300,
                     best_lines_before=[{"pv_uci": ["f3e5"]}],
-                    best_lines_after=[{"pv_uci": ["d8g5"]}],
+                    best_lines_after=[{"pv_uci": ["d8g5", "a2a3"]}],
                 )],
                 headers={"White": "PyChess", "Black": "SF", "Opening": f"Line-{i}"},
             )
@@ -525,6 +540,7 @@ class TestProposalsHardening(unittest.TestCase):
         ]
         games = []
         for i, (ply, fen, played, best, reply, cap_type, cp_loss, pv_loss) in enumerate(specs):
+            second_pv_move = "e1f1" if fen == ENDGAME_WHITE_FEN else "a2a3"
             _assert_legal_move(fen, played)
             _assert_legal_move(fen, best)
             board_after = chess.Board(fen)
@@ -547,7 +563,7 @@ class TestProposalsHardening(unittest.TestCase):
                         reply_facts={"move_uci": reply, "capture": True, "captured_piece_type": cap_type},
                         pv_material_loss=pv_loss,
                         best_lines_before=[{"pv_uci": [best]}],
-                        best_lines_after=[{"pv_uci": [reply]}],
+                        best_lines_after=[{"pv_uci": [reply, second_pv_move]}],
                     )],
                     headers=headers,
                 )
