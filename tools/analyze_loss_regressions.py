@@ -373,10 +373,11 @@ def _analysis_quality(before: dict[str, Any], after: dict[str, Any]) -> dict[str
         status = "incomparable"
     elif before_kind != after_kind:
         status = "incomparable"
-    elif before_stability == after_stability == "not_checked":
-        status = "not_checked"
-    else:
+    elif before_stability == after_stability == "stable":
         status = "stable"
+    else:
+        # One stable snapshot does not establish stability for the before/after pair.
+        status = "not_checked"
 
     return {
         "status": status,
@@ -454,12 +455,29 @@ def _confidence_for_candidate(
 ) -> dict[str, Any]:
     """Confidence reflects evidence count, search quality, and persistence."""
     count = len(evidence)
-    statuses = [
-        (item.get("analysis_quality") or {}).get("status", "unknown")
-        for item in evidence
-    ]
+    statuses = []
+    for item in evidence:
+        quality = item.get("analysis_quality") or {}
+        before_stability = quality.get(
+            "before_stability",
+            ((item.get("analysis_before") or {}).get("stability") or {}).get("status", "not_checked"),
+        )
+        after_stability = quality.get(
+            "after_stability",
+            ((item.get("analysis_after") or {}).get("stability") or {}).get("status", "not_checked"),
+        )
+        if quality.get("status") == "unstable" or "unstable" in {before_stability, after_stability}:
+            statuses.append("unstable")
+        elif quality.get("status") == "stable" and before_stability == after_stability == "stable":
+            statuses.append("stable")
+        elif quality.get("status") == "not_checked" and before_stability == after_stability == "not_checked":
+            statuses.append("not_checked")
+        else:
+            statuses.append("partial")
+
     stable_count = sum(status == "stable" for status in statuses)
     unchecked_count = sum(status == "not_checked" for status in statuses)
+    partial_count = sum(status == "partial" for status in statuses)
     quality_count = stable_count + unchecked_count
     all_verified_stable = count > 0 and stable_count == count
 
@@ -473,6 +491,8 @@ def _confidence_for_candidate(
         quality_bonus = 0.18
     elif quality_count == count:
         quality_bonus = 0.10
+    elif stable_count and not partial_count:
+        quality_bonus = 0.08
     else:
         quality_bonus = 0.0
     score += quality_bonus
@@ -511,6 +531,7 @@ def _confidence_for_candidate(
             "evidence_count": count,
             "stable_analysis_count": stable_count,
             "not_checked_analysis_count": unchecked_count,
+            "partial_stability_analysis_count": partial_count,
             "cumulative_cp_loss": loss_total,
             "cumulative_target_cp": cumulative_target_cp,
             "net_position_drop_cp": net_drop_cp,
