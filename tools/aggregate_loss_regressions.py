@@ -156,33 +156,23 @@ def _clean_header_tag(value: Any) -> str:
     return cleaned
 
 
-def _opening_key(game: dict[str, Any], moves: list[dict[str, Any]]) -> str:
+def _opening_key(game: dict[str, Any], _moves: list[dict[str, Any]]) -> str:
+    """Return a conservative opening-family key from explicit PGN metadata only.
+
+    An initial move prefix or custom start FEN is not sufficient evidence that
+    two games belong to independent opening families. Missing tags therefore
+    share one explicit unknown bucket and cannot inflate independence counts.
+    """
     headers = game.get("headers")
     if not isinstance(headers, dict):
         headers = {}
     eco = _clean_header_tag(headers.get("ECO"))
-    opening = _clean_header_tag(headers.get("Opening"))
-    if eco and opening:
-        return f"{eco}: {opening}"
-    if opening:
-        return opening
     if eco:
-        return eco
-
-    raw_start = game.get("start_fen")
-    start_norm = _normalize_position_key(raw_start) if isinstance(raw_start, str) else ""
-    std_norm = _normalize_position_key(STANDARD_START_FEN)
-    if start_norm and start_norm != "invalid_fen" and start_norm != std_norm:
-        return f"custom_fen:{start_norm}"
-
-    prefix = []
-    for move in moves[:6]:
-        uci = move.get("played_move_uci")
-        if isinstance(uci, str) and uci.strip():
-            prefix.append(uci.strip().lower())
-    if prefix:
-        return "startpos:" + " ".join(prefix)
-    return "startpos:no_moves"
+        return f"eco:{eco.upper()}"
+    opening = _clean_header_tag(headers.get("Opening"))
+    if opening:
+        return f"opening:{opening.casefold()}"
+    return "unknown:missing_ECO_or_Opening"
 
 
 def _eligible_sides_for_game(
@@ -382,12 +372,38 @@ def _pattern_confidence(
     }
 
 
+def _write_bytes_atomic(target: Path, content: bytes) -> None:
+    """Atomically replace one file with already-computed bytes."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.rollback.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    temporary = Path(temporary_name)
+    try:
+        try:
+            stream = os.fdopen(descriptor, "wb")
+        except Exception:
+            os.close(descriptor)
+            raise
+        with stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def _atomic_write_pair(items: list[tuple[str, Path]]) -> None:
-    """Write multiple output files safely: stage & fsync all temps first, then replace with rollback."""
+    """Stage both outputs and atomically replace each; explicitly report failed rollback."""
     staged: list[tuple[Path, Path, bytes | None]] = []
     replaced: list[tuple[Path, bytes | None]] = []
     try:
-        for text, target in items:
+        for content, target in items:
             target.parent.mkdir(parents=True, exist_ok=True)
             backup = target.read_bytes() if target.exists() else None
             with tempfile.NamedTemporaryFile(
@@ -398,43 +414,68 @@ def _atomic_write_pair(items: list[tuple[str, Path]]) -> None:
                 suffix=".tmp",
                 delete=False,
             ) as handle:
-                tmp_path = Path(handle.name)
-                handle.write(text)
+                temporary = Path(handle.name)
+                handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
-            staged.append((tmp_path, target, backup))
+            staged.append((temporary, target, backup))
 
-        for tmp_path, target, backup in staged:
-            os.replace(tmp_path, target)
+        for temporary, target, backup in staged:
+            os.replace(temporary, target)
             replaced.append((target, backup))
-    except Exception:
-        for tmp_path, _target, _backup in staged:
-            tmp_path.unlink(missing_ok=True)
+    except BaseException as write_error:
+        cleanup_errors: list[str] = []
+        for temporary, _target, _backup in staged:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                cleanup_errors.append(f"temporary cleanup {temporary}: {cleanup_error}")
+
+        rollback_errors: list[str] = []
         for target, backup in reversed(replaced):
             try:
                 if backup is None:
                     target.unlink(missing_ok=True)
                 else:
-                    target.write_bytes(backup)
-            except OSError:
-                pass
+                    _write_bytes_atomic(target, backup)
+            except OSError as rollback_error:
+                rollback_errors.append(f"{target}: {rollback_error}")
+
+        if rollback_errors or cleanup_errors:
+            details = "; ".join(rollback_errors + cleanup_errors)
+            raise RuntimeError(
+                f"output write failed ({write_error!r}); rollback/cleanup incomplete: {details}"
+            ) from write_error
         raise
 
 
 def _logical_game_fingerprint(game: dict[str, Any], moves: list[dict[str, Any]]) -> str:
-    """Identity of the underlying chess game (independent of which analyzer ran it)."""
+    """Fingerprint PGN game content, not source-specific IDs or file positions.
+
+    Analyzer-generated IDs may contain a filename and ordinal, so they change
+    when the same PGN is re-imported from another file. Event/site/date/round
+    tags are also source metadata rather than the played game itself. Omitting
+    them deliberately favors conservative under-counting over counting one
+    re-imported game as independent evidence.
+    """
     headers = game.get("headers") if isinstance(game.get("headers"), dict) else {}
+
+    def identity_name(value: Any) -> str:
+        return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+
+    result = game.get("result") or headers.get("Result") or "*"
+    result_text = result.strip() if isinstance(result, str) else "*"
+    start_fen = game.get("start_fen") or STANDARD_START_FEN
+    start_fen_text = start_fen.strip() if isinstance(start_fen, str) else STANDARD_START_FEN
     return _canonical_sha256({
-        "game_id": str(game.get("game_id") or ""),
-        "event": str(headers.get("Event") or game.get("event") or ""),
-        "site": str(headers.get("Site") or ""),
-        "date": str(headers.get("Date") or ""),
-        "round": str(headers.get("Round") or ""),
-        "white": str(headers.get("White") or game.get("white") or ""),
-        "black": str(headers.get("Black") or game.get("black") or ""),
-        "result": str(game.get("result") or "*"),
-        "start_fen": str(game.get("start_fen") or STANDARD_START_FEN),
-        "moves_uci": [m.get("played_move_uci") for m in moves],
+        "white": identity_name(headers.get("White") or game.get("white")),
+        "black": identity_name(headers.get("Black") or game.get("black")),
+        "result": result_text,
+        "start_fen": start_fen_text,
+        "moves_uci": [
+            move.get("played_move_uci") if isinstance(move.get("played_move_uci"), str) else None
+            for move in moves
+        ],
     })
 
 
