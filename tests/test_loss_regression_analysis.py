@@ -787,7 +787,7 @@ class TestChessRegressionClassifier(unittest.TestCase):
         focus_filter_applied=False,
         focus_player=None,
     ):
-        def make_move(focus_flag):
+        def make_move(focus_flag, side):
             before = {
                 "score": {"kind": "cp", "value_cp": 30},
                 "stability": {"status": "not_checked"},
@@ -806,7 +806,7 @@ class TestChessRegressionClassifier(unittest.TestCase):
             }
             return {
                 "ply": 1,
-                "side": "white",
+                "side": side,
                 "is_focus_player": focus_flag,
                 "analysis_before": before,
                 "analysis_after": after,
@@ -826,7 +826,7 @@ class TestChessRegressionClassifier(unittest.TestCase):
             })
             summary["focus_player_games_matched"] = 1 if focus_filter_applied else 0
         flags = [True, False] if focus_filter_applied else [None, None]
-        moves = [make_move(flags[0]), make_move(flags[1])]
+        moves = [make_move(flags[0], "white"), make_move(flags[1], "black")]
         return {
             "schema_version": schema_version,
             "status": "completed",
@@ -838,6 +838,7 @@ class TestChessRegressionClassifier(unittest.TestCase):
             "games": [{
                 "game_id": "g1",
                 "headers": {"White": focus_player or "White", "Black": "Black"},
+                "focus_player_side": "white" if focus_filter_applied else None,
                 "moves": moves,
                 "collapse": {},
             }],
