@@ -594,6 +594,7 @@ def aggregate_reports(
     negative_cp_loss_count = 0
     invalid_cp_loss_count = 0
     missing_cp_loss_count = 0
+    classification_label_mismatches = 0
 
     games_seen = 0
     games_valid = 0
@@ -824,6 +825,32 @@ def aggregate_reports(
                 after_terminal = (after_obj or {}).get("terminal", False)
                 depths_match = quality_obj.get("depths_match")
 
+                malformed_evidence_shape = False
+                for field_name in (
+                    "score_before", "score_after",
+                    "played_move_facts", "best_move_facts", "best_reply_facts",
+                ):
+                    field_value = move.get(field_name)
+                    if field_value is not None and not isinstance(field_value, dict):
+                        malformed_evidence_shape = True
+                        break
+                for field_name in ("claimable_draws_before", "claimable_draws_after"):
+                    field_value = move.get(field_name)
+                    if field_value is not None and (
+                        not isinstance(field_value, list)
+                        or any(not isinstance(item, str) for item in field_value)
+                    ):
+                        malformed_evidence_shape = True
+                        break
+                material_loss_value = move.get("pv_material_loss_cp_after_two_plies")
+                if material_loss_value is not None and (
+                    not _is_int(material_loss_value) or material_loss_value < 0
+                ):
+                    malformed_evidence_shape = True
+                if malformed_evidence_shape:
+                    malformed_moves_skipped += 1
+                    continue
+
                 raw_loss = move.get("cp_loss")
                 loss = _as_valid_nonnegative_number(raw_loss)
                 if raw_loss is None:
@@ -869,14 +896,20 @@ def aggregate_reports(
                     continue
 
                 critical_events_total += 1
-                classification = move.get("classification")
-                category_value = (
-                    classification.get("category")
-                    if isinstance(classification, dict) else None
-                )
-                if not isinstance(category_value, str) or category_value not in KNOWN_CATEGORIES:
-                    classification = classify_move(move)
-                category = classification["category"]
+                stored_classification = move.get("classification")
+                classification = classify_move(move)
+                recomputed_category = classification["category"]
+                if stored_classification is not None:
+                    stored_category = (
+                        stored_classification.get("category")
+                        if isinstance(stored_classification, dict) else None
+                    )
+                    if stored_category != recomputed_category:
+                        classification_label_mismatches += 1
+                # Never trust a serialized category label as evidence. Recompute
+                # from the move facts so a modified/legacy label cannot steer
+                # cross-game patterns or hypothesis generation.
+                category = recomputed_category
 
                 category_counts[category] += 1
                 category_logical_games[category].add(logical_game_key)
@@ -1147,6 +1180,7 @@ def aggregate_reports(
             "eligible_logical_games_count": total_eligible_games,
             "malformed_games_skipped": malformed_games_skipped,
             "missing_focus_metadata_games": missing_focus_metadata_games,
+            "classification_label_mismatches": classification_label_mismatches,
             "plies_seen": total_plies_seen,
             "eligible_plies_scanned": eligible_plies_scanned,
             "critical_events_total": critical_events_total,
@@ -1162,6 +1196,7 @@ def aggregate_reports(
                 "negative_cp_loss_count": negative_cp_loss_count,
                 "invalid_cp_loss_count": invalid_cp_loss_count,
                 "missing_cp_loss_count": missing_cp_loss_count,
+                "classification_label_mismatches": classification_label_mismatches,
             },
         },
         "derived_metrics": {
