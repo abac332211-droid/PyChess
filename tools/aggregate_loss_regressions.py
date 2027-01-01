@@ -240,16 +240,21 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
         if not _validate_reported_move_facts(after_play, reply_facts):
             return False
         reply_lines = move_record.get("best_lines_after")
+        reported_material_loss = move_record.get("pv_material_loss_cp_after_two_plies")
         pv_tokens: list[str] | None = None
         if reply_lines is not None:
-            if (
-                not isinstance(reply_lines, list)
-                or not reply_lines
-                or not isinstance(reply_lines[0], dict)
-                or not isinstance(reply_lines[0].get("pv_uci"), list)
-            ):
+            if not isinstance(reply_lines, list):
                 return False
-            pv_tokens = reply_lines[0]["pv_uci"]
+            if not reply_lines:
+                if reply_facts or reported_material_loss is not None:
+                    return False
+            else:
+                if (
+                    not isinstance(reply_lines[0], dict)
+                    or not isinstance(reply_lines[0].get("pv_uci"), list)
+                ):
+                    return False
+                pv_tokens = reply_lines[0]["pv_uci"]
 
         if reply_facts:
             reply_token = reply_facts.get("move_uci")
@@ -263,7 +268,6 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
         # Do not trust the serialized two-ply material-loss number. Recompute
         # it from the pre-move FEN, played move and the first two post-move PV
         # moves using the analyzer's documented piece values.
-        reported_material_loss = move_record.get("pv_material_loss_cp_after_two_plies")
         if reported_material_loss is not None:
             if pv_tokens is None or len(pv_tokens) < 2:
                 return False
