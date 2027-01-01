@@ -439,6 +439,7 @@ def _mate_transition_is_comparable(move: dict[str, Any]) -> bool:
     )
     return (
         quality.get("depths_match") is True
+        and quality.get("status") != "unstable"
         and before_stability != "unstable"
         and after_stability != "unstable"
         and not before_analysis.get("terminal")
@@ -468,9 +469,9 @@ def _confidence_for_candidate(
         )
         if quality.get("status") == "unstable" or "unstable" in {before_stability, after_stability}:
             statuses.append("unstable")
-        elif quality.get("status") == "stable" and before_stability == after_stability == "stable":
+        elif quality.get("status") in {"stable", "incomparable"} and before_stability == after_stability == "stable":
             statuses.append("stable")
-        elif quality.get("status") == "not_checked" and before_stability == after_stability == "not_checked":
+        elif quality.get("status") in {"not_checked", "incomparable"} and before_stability == after_stability == "not_checked":
             statuses.append("not_checked")
         else:
             statuses.append("partial")
