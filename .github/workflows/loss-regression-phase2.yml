@@ -6,6 +6,7 @@ on:
       - feature/loss-regression-phase2-aggregation-proposals
   pull_request:
     branches:
+      - main
       - feature/loss-regression-analysis
 
 permissions:
