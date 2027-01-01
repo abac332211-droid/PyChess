@@ -121,6 +121,8 @@ The classifier currently emits a narrow label only when the report contains dire
 - missed_tactic requires a forcing best-move candidate, a non-forcing played move, and a measured CP loss;
 - missed_draw requires a recorded legal draw claim before the move and a non-winning post-move evaluation;
 - unstable or incomparable analysis is not misreported as a strategic cause;
+- non-terminal Mate transitions remain a separate non-CP evidence record and classify as `unknown`; they do not become missed-tactic or search-code causes solely because a PV or a reported CP field is present;
+- this stage contains no proposal generator or automatic engine-edit path. Mate records cannot trigger LMR proposals or any search/evaluation modification;
 - all other unsupported cases remain unknown.
 
 These labels do not prove that a specific engine function is defective. Code attribution requires a separate reproducible position-level test and source review.
