@@ -3,12 +3,14 @@ from __future__ import annotations
 import io
 import json
 from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 import shutil
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import chess
 import chess.engine
@@ -28,7 +30,12 @@ from tools.analyze_loss_regressions import (
     _analysis_quality,
     ROOT,
 )
-from tools.classify_chess_regressions import classify_move, classify_report
+from tools.classify_chess_regressions import (
+    _atomic_write_json as _classifier_atomic_write_json,
+    classify_move,
+    classify_report,
+    validate_report_structure,
+)
 
 
 class FakeEngine:
@@ -449,7 +456,47 @@ class TestLossRegressionAnalysis(unittest.TestCase):
             path = Path(directory) / "report.json"
             _write_json_atomic({"status": "completed", "count": 2}, path)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["count"], 2)
-            self.assertFalse(path.with_name(path.name + ".tmp").exists())
+            self.assertEqual(list(Path(directory).glob(".report.json.*.tmp")), [])
+
+    def test_atomic_writer_preserves_original_and_cleans_temp_on_write_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            path.write_text('{"old": true}', encoding="utf-8")
+            with patch("tools.analyze_loss_regressions.os.fsync", side_effect=OSError("forced fsync failure")):
+                with self.assertRaisesRegex(OSError, "forced fsync failure"):
+                    _write_json_atomic({"new": True}, path)
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"old": true}')
+            self.assertEqual(list(Path(directory).glob(".report.json.*.tmp")), [])
+
+    def test_atomic_writer_preserves_original_and_cleans_temp_on_replace_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            path.write_text('{"old": true}', encoding="utf-8")
+            with patch("tools.analyze_loss_regressions.os.replace", side_effect=OSError("forced replace failure")):
+                with self.assertRaisesRegex(OSError, "forced replace failure"):
+                    _write_json_atomic({"new": True}, path)
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"old": true}')
+            self.assertEqual(list(Path(directory).glob(".report.json.*.tmp")), [])
+
+    def test_concurrent_atomic_writers_use_unique_temp_files_and_leave_valid_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shared.json"
+            payloads = [{"writer": number} for number in range(12)]
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(lambda payload: _write_json_atomic(payload, path), payloads))
+            final = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn(final, payloads)
+            self.assertEqual(list(Path(directory).glob(".shared.json.*.tmp")), [])
+
+    def test_classifier_atomic_writer_preserves_original_on_replace_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "classified.json"
+            path.write_text('{"old": true}', encoding="utf-8")
+            with patch("tools.classify_chess_regressions.os.replace", side_effect=OSError("replace failed")):
+                with self.assertRaisesRegex(OSError, "replace failed"):
+                    _classifier_atomic_write_json({"new": True}, path)
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"old": true}')
+            self.assertEqual(list(Path(directory).glob(".classified.json.*.tmp")), [])
 
     def test_pgn_reader_reconstructs_multiple_games(self):
         text = (
@@ -625,6 +672,92 @@ class TestLossRegressionAnalysis(unittest.TestCase):
             self.assertTrue(report["engine"]["id"])
             self.assertEqual(len(report["games"][0]["moves"]), 2)
             self.assertEqual(report["pychess_checkout_commit_sha"], report["engine_source_commit_sha"])
+            self.assertEqual(report["schema_version"], 2)
+            self.assertIsNone(report["configuration"]["focus_player"])
+            self.assertFalse(report["configuration"]["focus_filter_applied"])
+            self.assertEqual(report["configuration"]["focus_match_policy"], "trimmed_casefold_exact")
+            self.assertEqual(report["summary"]["focus_player_games_matched"], 0)
+            self.assertTrue(all(move["is_focus_player"] is None for move in report["games"][0]["moves"]))
+
+    def test_focus_flags_are_null_when_no_player_is_selected(self):
+        game = _parse_one(
+            '[Event "focus-none"]\\n[White "Alex"]\\n[Black "Alexandra"]\\n'
+            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+        )
+        record = _analyze_one_game(FakeEngine(), game, 1, "focus.pgn", _args())
+        self.assertEqual(record["status"], "completed")
+        self.assertTrue(all(move["is_focus_player"] is None for move in record["moves"]))
+
+    def test_focus_player_matching_is_exact_and_case_insensitive(self):
+        game = _parse_one(
+            '[Event "focus-exact"]\\n[White "Alex Smith"]\\n[Black "Alexandra"]\\n'
+            '[Result "*"]\\n\\n1. e4 e5 2. Nf3 Nc6 *\\n'
+        )
+        record = _analyze_one_game(
+            FakeEngine(), game, 1, "focus.pgn", _args(focus_player="  aLeX sMiTh  ")
+        )
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["focus_player_side"], "white")
+        self.assertEqual([move["is_focus_player"] for move in record["moves"]], [True, False, True, False])
+
+    def test_focus_player_does_not_match_similar_names_by_substring(self):
+        game = _parse_one(
+            '[Event "focus-similar"]\\n[White "Alex Smith"]\\n[Black "Alexander"]\\n'
+            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+        )
+        record = _analyze_one_game(
+            FakeEngine(), game, 1, "focus.pgn", _args(focus_player="Alex")
+        )
+        self.assertEqual(record["status"], "completed")
+        self.assertIsNone(record["focus_player_side"])
+        self.assertEqual([move["is_focus_player"] for move in record["moves"]], [False, False])
+
+    def test_ambiguous_duplicate_player_headers_invalidate_focus_identity(self):
+        game = _parse_one(
+            '[Event "focus-ambiguous"]\\n[White "Alex"]\\n[Black " alex "]\\n'
+            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+        )
+        record = _analyze_one_game(
+            FakeEngine(), game, 1, "focus.pgn", _args(focus_player="Alex")
+        )
+        self.assertEqual(record["status"], "invalid_player_identity")
+        self.assertEqual(record["moves"], [])
+        self.assertIn("matches both", record["error"])
+
+    def test_direct_cli_focus_player_records_schema_and_exact_filter_metadata(self):
+        pgn = (
+            '[Event "focus-cli"]\\n[White "PyChess"]\\n[Black "Other"]\\n'
+            '[Result "*"]\\n\\n1. e4 e5 *\\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            pgn_path = Path(directory) / "focus.pgn"
+            output_path = Path(directory) / "focus.json"
+            pgn_path.write_text(pgn, encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "analyze_loss_regressions.py"),
+                    "--pgn", str(pgn_path),
+                    "--output", str(output_path),
+                    "--depth", "2",
+                    "--multipv", "1",
+                    "--threads", "1",
+                    "--hash-mb", "16",
+                    "--max-games", "0",
+                    "--focus-player", "pYcHeSs",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["configuration"]["focus_player"], "pYcHeSs")
+            self.assertTrue(report["configuration"]["focus_filter_applied"])
+            self.assertEqual(report["summary"]["focus_player_games_matched"], 1)
+            self.assertEqual([m["is_focus_player"] for m in report["games"][0]["moves"]], [True, False])
 
     def test_repetition_claim_history_survives_after_move_analysis(self):
         game = _parse_one(
@@ -647,6 +780,69 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
 
 class TestChessRegressionClassifier(unittest.TestCase):
+    def _valid_report(
+        self,
+        *,
+        schema_version=2,
+        focus_filter_applied=False,
+        focus_player=None,
+    ):
+        def make_move(focus_flag):
+            before = {
+                "score": {"kind": "cp", "value_cp": 30},
+                "stability": {"status": "not_checked"},
+                "lines": [],
+                "claimable_draws": [],
+                "terminal": False,
+                "depth": 4,
+            }
+            after = {
+                "score": {"kind": "cp", "value_cp": 10},
+                "stability": {"status": "not_checked"},
+                "lines": [],
+                "claimable_draws": [],
+                "terminal": False,
+                "depth": 4,
+            }
+            return {
+                "ply": 1,
+                "side": "white",
+                "is_focus_player": focus_flag,
+                "analysis_before": before,
+                "analysis_after": after,
+                "analysis_quality": {"status": "not_checked", "depths_match": True},
+                "score_before": {"kind": "cp", "value_cp": 30},
+                "score_after": {"kind": "cp", "value_cp": 10},
+                "cp_loss": 20,
+            }
+
+        configuration = {"thresholds": {"review": 100, "major": 200, "severe": 400}}
+        summary = {}
+        if schema_version >= 2:
+            configuration.update({
+                "focus_player": focus_player,
+                "focus_filter_applied": focus_filter_applied,
+                "focus_match_policy": "trimmed_casefold_exact",
+            })
+            summary["focus_player_games_matched"] = 1 if focus_filter_applied else 0
+        flags = [True, False] if focus_filter_applied else [None, None]
+        moves = [make_move(flags[0]), make_move(flags[1])]
+        return {
+            "schema_version": schema_version,
+            "status": "completed",
+            "configuration": configuration,
+            "summary": summary,
+            "input": {},
+            "engine": {},
+            "errors": [],
+            "games": [{
+                "game_id": "g1",
+                "headers": {"White": focus_player or "White", "Black": "Black"},
+                "moves": moves,
+                "collapse": {},
+            }],
+        }
+
     def test_missed_draw_requires_pre_move_claim_and_nonwinning_after_score(self):
         result = classify_move({
             "cp_loss": 250,
@@ -680,6 +876,33 @@ class TestChessRegressionClassifier(unittest.TestCase):
         self.assertEqual(result["category"], "piece_hanging")
         self.assertEqual(result["confidence"], "medium")
 
+    def test_winning_mate_to_losing_mate_stays_unknown_in_real_classifier(self):
+        result = classify_move({
+            "cp_loss": None,
+            "mate_transition": "winning_mate_to_losing_mate",
+            "analysis_quality": {"status": "incomparable", "depths_match": True},
+            "score_before": {"kind": "mate", "value": 4},
+            "score_after": {"kind": "mate", "value": -2},
+            "played_move_facts": {"capture": False, "gives_check": False},
+            "best_move_facts": {"capture": True, "move_uci": "d4d5"},
+        })
+        self.assertEqual(result["category"], "unknown")
+        self.assertIsNone(result["evidence"][0]["reported_cp_loss"])
+
+    def test_mate_to_cp_stays_unknown_even_with_untrusted_cp_and_forcing_fields(self):
+        result = classify_move({
+            "cp_loss": 500,
+            "mate_transition": "winning_mate_no_longer_proven",
+            "analysis_quality": {"status": "stable", "depths_match": True},
+            "score_before": {"kind": "mate", "value": 3},
+            "score_after": {"kind": "cp", "value_cp": 40},
+            "played_move_facts": {"capture": False, "gives_check": False},
+            "best_move_facts": {"capture": True, "move_uci": "d4d5"},
+        })
+        self.assertEqual(result["category"], "unknown")
+        self.assertEqual(result["evidence"][0]["kind"], "non_centipawn_mate_transition")
+        self.assertEqual(result["evidence"][0]["reported_cp_loss"], 500)
+
     def test_missed_tactic_requires_forcing_reference_alternative(self):
         result = classify_move({
             "cp_loss": 250,
@@ -711,22 +934,143 @@ class TestChessRegressionClassifier(unittest.TestCase):
         self.assertEqual(result["category"], "unknown")
 
     def test_report_classification_does_not_change_raw_move_fields(self):
-        raw = {
-            "games": [{
-                "game_id": "g1",
-                "moves": [{
-                    "cp_loss": 40,
-                    "analysis_quality": {"status": "stable"},
-                }],
-            }]
-        }
+        raw = self._valid_report(schema_version=1)
         result = classify_report(raw)
         self.assertNotIn("classification", raw["games"][0]["moves"][0])
         self.assertEqual(
             result["games"][0]["moves"][0]["classification"]["category"],
             "unknown",
         )
-        self.assertEqual(result["classification"]["category_counts"]["unknown"], 1)
+        self.assertEqual(result["classification"]["category_counts"]["unknown"], 2)
+        self.assertEqual(result["classification"]["scope"], "all_moves")
+
+    def test_focus_only_requires_schema_two_and_confirmed_player_identity(self):
+        with self.assertRaisesRegex(ValueError, "schema_version 2"):
+            classify_report(self._valid_report(schema_version=1), focus_only=True)
+        with self.assertRaisesRegex(ValueError, "focus_filter_applied=true"):
+            classify_report(self._valid_report(schema_version=2), focus_only=True)
+
+    def test_focus_only_classifies_only_exactly_flagged_focus_moves(self):
+        report = self._valid_report(
+            schema_version=2,
+            focus_filter_applied=True,
+            focus_player="Alex",
+        )
+        result = classify_report(report, focus_only=True, report_name="verified.json")
+        moves = result["games"][0]["moves"]
+        self.assertIn("classification", moves[0])
+        self.assertNotIn("classification", moves[1])
+        self.assertEqual(result["classification"]["classified_moves"], 1)
+        self.assertEqual(result["classification"]["focus_player"], "Alex")
+        self.assertEqual(result["classification"]["scope"], "focus_only")
+
+    def test_focus_only_rejects_report_without_exact_player_matches(self):
+        report = self._valid_report(
+            schema_version=2,
+            focus_filter_applied=True,
+            focus_player="Alex",
+        )
+        report["summary"]["focus_player_games_matched"] = 0
+        with self.assertRaisesRegex(ValueError, "no exact PGN player identity matches"):
+            classify_report(report, focus_only=True, report_name="no-match.json")
+
+    def test_report_validator_rejects_wrong_games_type_with_context(self):
+        report = self._valid_report()
+        report["games"] = True
+        with self.assertRaisesRegex(ValueError, "bad-report.json.*games.*bool"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_non_object_game(self):
+        report = self._valid_report()
+        report["games"] = [False]
+        with self.assertRaisesRegex(ValueError, "bad-report.json.*games\\[0\\].*bool"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_wrong_moves_type(self):
+        report = self._valid_report()
+        report["games"][0]["moves"] = True
+        with self.assertRaisesRegex(ValueError, "games\\[0\\]\\.moves.*bool"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_non_object_move(self):
+        report = self._valid_report()
+        report["games"][0]["moves"] = [None]
+        with self.assertRaisesRegex(ValueError, "games\\[0\\]\\.moves\\[0\\].*NoneType"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_non_object_configuration(self):
+        report = self._valid_report()
+        report["configuration"] = []
+        with self.assertRaisesRegex(ValueError, "configuration.*list"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_non_object_collapse(self):
+        report = self._valid_report()
+        report["games"][0]["collapse"] = []
+        with self.assertRaisesRegex(ValueError, "games\\[0\\]\\.collapse.*list"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_wrong_analysis_before_and_after_types(self):
+        for field in ("analysis_before", "analysis_after"):
+            report = self._valid_report()
+            report["games"][0]["moves"][0][field] = "not-an-object"
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ValueError, f"games\\[0\\]\\.moves\\[0\\]\\.{field}.*str"):
+                    validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_wrong_nested_stability_type(self):
+        report = self._valid_report()
+        report["games"][0]["moves"][0]["analysis_before"]["stability"] = []
+        with self.assertRaisesRegex(ValueError, "analysis_before\\.stability.*list"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_missing_schema_two_fields(self):
+        report = self._valid_report()
+        del report["configuration"]["focus_filter_applied"]
+        with self.assertRaisesRegex(ValueError, "configuration.focus_filter_applied"):
+            validate_report_structure(report, "bad-report.json")
+
+    def test_classifier_cli_empty_and_invalid_json_exit_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            empty_path = Path(directory) / "empty.json"
+            empty_path.write_text("", encoding="utf-8")
+            empty_run = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "classify_chess_regressions.py"), "--input", str(empty_path)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(empty_run.returncode, 2)
+            self.assertIn(str(empty_path), empty_run.stderr)
+            self.assertIn("file is empty", empty_run.stderr)
+            self.assertNotIn("Traceback", empty_run.stderr)
+
+            invalid_path = Path(directory) / "invalid.json"
+            invalid_path.write_text('{"schema_version": 2, "configuration": {}, "games": true}', encoding="utf-8")
+            invalid_run = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "classify_chess_regressions.py"), "--input", str(invalid_path)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(invalid_run.returncode, 2)
+            self.assertIn(str(invalid_path), invalid_run.stderr)
+            self.assertIn("games", invalid_run.stderr)
+            self.assertNotIn("Traceback", invalid_run.stderr)
+
+    def test_classifier_cli_focus_only_rejects_missing_identity_cleanly(self):
+        report = self._valid_report(schema_version=2)
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = Path(directory) / "unfocused.json"
+            input_path.write_text(json.dumps(report), encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "classify_chess_regressions.py"),
+                    "--input", str(input_path),
+                    "--focus-only",
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("focus_filter_applied=true", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":
