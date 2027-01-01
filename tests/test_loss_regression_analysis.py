@@ -980,6 +980,10 @@ class TestChessRegressionClassifier(unittest.TestCase):
             focus_player="Alex",
         )
         report["summary"]["focus_player_games_matched"] = 0
+        report["games"][0]["headers"] = {"White": "Alec", "Black": "Alexander"}
+        report["games"][0]["focus_player_side"] = None
+        report["games"][0]["moves"][0]["is_focus_player"] = False
+        report["games"][0]["moves"][1]["is_focus_player"] = False
         with self.assertRaisesRegex(ValueError, "no exact PGN player identity matches"):
             classify_report(report, focus_only=True, report_name="no-match.json")
 
