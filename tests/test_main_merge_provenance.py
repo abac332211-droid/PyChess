@@ -199,7 +199,7 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
             gh_path.chmod(0o755)
 
             git_path = bin_dir / "git"
-            git_path.write_text(f"#!/bin/sh\nprintf '%s\\n' '${{MERGE_SHA}'\n", encoding="utf-8")
+            git_path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{MERGE_SHA}'\n", encoding="utf-8")
             git_path.chmod(0o755)
 
             sleep_path = bin_dir / "sleep"
