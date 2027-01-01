@@ -597,8 +597,8 @@ def _write_markdown(report: dict[str, Any], path: Path) -> None:
         "",
         "## Critical move records",
         "",
-        "| Game | Ply | Side | Move | Best move | CP loss | Before → after | Classification |",
-        "|---|---:|---|---|---|---:|---|---|",
+        "| Game | Ply | Side | Move | Best move | CP loss | Measurement | Before → after | Classification |",
+        "|---|---:|---|---|---|---:|---|---|---|",
     ])
     critical_count = 0
     for game in report.get("games", []):
@@ -623,7 +623,8 @@ def _write_markdown(report: dict[str, Any], path: Path) -> None:
             rows.append(
                 f"| {game.get('game_id')} | {move.get('ply')} | {move.get('side')} | "
                 f"{move.get('played_move_uci')} | {move.get('best_move_uci') or '—'} | "
-                f"{loss} | {before_text} → {after_text} | {classification} |"
+                f"{loss} | {move.get('analysis_quality', {}).get('status')} | "
+                f"{before_text} → {after_text} | {classification} |"
             )
     if not critical_count:
         rows.append("| — | — | — | — | — | — | — | No CP loss over threshold |")
