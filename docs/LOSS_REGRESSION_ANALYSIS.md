@@ -71,7 +71,7 @@ The detector operates separately for each player's own turns and reports the ear
 
 1. **Advantage transitions:** a comparable centipawn evaluation moving from at least +100 CP before the move to 0 CP or worse is recorded as advantage_to_draw_or_worse; a move to -100 CP or worse is recorded as advantage_to_disadvantage.
 2. **Large isolated shocks / repeated major losses:** the existing 400 CP single-move severe threshold and repeated 100+ CP losses remain available.
-3. **Cumulative small losses:** by default, at least three moves within a four-turn window, each losing 20 to 99 CP, must total at least 120 CP and show at least a 50 CP net drop from the first pre-move score to the last post-move score. This catches repeated smaller mistakes without treating one small error as a collapse.
+3. **Cumulative small losses:** by default, at least two moves within a four-turn window, each losing 20 to 99 CP, must total at least 120 CP and show at least a 50 CP net drop from the first pre-move score to the last post-move score. This catches repeated smaller mistakes without treating one small error as a collapse.
 
 The cumulative settings can be changed with --collapse-cumulative-window, --collapse-cumulative-min-events, --collapse-cumulative-min-loss-cp, --collapse-cumulative-total-cp, and --collapse-cumulative-min-net-drop-cp. The 100/200/400 CP values remain the separate per-move review/major/severe thresholds.
 
