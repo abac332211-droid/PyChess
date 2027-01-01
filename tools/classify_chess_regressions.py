@@ -53,7 +53,18 @@ def classify_move(
     quality = move_record.get("analysis_quality") or {}
     evidence: list[dict[str, Any]] = []
 
-    if quality.get("status") in {"unstable", "incomparable"}:
+    if move_record.get("mate_transition") in {"delivered_checkmate", "stalemate", "terminal_draw"}:
+        return {
+            "category": "unknown",
+            "confidence": "low",
+            "evidence": [{
+                "kind": "terminal_transition",
+                "value": move_record.get("mate_transition"),
+            }],
+            "limitation": "A terminal result is recorded separately; it is not used as an unsupported cause label.",
+        }
+
+    if quality.get("status") == "unstable":
         return {
             "category": "search_depth_or_instability",
             "confidence": "low",
@@ -61,7 +72,18 @@ def classify_move(
                 "kind": "analysis_quality",
                 "details": quality,
             }],
-            "limitation": "The evaluation comparison is not sufficiently stable for a causal diagnosis.",
+            "limitation": "The repeated search moved beyond the configured score-drift limit.",
+        }
+
+    if quality.get("status") == "incomparable":
+        return {
+            "category": "unknown",
+            "confidence": "low",
+            "evidence": [{
+                "kind": "incomparable_analysis",
+                "details": quality,
+            }],
+            "limitation": "Different depths, terminal states, or score kinds prevent a fair centipawn diagnosis.",
         }
 
     if loss is None:
