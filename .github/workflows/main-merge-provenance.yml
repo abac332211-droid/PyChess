@@ -71,8 +71,8 @@ jobs:
             [.workflow_runs[]
               | select(.head_sha == $sha and .event == "pull_request")
             ] as $matching
-            | if any($matching[]; ((.run_number | type) != "number") or ((.run_attempt | type) != "number")) then
-                error("Matching Actions run is missing run_number or run_attempt.")
+            | if any($matching[]; ((.workflow_id | type) != "number") or ((.run_number | type) != "number") or ((.run_attempt | type) != "number")) then
+                error("Matching Actions run is missing workflow_id, run_number or run_attempt.")
               else
                 $matching
                 | sort_by([.run_number, .run_attempt])

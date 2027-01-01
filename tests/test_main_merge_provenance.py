@@ -321,6 +321,17 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
         fixture["runs"][0]["event"] = "push"
         self.assert_rejected(fixture, "No matching workflow run found for required workflow")
 
+    def test_rejects_matching_run_missing_workflow_id_instead_of_falling_back(self):
+        fixture = base_fixture()
+        older = run_record(1099, EDU_NAME, EDU_PATH, 1417)
+        newest = run_record(1101, EDU_NAME, EDU_PATH, 1418)
+        del newest["workflow_id"]
+        fixture["runs"] = [older, newest, fixture["runs"][1]]
+        self.assert_rejected(
+            fixture,
+            "Matching Actions run is missing workflow_id, run_number or run_attempt",
+        )
+
     def test_newest_owner_run_with_wrong_path_does_not_fall_back_to_older_success(self):
         fixture = base_fixture()
         older = run_record(1099, EDU_NAME, EDU_PATH, 1417)
