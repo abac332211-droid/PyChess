@@ -133,7 +133,7 @@ This first stage ends with a single-game analyzer and conservative classifier. C
 
 ## Checkpoint and failure behavior
 
-The analyzer, classifier, aggregator and proposal generator stage JSON/Markdown outputs through uniquely named temporary files in the destination directory, flush and sync completed contents, and then replace the destination. The proposal writer stages both outputs and attempts rollback if a later replacement fails. A two-file write is best-effort rollback, not a crash-proof multi-file transaction. A failed write before replacement leaves the prior destination untouched; temporary files are cleaned up where possible. This protects readers from partial individual files.
+The analyzer and classifier stage their JSON/Markdown outputs through uniquely named temporary files in the destination directory, flush and sync completed contents, and then replace each destination. Each individual file replacement is atomic on the same filesystem; writing the JSON and Markdown pair is not a single multi-file transaction. A failed replacement can leave the two outputs at different generations, so consumers should treat the JSON report as the primary machine-readable artifact and regenerate the Markdown summary when needed.
 
 Temporary-file uniqueness prevents concurrent writers from colliding on a shared `.tmp` filename; it does not serialize writes to the final destination. If two processes write the same output path, the last successful `os.replace` wins. There is no lock, merge, or ordering guarantee; callers needing deterministic ownership must use distinct output paths or coordinate externally.
 
