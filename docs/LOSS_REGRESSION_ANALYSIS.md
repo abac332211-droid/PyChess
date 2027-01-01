@@ -67,7 +67,15 @@ Initial thresholds are configurable:
 - 200 CP: major;
 - 400 CP: severe.
 
-The detector reports the first event in a repeated-loss pattern or a single severe evaluation shock. It operates per player color and includes evidence plies. It is a triage signal, not a causal diagnosis. The default collapse window is three turns by the same player and requires at least two qualifying losses.
+The detector operates separately for each player's own turns and reports the earliest supported deterioration point. It has three distinct paths:
+
+1. **Advantage transitions:** a comparable centipawn evaluation moving from at least +100 CP before the move to 0 CP or worse is recorded as advantage_to_draw_or_worse; a move to -100 CP or worse is recorded as advantage_to_disadvantage.
+2. **Large isolated shocks / repeated major losses:** the existing 400 CP single-move severe threshold and repeated 100+ CP losses remain available.
+3. **Cumulative small losses:** by default, at least three moves within a four-turn window, each losing 20 to 99 CP, must total at least 120 CP and show at least a 50 CP net drop from the first pre-move score to the last post-move score. This catches repeated smaller mistakes without treating one small error as a collapse.
+
+The cumulative settings can be changed with --collapse-cumulative-window, --collapse-cumulative-min-events, --collapse-cumulative-min-loss-cp, --collapse-cumulative-total-cp, and --collapse-cumulative-min-net-drop-cp. The 100/200/400 CP values remain the separate per-move review/major/severe thresholds.
+
+Confidence is calculated from the number of independent move records, the magnitude of accumulated CP loss, net deterioration, and analysis quality. An analysis marked unstable or incomparable is excluded from CP-collapse evidence. A single non-severe error followed by stable play does not meet the cumulative evidence count. A high confidence label is impossible unless every contributing evaluation passed the explicit deeper-search stability check and at least four decisions contributed. Confidence describes pattern evidence, not a causal engine-code diagnosis.
 
 ## Classification policy
 
@@ -97,7 +105,11 @@ Focused unit tests are in:
 
     python -m unittest tests.test_loss_regression_analysis
 
-The test suite uses a deterministic fake analysis engine. It does not launch Stockfish, run tournament games, or make any strength claim.
+The suite includes a small known-result PGN fixture at tests/data/loss_regression_reference.pgn: Fool's Mate (black checkmate win), Scholar's Mate (white checkmate win), and a threefold-repetition draw claim. The fixture is replayed for legality and result validation.
+
+A separate Stockfish cross-check is enabled only when a stockfish executable is present on PATH. It compares evaluations at depth 4 on two fixture-derived positions using one thread and a 16 MiB hash. It records/validates that both engines return usable scores; it deliberately does not require score equality and is not a strength test. In CI environments without Stockfish, that one test is explicitly skipped.
+
+The remaining unit tests use a deterministic fake analysis engine. No tournament games, SPRT, Elo, or strength claim are part of this stage.
 
 ## Not yet delivered by this stage
 
