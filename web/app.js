@@ -1680,6 +1680,8 @@ async function refreshGameStatus() {
     !Array.isArray(state.history)
   ) return false;
 
+  // Keep an already verified session playable during a redundant refresh.
+  // Initial or reset sessions remain locked because readiness starts false.
   updateBestMoveButton();
   updateUndoButton();
   const request = ++state.statusRequestId;
