@@ -77,6 +77,20 @@ The cumulative settings can be changed with --collapse-cumulative-window, --coll
 
 Confidence is calculated from the number of independent move records, the magnitude of accumulated CP loss, net deterioration, and analysis quality. An analysis marked unstable or incomparable is excluded from CP-collapse evidence. A single non-severe error followed by stable play does not meet the cumulative evidence count. A high confidence label is impossible unless every contributing evaluation passed the explicit deeper-search stability check and at least four decisions contributed. Confidence describes pattern evidence, not a causal engine-code diagnosis.
 
+For the conservative default, --stability-depth-offset is 0, so confidence is normally limited to medium. To permit high confidence, opt into a deeper verification pass (for example, --stability-depth-offset 2). Both the pre-move and post-move analyses for every evidence ply must then be marked stable.
+
+### Cases that remain unexplained
+
+Collapse detection and cause classification are separate outputs. The analyzer may identify a decline while the classifier still returns unknown. This is intentional. Examples that remain unknown or low-confidence include:
+
+- a CP loss without a forcing alternative, direct material loss, or recorded draw-claim evidence;
+- positional weaknesses such as king exposure, weak squares, bad plans, or poor endgame technique without a rule-backed tactical/material signal;
+- engine evaluation changes across different score kinds or different achieved depths;
+- tactical lines that are too short, illegal, incomplete, or unstable to establish the reason;
+- losses attributable to opponent strength, opening surprise, or practical clock/resource pressure when that information is absent from the PGN.
+
+The report keeps the FENs, played move, best PVs, scores, comparability status, and available board facts so a reviewer can inspect these unknown cases. It must not relabel them as a search, evaluation, or move-ordering defect without a separate reproducible position-level test.
+
 ## Classification policy
 
 The classifier currently emits a narrow label only when the report contains direct evidence:
@@ -105,7 +119,7 @@ Focused unit tests are in:
 
     python -m unittest tests.test_loss_regression_analysis
 
-The suite includes a small known-result PGN fixture at tests/data/loss_regression_reference.pgn: Fool's Mate (black checkmate win), Scholar's Mate (white checkmate win), and a threefold-repetition draw claim. The fixture is replayed for legality and result validation.
+The suite includes a small known-result PGN fixture at tests/data/loss_regression_reference.pgn: Fool's Mate (black checkmate win), Scholar's Mate (white checkmate win), and a threefold-repetition draw claim. These are canonical legal test sequences with deterministic rule outcomes, not archival tournament-game records. The fixture is replayed for legality and result validation and is also analyzed end-to-end by the bundled PyChess UCI engine at depth 2.
 
 A separate Stockfish cross-check is enabled only when a stockfish executable is present on PATH. It compares evaluations at depth 4 on two fixture-derived positions using one thread and a 16 MiB hash. It records/validates that both engines return usable scores; it deliberately does not require score equality and is not a strength test. In CI environments without Stockfish, that one test is explicitly skipped.
 
