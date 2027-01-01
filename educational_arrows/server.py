@@ -2464,56 +2464,57 @@ def game_status_payload(payload: dict) -> dict:
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
     if _game_context_enabled(payload):
-        if not isinstance(history, list):
-            raise GameSessionError("لا يمكن توثيق مباراة دون سجل نقلات كامل.")
-        fingerprint = _game_session_fingerprint(pos.to_fen(), start_fen, history)
-        client_id = _game_session_client_id(payload)
-        existing = _lookup_game_session(client_id)
-        status_hint = payload.get("gameStatus")
-        claim_record = payload.get("gameClaim")
+        with _GAME_SESSION_LOCK:
+            if not isinstance(history, list):
+                raise GameSessionError("لا يمكن توثيق مباراة دون سجل نقلات كامل.")
+            fingerprint = _game_session_fingerprint(pos.to_fen(), start_fen, history)
+            client_id = _game_session_client_id(payload)
+            existing = _lookup_game_session(client_id)
+            status_hint = payload.get("gameStatus")
+            claim_record = payload.get("gameClaim")
 
-        if existing is not None:
-            if existing["fingerprint"] != fingerprint:
-                raise GameSessionError(
-                    "الوضعية أو سجل النقلات لا يطابق آخر حالة سجّلها الخادم؛ "
-                    "استخدم التراجع أو ابدأ مباراة جديدة صراحةً."
-                )
-            if existing["status"] is not None and claim_record is None:
-                if status_hint not in (None, existing["status"]):
-                    raise GameSessionError("لا يمكن تغيير نتيجة مباراة نهائية من العميل.")
-                status, normalized_claim = _resolve_game_outcome(
-                    pos, status_hint=existing["status"], claim_record=existing["claim"]
-                )
+            if existing is not None:
+                if existing["fingerprint"] != fingerprint:
+                    raise GameSessionError(
+                        "الوضعية أو سجل النقلات لا يطابق آخر حالة سجّلها الخادم؛ "
+                        "استخدم التراجع أو ابدأ مباراة جديدة صراحةً."
+                    )
+                if existing["status"] is not None and claim_record is None:
+                    if status_hint not in (None, existing["status"]):
+                        raise GameSessionError("لا يمكن تغيير نتيجة مباراة نهائية من العميل.")
+                    status, normalized_claim = _resolve_game_outcome(
+                        pos, status_hint=existing["status"], claim_record=existing["claim"]
+                    )
+                else:
+                    status, normalized_claim = _resolve_game_outcome(
+                        pos, status_hint=status_hint, claim_record=claim_record
+                    )
+                    if status != existing["status"] or normalized_claim != existing["claim"]:
+                        raise GameSessionError("لا يمكن إنشاء أو محو مطالبة تعادل عبر فحص الحالة.")
             else:
+                if claim_record is not None or status_hint in (
+                    "threefold_repetition", "threefold_claim", "fifty_moves", "fifty_moves_claim",
+                    "draw_claimed_by_engine",
+                ):
+                    raise GameSessionError(
+                        "لا يمكن استعادة مطالبة تعادل نهائية من بيانات العميل وحدها؛ يلزم سجل جلسة موثوق."
+                    )
                 status, normalized_claim = _resolve_game_outcome(
-                    pos, status_hint=status_hint, claim_record=claim_record
+                    pos, status_hint=status_hint, claim_record=None
                 )
-                if status != existing["status"] or normalized_claim != existing["claim"]:
-                    raise GameSessionError("لا يمكن إنشاء أو محو مطالبة تعادل عبر فحص الحالة.")
-        else:
-            if claim_record is not None or status_hint in (
-                "threefold_repetition", "threefold_claim", "fifty_moves", "fifty_moves_claim",
-                "draw_claimed_by_engine",
-            ):
-                raise GameSessionError(
-                    "لا يمكن استعادة مطالبة تعادل نهائية من بيانات العميل وحدها؛ يلزم سجل جلسة موثوق."
-                )
-            status, normalized_claim = _resolve_game_outcome(
-                pos, status_hint=status_hint, claim_record=None
-            )
 
-        _remember_game_session(
-            payload, pos.to_fen(), start_fen, history, status, normalized_claim
-        )
-        return {
-            "fen": pos.to_fen(),
-            "startFen": start_fen,
-            "history": history,
-            "moves": history,
-            "status": status,
-            "gameClaim": normalized_claim,
-            "claimOptions": pos.draw_claim_options() if status is None else [],
-        }
+            _remember_game_session(
+                payload, pos.to_fen(), start_fen, history, status, normalized_claim
+            )
+            return {
+                "fen": pos.to_fen(),
+                "startFen": start_fen,
+                "history": history,
+                "moves": history,
+                "status": status,
+                "gameClaim": normalized_claim,
+                "claimOptions": pos.draw_claim_options() if status is None else [],
+            }
 
     return {
         "fen": pos.to_fen(),
