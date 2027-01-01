@@ -259,7 +259,7 @@ def _validate_score_record(
 ) -> None:
     record = _require_dict(score, report_name, field_path)
     kind = record.get("kind")
-    if kind not in {"cp", "mate", "terminal", "unknown"}:
+    if not isinstance(kind, str) or kind not in {"cp", "mate", "terminal", "unknown"}:
         raise ValueError(
             f"report {report_name!r}: {field_path}.kind has unsupported value {kind!r}"
         )
@@ -272,13 +272,16 @@ def _validate_score_record(
         if not isinstance(value, int) or isinstance(value, bool):
             raise _report_error(report_name, f"{field_path}.value", "an integer", value)
     elif kind == "terminal":
-        if record.get("terminal_status") not in {"checkmate", "stalemate", "draw"}:
+        if not isinstance(record.get("terminal_status"), str) or record["terminal_status"] not in {"checkmate", "stalemate", "draw"}:
             raise ValueError(
                 f"report {report_name!r}: {field_path}.terminal_status is invalid"
             )
-        if record.get("winner") not in {None, "white", "black"}:
+        if record.get("winner") is not None and record.get("winner") not in ("white", "black"):
             raise ValueError(f"report {report_name!r}: {field_path}.winner is invalid")
-    if "perspective" in record and record["perspective"] not in {"white", "black"}:
+    if "perspective" in record and (
+        not isinstance(record["perspective"], str)
+        or record["perspective"] not in {"white", "black"}
+    ):
         raise ValueError(
             f"report {report_name!r}: {field_path}.perspective must be 'white' or 'black'"
         )
@@ -352,7 +355,9 @@ def _validate_move_facts(
     for key in ("captured_piece_type", "promotion"):
         value = facts.get(key)
         allowed = piece_types if key == "captured_piece_type" else {"KNIGHT", "BISHOP", "ROOK", "QUEEN"}
-        if key in facts and value is not None and value not in allowed:
+        if key in facts and value is not None and (
+            not isinstance(value, str) or value not in allowed
+        ):
             raise ValueError(f"report {report_name!r}: {field_path}.{key} has invalid value {value!r}")
 
 
@@ -480,7 +485,9 @@ def validate_report_structure(
         if schema_version >= 2 and "focus_player_side" not in game:
             raise ValueError(f"report {report_name!r}: missing required field {game_path}.focus_player_side")
         focus_side = game.get("focus_player_side")
-        if schema_version >= 2 and focus_side not in {None, "white", "black"}:
+        if schema_version >= 2 and focus_side is not None and (
+            not isinstance(focus_side, str) or focus_side not in {"white", "black"}
+        ):
             raise ValueError(
                 f"report {report_name!r}: {game_path}.focus_player_side must be white, black, or null"
             )
@@ -568,7 +575,7 @@ def validate_report_structure(
                     raise _report_error(report_name, f"{move_path}.is_focus_player", "a boolean or null", flag)
             if schema_version >= 2:
                 side = move.get("side")
-                if side not in {"white", "black"}:
+                if not isinstance(side, str) or side not in {"white", "black"}:
                     raise ValueError(
                         f"report {report_name!r}: {move_path}.side must be white or black"
                     )
