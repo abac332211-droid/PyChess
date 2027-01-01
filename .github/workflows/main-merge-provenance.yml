@@ -70,10 +70,15 @@ jobs:
           run_ids="$(jq -r --arg sha "$pr_head_sha" '
             [.workflow_runs[]
               | select(.head_sha == $sha and .event == "pull_request")
-]
-            | sort_by(.run_started_at // .created_at // "")
-            | reverse
-            | .[].id
+            ] as $matching
+            | if any($matching[]; ((.run_number | type) != "number") or ((.run_attempt | type) != "number")) then
+                error("Matching Actions run is missing run_number or run_attempt.")
+              else
+                $matching
+                | sort_by([.run_number, .run_attempt])
+                | reverse
+                | .[].id
+              end
           ' <<< "$workflow_runs")"
           [[ -n "$run_ids" ]] || {
             echo "::error::No pull_request workflow runs found for tested SHA $pr_head_sha."
@@ -84,10 +89,13 @@ jobs:
           # This prevents an older successful run from masking a newer run where
           # the required job is missing, renamed, failed, or still in progress.
           declare -A expected_workflows=()
+          declare -A expected_workflow_paths=()
           expected_workflows["Validate Python 3.11"]="educational-arrows-mvp"
           expected_workflows["Validate Python 3.12"]="educational-arrows-mvp"
           expected_workflows["Browser integration and evidence (Python 3.12)"]="educational-arrows-mvp"
           expected_workflows["Build PyChess APK and test on Android emulator"]="Android APK and emulator validation"
+          expected_workflow_paths["educational-arrows-mvp"]=".github/workflows/educational-arrows-mvp.yml"
+          expected_workflow_paths["Android APK and emulator validation"]=".github/workflows/android-apk.yml"
 
           declare -A selected_jobs=()
           declare -A selected_run_ids=()
@@ -105,13 +113,15 @@ jobs:
             "Build PyChess APK and test on Android emulator"
           do
             expected_workflow="${expected_workflows[$required]}"
+            expected_workflow_path="${expected_workflow_paths[$expected_workflow]}"
             if [[ -z "${selected_workflow_run_ids[$expected_workflow]+present}" ]]; then
               selected_run=""
               while IFS= read -r run_id; do
                 [[ -n "$run_id" ]] || continue
                 run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .event == "pull_request")' <<< "$workflow_runs")"
                 run_name="$(jq -r '.name // ""' <<< "$run_record")"
-                if [[ "$run_name" == "$expected_workflow" ]]; then
+                run_path="$(jq -r '.path // ""' <<< "$run_record")"
+                if [[ "$run_name" == "$expected_workflow" && "$run_path" == "$expected_workflow_path" ]]; then
                   selected_run="$run_record"
                   selected_workflow_run_ids["$expected_workflow"]="$run_id"
                   selected_workflow_status["$expected_workflow"]="$(jq -r '.status // ""' <<< "$run_record")"
@@ -192,7 +202,13 @@ jobs:
             )
           ' <<< "$files_json")"
 
-          instrumentation="$(jq -r '[.steps[] | select(.name == "Run instrumentation test on Android emulator")][0].conclusion // ""' <<< "$android_job")"
+          instrumentation_steps="$(jq -c '[.steps[] | select(.name == "Run instrumentation test on Android emulator")]' <<< "$android_job")"
+          instrumentation_step_count="$(jq 'length' <<< "$instrumentation_steps")"
+          [[ "$instrumentation_step_count" -eq 1 ]] || {
+            echo "::error::Expected exactly one Android instrumentation step, found $instrumentation_step_count."
+            exit 1
+          }
+          instrumentation="$(jq -r '.[0].conclusion // ""' <<< "$instrumentation_steps")"
 
           if [[ "$docs_only" == "true" ]]; then
             [[ "$instrumentation" == "skipped" || "$instrumentation" == "success" ]] || {
