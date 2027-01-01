@@ -2698,14 +2698,29 @@ def main():
                 "game_analysis_enabled_again": page.locator("#best-move-button").is_enabled(),
                 "duplicate_undo_rejected": True,
             }
+            client_id_before_reload = page.evaluate(
+                "() => localStorage.getItem('pychess.client-id.v1')"
+            )
+            assert client_id_before_reload, "Verified play session must have a persistent client identity"
             page.reload(wait_until="networkidle")
+            client_id_after_reload = page.evaluate(
+                "() => localStorage.getItem('pychess.client-id.v1')"
+            )
+            assert client_id_after_reload == client_id_before_reload, {
+                "client_id_before_reload": client_id_before_reload,
+                "client_id_after_reload": client_id_after_reload,
+            }
             page.wait_for_function(
                 "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
                 "return s.history.length === 8 && s.gameClaim === null && s.gameStatus === null && " +
                 "s.gameStatusReady && s.claimOptions.some(option => option.claim === 'threefold_repetition'); }",
                 timeout=30000,
             )
-            evidence["undo_claim_state_survives_reload"] = True
+            evidence["undo_claim_state_survives_reload"] = {
+                "client_identity_preserved": True,
+                "status_revalidated": True,
+                "claim_options_recomputed": True,
+            }
 
             # A fifty-move claim can be made by announcing the legal non-zeroing
             # move which will reach the 100-ply halfmove clock.
