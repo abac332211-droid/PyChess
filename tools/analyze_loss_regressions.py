@@ -838,8 +838,8 @@ def _write_markdown(report: dict[str, Any], path: Path) -> None:
         "",
         "## First collapse candidates",
         "",
-        "| Game | Side | First deterioration ply | Pattern | Confidence |",
-        "|---|---|---:|---|---|",
+        "| Game | Side | First deterioration ply | End ply | Pattern | Evidence | Confidence | Score |",
+        "|---|---|---:|---:|---|---:|---|---:|",
     ]
     collapse_count = 0
     for game in report.get("games", []):
@@ -849,8 +849,9 @@ def _write_markdown(report: dict[str, Any], path: Path) -> None:
                 collapse_count += 1
                 rows.append(
                     f"| {game.get('game_id')} | {side} | "
-                    f"{item.get('first_deterioration_ply')} | "
-                    f"{item.get('kind')} | {item.get('confidence')} |"
+                    f"{item.get('first_deterioration_ply')} | {item.get('end_ply')} | "
+                    f"{item.get('kind')} | {item.get('evidence_count')} | "
+                    f"{item.get('confidence')} | {item.get('confidence_score')} |"
                 )
     if not collapse_count:
         rows.append("| — | — | — | No configured pattern found | — |")
