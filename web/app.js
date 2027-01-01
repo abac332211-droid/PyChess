@@ -2070,6 +2070,7 @@ if (new URLSearchParams(window.location.search).get("test") === "1") {
       state.gameStartFen = startFen;
       state.history = history.slice();
       CLIENT_ID = createClientToken();
+      try { localStorage.setItem("pychess.client-id.v1", CLIENT_ID); } catch (_) {}
       state.gameStatus = null;
       state.gameStatusReady = false;
       state.gameClaim = null;
