@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -52,8 +54,32 @@ def classify_move(
     loss = move_record.get("cp_loss")
     quality = move_record.get("analysis_quality") or {}
     evidence: list[dict[str, Any]] = []
+    mate_transition = move_record.get("mate_transition")
 
-    if move_record.get("mate_transition") in {"delivered_checkmate", "stalemate", "terminal_draw"}:
+    if mate_transition in {
+        "winning_mate_to_losing_mate",
+        "winning_mate_no_longer_proven",
+        "winning_mate_lost_or_changed",
+        "allowed_forced_mate",
+        "mate_distance_worsened",
+    }:
+        return {
+            "category": "unknown",
+            "confidence": "low",
+            "evidence": [{
+                "kind": "non_centipawn_mate_transition",
+                "transition": mate_transition,
+                "score_before": move_record.get("score_before"),
+                "score_after": move_record.get("score_after"),
+                "reported_cp_loss": loss,
+            }],
+            "limitation": (
+                "Mate transitions are not converted to centipawn loss or assigned "
+                "a tactical/search-code cause without independent CP and PV evidence."
+            ),
+        }
+
+    if mate_transition in {"delivered_checkmate", "stalemate", "terminal_draw"}:
         return {
             "category": "unknown",
             "confidence": "low",
@@ -198,51 +224,351 @@ def classify_move(
     }
 
 
-def classify_report(report: dict[str, Any]) -> dict[str, Any]:
-    """Return a separately classified copy; preserve the analyzer's raw report."""
+SUPPORTED_REPORT_SCHEMA_VERSIONS = {1, 2}
+
+
+def _report_error(report_name: str, field_path: str, expected: str, value: Any) -> ValueError:
+    return ValueError(
+        f"report {report_name!r}: {field_path} must be {expected}; "
+        f"got {type(value).__name__}"
+    )
+
+
+def _require_dict(value: Any, report_name: str, field_path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _report_error(report_name, field_path, "an object (dict)", value)
+    return value
+
+
+def _require_list(value: Any, report_name: str, field_path: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise _report_error(report_name, field_path, "an array (list)", value)
+    return value
+
+
+def _require_nonnegative_int(value: Any, report_name: str, field_path: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise _report_error(report_name, field_path, "a non-negative integer", value)
+    return value
+
+
+def _validate_analysis_record(
+    analysis: dict[str, Any],
+    report_name: str,
+    field_path: str,
+) -> None:
+    if "score" in analysis:
+        _require_dict(analysis["score"], report_name, f"{field_path}.score")
+    if "stability" in analysis:
+        _require_dict(analysis["stability"], report_name, f"{field_path}.stability")
+    if "lines" in analysis:
+        lines = _require_list(analysis["lines"], report_name, f"{field_path}.lines")
+        for line_index, line in enumerate(lines):
+            _require_dict(line, report_name, f"{field_path}.lines[{line_index}]")
+    if "claimable_draws" in analysis:
+        claims = _require_list(
+            analysis["claimable_draws"], report_name, f"{field_path}.claimable_draws"
+        )
+        for claim_index, claim in enumerate(claims):
+            if not isinstance(claim, str):
+                raise _report_error(
+                    report_name,
+                    f"{field_path}.claimable_draws[{claim_index}]",
+                    "a string",
+                    claim,
+                )
+    if "terminal" in analysis and not isinstance(analysis["terminal"], bool):
+        raise _report_error(report_name, f"{field_path}.terminal", "a boolean", analysis["terminal"])
+    if "depth" in analysis and analysis["depth"] is not None:
+        _require_nonnegative_int(analysis["depth"], report_name, f"{field_path}.depth")
+
+
+def validate_report_structure(
+    report: Any,
+    report_name: str = "<memory>",
+) -> dict[str, Any]:
+    """Validate the analyzer JSON contract before any report field is consumed."""
+    root = _require_dict(report, report_name, "$")
+    if "schema_version" not in root:
+        raise ValueError(f"report {report_name!r}: missing required field schema_version")
+    schema_version = root["schema_version"]
+    if (
+        not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version not in SUPPORTED_REPORT_SCHEMA_VERSIONS
+    ):
+        raise _report_error(
+            report_name,
+            "schema_version",
+            f"one of {sorted(SUPPORTED_REPORT_SCHEMA_VERSIONS)}",
+            schema_version,
+        )
+
+    if "games" not in root:
+        raise ValueError(f"report {report_name!r}: missing required field games")
+    games = _require_list(root["games"], report_name, "games")
+
+    if "configuration" not in root:
+        raise ValueError(f"report {report_name!r}: missing required field configuration")
+    configuration = _require_dict(root["configuration"], report_name, "configuration")
+
+    if "thresholds" in configuration:
+        thresholds = _require_dict(
+            configuration["thresholds"], report_name, "configuration.thresholds"
+        )
+        for key in ("review", "major", "severe"):
+            if key in thresholds:
+                value = _require_nonnegative_int(
+                    thresholds[key], report_name, f"configuration.thresholds.{key}"
+                )
+                if value == 0:
+                    raise ValueError(
+                        f"report {report_name!r}: configuration.thresholds.{key} must be positive"
+                    )
+
+    if schema_version >= 2:
+        for field in ("focus_player", "focus_filter_applied", "focus_match_policy"):
+            if field not in configuration:
+                raise ValueError(
+                    f"report {report_name!r}: missing required field configuration.{field}"
+                )
+        focus_player = configuration["focus_player"]
+        focus_applied = configuration["focus_filter_applied"]
+        if focus_player is not None and (
+            not isinstance(focus_player, str) or not focus_player.strip()
+        ):
+            raise _report_error(
+                report_name, "configuration.focus_player", "a non-empty string or null", focus_player
+            )
+        if not isinstance(focus_applied, bool):
+            raise _report_error(
+                report_name, "configuration.focus_filter_applied", "a boolean", focus_applied
+            )
+        if focus_applied and not isinstance(focus_player, str):
+            raise ValueError(
+                f"report {report_name!r}: configuration.focus_player must identify a player "
+                "when focus_filter_applied is true"
+            )
+        if not focus_applied and focus_player is not None:
+            raise ValueError(
+                f"report {report_name!r}: configuration.focus_player must be null "
+                "when focus_filter_applied is false"
+            )
+        if configuration["focus_match_policy"] != "trimmed_casefold_exact":
+            raise ValueError(
+                f"report {report_name!r}: unsupported configuration.focus_match_policy"
+            )
+
+    summary = root.get("summary")
+    if summary is not None:
+        summary = _require_dict(summary, report_name, "summary")
+    if schema_version >= 2:
+        if summary is None or "focus_player_games_matched" not in summary:
+            raise ValueError(
+                f"report {report_name!r}: missing required field summary.focus_player_games_matched"
+            )
+        _require_nonnegative_int(
+            summary["focus_player_games_matched"],
+            report_name,
+            "summary.focus_player_games_matched",
+        )
+
+    for top_field in ("input", "engine"):
+        if top_field in root:
+            _require_dict(root[top_field], report_name, top_field)
+    if "errors" in root:
+        _require_list(root["errors"], report_name, "errors")
+
+    for game_index, game_value in enumerate(games):
+        game_path = f"games[{game_index}]"
+        game = _require_dict(game_value, report_name, game_path)
+        if "moves" not in game:
+            raise ValueError(f"report {report_name!r}: missing required field {game_path}.moves")
+        moves = _require_list(game["moves"], report_name, f"{game_path}.moves")
+
+        if "headers" in game:
+            _require_dict(game["headers"], report_name, f"{game_path}.headers")
+        if "parse_errors" in game:
+            _require_list(game["parse_errors"], report_name, f"{game_path}.parse_errors")
+        if "collapse" in game:
+            collapse = _require_dict(game["collapse"], report_name, f"{game_path}.collapse")
+            for side, collapse_record in collapse.items():
+                side_path = f"{game_path}.collapse.{side}"
+                record = _require_dict(collapse_record, report_name, side_path)
+                if "detected" in record and not isinstance(record["detected"], bool):
+                    raise _report_error(report_name, f"{side_path}.detected", "a boolean", record["detected"])
+                if "evidence_plies" in record:
+                    plies = _require_list(record["evidence_plies"], report_name, f"{side_path}.evidence_plies")
+                    for ply_index, ply in enumerate(plies):
+                        _require_nonnegative_int(ply, report_name, f"{side_path}.evidence_plies[{ply_index}]")
+                if "confidence_factors" in record:
+                    _require_dict(record["confidence_factors"], report_name, f"{side_path}.confidence_factors")
+                if "additional_candidates" in record:
+                    candidates = _require_list(record["additional_candidates"], report_name, f"{side_path}.additional_candidates")
+                    for candidate_index, candidate in enumerate(candidates):
+                        _require_dict(candidate, report_name, f"{side_path}.additional_candidates[{candidate_index}]")
+
+        for move_index, move_value in enumerate(moves):
+            move_path = f"{game_path}.moves[{move_index}]"
+            move = _require_dict(move_value, report_name, move_path)
+            for field in ("analysis_before", "analysis_after"):
+                if schema_version >= 2 and field not in move:
+                    raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
+                if field in move:
+                    analysis = _require_dict(move[field], report_name, f"{move_path}.{field}")
+                    _validate_analysis_record(analysis, report_name, f"{move_path}.{field}")
+            for field in ("analysis_quality", "score_before", "score_after"):
+                if schema_version >= 2 and field not in move:
+                    raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
+                if field in move:
+                    _require_dict(move[field], report_name, f"{move_path}.{field}")
+
+            if "is_focus_player" in move:
+                flag = move["is_focus_player"]
+                if flag is not None and not isinstance(flag, bool):
+                    raise _report_error(report_name, f"{move_path}.is_focus_player", "a boolean or null", flag)
+            if schema_version >= 2:
+                if "is_focus_player" not in move:
+                    raise ValueError(f"report {report_name!r}: missing required field {move_path}.is_focus_player")
+                if configuration["focus_filter_applied"] and not isinstance(move["is_focus_player"], bool):
+                    raise ValueError(
+                        f"report {report_name!r}: {move_path}.is_focus_player must be a boolean "
+                        "when a focus filter was applied"
+                    )
+                if not configuration["focus_filter_applied"] and move["is_focus_player"] is not None:
+                    raise ValueError(
+                        f"report {report_name!r}: {move_path}.is_focus_player must be null "
+                        "when no focus filter was applied"
+                    )
+    return root
+
+
+def classify_report(
+    report: dict[str, Any],
+    *,
+    focus_only: bool = False,
+    report_name: str = "<memory>",
+) -> dict[str, Any]:
+    """Return a validated, separately classified copy; preserve raw move fields."""
+    validate_report_structure(report, report_name)
+    configuration = report["configuration"]
+    if focus_only:
+        if report["schema_version"] < 2:
+            raise ValueError(
+                f"report {report_name!r}: --focus-only requires schema_version 2 "
+                "with verified player identity metadata"
+            )
+        if configuration["focus_filter_applied"] is not True or not configuration.get("focus_player"):
+            raise ValueError(
+                f"report {report_name!r}: --focus-only requires a confirmed configuration.focus_player "
+                "and focus_filter_applied=true"
+            )
+        if report["summary"]["focus_player_games_matched"] < 1:
+            raise ValueError(
+                f"report {report_name!r}: --focus-only found no exact PGN player identity matches"
+            )
+
     result = copy.deepcopy(report)
     totals: dict[str, int] = {}
-    for game in result.get("games", []):
-        for move in game.get("moves", []):
+    focus_moves = 0
+    for game_index, game in enumerate(result["games"]):
+        for move_index, move in enumerate(game["moves"]):
+            if focus_only:
+                if move["is_focus_player"] is not True:
+                    continue
+                focus_moves += 1
             classification = classify_move(move)
             move["classification"] = classification
             category = classification["category"]
             totals[category] = totals.get(category, 0) + 1
+
+    if focus_only and focus_moves == 0:
+        raise ValueError(
+            f"report {report_name!r}: --focus-only found no moves explicitly marked "
+            "for the verified focus player"
+        )
+
     result["classification"] = {
         "schema_version": 1,
         "method": "evidence-first-conservative-v1",
+        "scope": "focus_only" if focus_only else "all_moves",
+        "focus_player": configuration.get("focus_player") if focus_only else None,
         "category_counts": dict(sorted(totals.items())),
+        "classified_moves": sum(totals.values()),
         "causal_claim_policy": "unknown unless recorded move/PV/material evidence supports a narrow label",
     }
     return result
 
 
-def _atomic_write_json(data: dict[str, Any], path: Path) -> None:
+def _write_atomic_text(content: str, path: Path) -> None:
+    """Atomically replace one file; concurrent writers are last-replace-wins."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    temporary: Path | None = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=str(path.parent),
+        )
+        temporary = Path(temporary_name)
+        try:
+            stream = os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+        except Exception:
+            os.close(descriptor)
+            raise
+        with stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _atomic_write_json(data: dict[str, Any], path: Path) -> None:
+    content = json.dumps(
+        data, ensure_ascii=False, indent=2, sort_keys=True
+    ) + "\n"
+    _write_atomic_text(content, path)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path, help="Raw analyzer JSON report")
     parser.add_argument("--output", type=Path, help="Classified JSON path (defaults beside input)")
+    parser.add_argument(
+        "--focus-only",
+        action="store_true",
+        help="Classify only moves with verified exact focus-player identity metadata",
+    )
     args = parser.parse_args()
 
     if not args.input.is_file():
         parser.error(f"input report does not exist: {args.input}")
     try:
-        raw = json.loads(args.input.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or not isinstance(raw.get("games"), list):
-            raise ValueError("input is not a supported loss-regression report")
-        classified = classify_report(raw)
+        raw_text = args.input.read_text(encoding="utf-8")
+        if not raw_text.strip():
+            raise ValueError(f"report {str(args.input)!r}: file is empty")
+        try:
+            raw = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"report {str(args.input)!r}: invalid JSON at line {exc.lineno}, "
+                f"column {exc.colno}: {exc.msg}"
+            ) from None
+        classified = classify_report(
+            raw,
+            focus_only=args.focus_only,
+            report_name=str(args.input),
+        )
         output = args.output or args.input.with_name(args.input.stem + ".classified.json")
         _atomic_write_json(classified, output)
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
+    except (OSError, UnicodeError, ValueError) as exc:
         parser.exit(2, f"classification failed: {exc}\n")
 
     print(json.dumps({
