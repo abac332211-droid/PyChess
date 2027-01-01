@@ -204,7 +204,7 @@ class TestAggregationHardening(unittest.TestCase):
             _make_move(13, "white", MIDDLEGAME_WHITE_FEN, "a2a3", "d3d4", -50, severity="review", category="missed_tactic"),
             _make_move(15, "white", MIDDLEGAME_WHITE_FEN, "h2h3", "d3d4", True, severity="review", category="missed_tactic"),
             _make_move(17, "white", MIDDLEGAME_WHITE_FEN, "b2b3", "d3d4", 10**400, severity="review", category="missed_tactic"),
-            _make_move(19, "white", MIDDLEGAME_WHITE_FEN, "c2c3", "d3d4", None, severity="review", category="missed_tactic"),
+            _make_move(19, "white", MIDDLEGAME_WHITE_FEN, "g2g3", "d3d4", None, severity="review", category="missed_tactic"),
         ]
         agg = aggregate_reports([{"games": [_make_game("g-types", moves)]}])
         dq = agg["raw_metrics"]["data_quality"]
