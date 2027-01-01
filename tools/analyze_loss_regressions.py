@@ -1000,6 +1000,7 @@ def _analyze_one_game(
         "event": headers.get("Event"),
         "white": headers.get("White"),
         "black": headers.get("Black"),
+        "focus_player_side": None,
         "start_fen": game.board().fen(en_passant="fen"),
         "status": "running",
         "parse_errors": [str(error) for error in game.errors],
