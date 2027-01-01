@@ -67,7 +67,7 @@ def _args(**overrides):
         "collapse_window": 3,
         "collapse_min_events": 2,
         "collapse_cumulative_window": 4,
-        "collapse_cumulative_min_events": 3,
+        "collapse_cumulative_min_events": 2,
         "collapse_cumulative_min_loss_cp": 20,
         "collapse_cumulative_total_cp": 120,
         "collapse_cumulative_min_net_drop_cp": 50,
@@ -216,6 +216,20 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertEqual(result["evidence_plies"], [1, 3])
 
 
+    def test_two_small_losses_can_accumulate_into_progressive_collapse(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        moves = [
+            _collapse_move(1, white, 60, before_cp=400, after_cp=340),
+            _collapse_move(3, white, 70, before_cp=320, after_cp=250),
+        ]
+        result = detect_collapse(moves, chess.WHITE)
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["kind"], "progressive")
+        self.assertEqual(result["trigger"], "cumulative_subthreshold_losses")
+        self.assertEqual(result["evidence_plies"], [1, 3])
+        self.assertEqual(result["cp_loss_sum"], 130)
+        self.assertEqual(result["net_position_drop_cp"], 150)
+
     def test_cumulative_subthreshold_losses_detect_progressive_collapse(self):
         white = chess.COLOR_NAMES[chess.WHITE]
         black = chess.COLOR_NAMES[chess.BLACK]
@@ -266,7 +280,7 @@ class TestLossRegressionAnalysis(unittest.TestCase):
     def test_one_error_followed_by_stability_is_not_progressive_collapse(self):
         white = chess.COLOR_NAMES[chess.WHITE]
         moves = [
-            _collapse_move(1, white, 85, before_cp=250, after_cp=165),
+            _collapse_move(1, white, 180, before_cp=250, after_cp=70),
             _collapse_move(3, white, 0, before_cp=170, after_cp=175),
             _collapse_move(5, white, 0, before_cp=175, after_cp=180),
             _collapse_move(7, white, 0, before_cp=180, after_cp=180),
