@@ -1151,7 +1151,10 @@ def aggregate_reports(
                 # must never be able to override the paired score records.
                 expected_loss = derived_scores["cp_loss"]
                 raw_loss = move.get("cp_loss")
-                loss = None
+                # Derived CP values are recomputed from score_before/after.
+                # Keep the recomputed value for classification/statistics while
+                # separately counting a missing, malformed or spoofed field.
+                loss = expected_loss
                 if expected_loss is not None:
                     if raw_loss is None:
                         missing_cp_loss_count += 1
@@ -1175,11 +1178,14 @@ def aggregate_reports(
                         ):
                             invalid_cp_loss_count += 1
                             score_metadata_mismatches += 1
-                        else:
-                            loss = expected_loss
                 elif raw_loss is not None:
                     invalid_cp_loss_count += 1
                     score_metadata_mismatches += 1
+
+                raw_mate_transition = move.get("mate_transition")
+                if raw_mate_transition is not None and not isinstance(raw_mate_transition, str):
+                    malformed_moves_skipped += 1
+                    continue
 
                 for key in ("score_delta_cp", "score_transition", "mate_transition"):
                     expected_value = derived_scores[key]
