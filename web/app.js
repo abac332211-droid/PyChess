@@ -1680,7 +1680,6 @@ async function refreshGameStatus() {
     !Array.isArray(state.history)
   ) return false;
 
-  state.gameStatusReady = false;
   updateBestMoveButton();
   updateUndoButton();
   const request = ++state.statusRequestId;
