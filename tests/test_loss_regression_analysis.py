@@ -837,6 +837,7 @@ class TestChessRegressionClassifier(unittest.TestCase):
             "errors": [],
             "games": [{
                 "game_id": "g1",
+                "status": "completed",
                 "headers": {"White": focus_player or "White", "Black": "Black"},
                 "focus_player_side": "white" if focus_filter_applied else None,
                 "moves": moves,
