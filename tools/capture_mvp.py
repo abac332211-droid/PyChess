@@ -2200,6 +2200,9 @@ def main():
                 target_box["y"] + target_box["height"] / 2,
             )
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('كش مات')", timeout=15000)
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "checkmate" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#game-result-overlay .game-result-title").inner_text() == "كش مات"
             assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
             assert page.locator("#busy").is_hidden()
@@ -2225,6 +2228,23 @@ def main():
             reloaded_final_ply = page.locator("#game-moves li").last.inner_text()
             assert reloaded_final_ply == "1. g6g7", reloaded_final_ply
             assert "…" not in reloaded_final_ply
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "checkmate" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#best-move-button").is_disabled()
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__terminalAnalysisProbe = {originalFetch, requests: 0};
+              window.fetch = (...args) => {
+                const input = args[0];
+                const url = new URL(typeof input === "string" ? input : input.url, location.href);
+                if (url.pathname === "/api/best-move") window.__terminalAnalysisProbe.requests += 1;
+                return originalFetch(...args);
+              };
+            }""")
+            direct_search = page.evaluate("() => window.__PYCHESS_TEST__.analyzeBestMove()")
+            assert direct_search is False, direct_search
+            assert page.evaluate("() => window.__terminalAnalysisProbe.requests") == 0
+            page.evaluate("() => { window.fetch = window.__terminalAnalysisProbe.originalFetch; }")
             evidence["checkmate_terminal_state_survives_reload"] = {
                 "status": page.evaluate("() => window.__PYCHESS_TEST__.snapshot().gameStatus"),
                 "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
@@ -2240,6 +2260,9 @@ def main():
             page.locator("#sq-b6 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-b6").click()
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "draw" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#game-result-overlay .game-result-title").inner_text() == "تعادل"
             assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
             assert page.locator("#busy").is_hidden()
@@ -2477,38 +2500,142 @@ def main():
                 timeout=15000,
             )
             page.locator("#claim-option").select_option("threefold_repetition|")
+            # This test owns the manual request; disable optional background
+            # search so the intercepted request count remains deterministic.
+            current_analysis_flags = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            if current_analysis_flags["playAnalysisEnabled"]:
+                page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return !s.playAnalysisEnabled && !s.bestMoveBusy && !s.busy; }",
+                timeout=15000
+            )
+            # Keep the full-position response pending while the human claim ends the game.
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              let release;
+              const gate = new Promise(resolve => { release = resolve; });
+              window.__claimSearchRace = {
+                originalFetch, gate, release, intercepted: false, requests: 0
+              };
+              window.fetch = async (...args) => {
+                const input = args[0];
+                const url = new URL(typeof input === "string" ? input : input.url, location.href);
+                if (url.pathname === "/api/best-move") {
+                  window.__claimSearchRace.requests += 1;
+                  window.__claimSearchRace.intercepted = true;
+                  await window.__claimSearchRace.gate;
+                }
+                return originalFetch(...args);
+              };
+            }""")
+            page.locator("#best-move-button").click()
+            page.wait_for_function(
+                "() => window.__claimSearchRace.intercepted === true", timeout=15000
+            )
             page.locator("#claim-draw").click()
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'threefold_repetition'",
+                timeout=15000,
+            )
+            page.evaluate("() => window.__claimSearchRace.release()")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return !s.bestMoveBusy && !s.busy; }",
+                timeout=15000
+            )
+            stale_result = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert stale_result["bestMoveResult"] is None, stale_result
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 0
+            assert page.locator("#best-move-button").is_disabled()
+            direct_search = page.evaluate("() => window.__PYCHESS_TEST__.analyzeBestMove()")
+            assert direct_search is False, direct_search
+            assert page.evaluate("() => window.__claimSearchRace.requests") == 1
+            page.evaluate("() => { window.fetch = window.__claimSearchRace.originalFetch; }")
             page.wait_for_function(
                 "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'threefold_repetition'",
                 timeout=15000,
             )
             assert "التكرار الثلاثي" in page.locator("#status").inner_text()
             assert page.locator("#claim-draw").is_hidden()
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "draw" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#best-move-button").is_disabled()
             evidence["ui_threefold_draw_claim"] = {
                 "history_plies": len(repetition_history),
                 "claim_accepted": True,
+                "green_board_banner": True,
                 "history_was_not_inferred_from_fen": True,
             }
 
-            # Undo after an accepted human draw claim must invalidate the saved
-            # claim, restore the earlier full turn, and survive a page reload.
+            # A human claim consumes no move. Undo cancels the claim only;
+            # the exact FEN and complete history remain unchanged.
             assert page.locator("#undo-move").is_enabled()
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              let release;
+              const gate = new Promise(resolve => { release = resolve; });
+              window.__undoDuplicateProbe = {
+                originalFetch, gate, release, requests: 0, responseBody: null
+              };
+              window.fetch = async (...args) => {
+                const input = args[0];
+                const url = new URL(typeof input === "string" ? input : input.url, location.href);
+                if (url.pathname === "/api/undo") {
+                  window.__undoDuplicateProbe.requests += 1;
+                  await window.__undoDuplicateProbe.gate;
+                  const response = await originalFetch(...args);
+                  window.__undoDuplicateProbe.responseBody = await response.clone().json();
+                  return response;
+                }
+                return originalFetch(...args);
+              };
+            }""")
             page.locator("#undo-move").click()
             page.wait_for_function(
+                "() => window.__undoDuplicateProbe.requests === 1 && " +
+                "window.__PYCHESS_TEST__.snapshot().undoBusy", timeout=15000
+            )
+            assert page.locator("#undo-move").is_disabled()
+            page.evaluate("() => window.__PYCHESS_TEST__.undoLastTurn()")
+            assert page.evaluate("() => window.__undoDuplicateProbe.requests") == 1
+            page.evaluate("() => window.__undoDuplicateProbe.release()")
+            page.wait_for_function(
                 "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
-                "return s.history.length === 6 && s.gameClaim === null && " +
-                "s.gameStatus === null && !s.undoBusy; }",
+                "return s.history.length === 8 && s.gameClaim === null && " +
+                "s.gameStatus === null && s.gameStatusReady && !s.undoBusy; }",
                 timeout=30000,
             )
             claimed_undo = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert claimed_undo["history"] == repetition_history[:-2], claimed_undo
+            undo_response = page.evaluate("() => window.__undoDuplicateProbe.responseBody")
+            assert undo_response["pliesUndone"] == 0, undo_response
+            assert claimed_undo["fen"] == repetition_fen, claimed_undo
+            assert claimed_undo["history"] == repetition_history, claimed_undo
             assert claimed_undo["gameClaim"] is None, claimed_undo
             assert claimed_undo["gameStatus"] is None, claimed_undo
-            evidence["undo_clears_saved_draw_claim"] = True
+            assert claimed_undo["lastMove"] == {
+                "from": repetition_history[-1][:2],
+                "to": repetition_history[-1][2:4],
+            }, claimed_undo
+            assert any(
+                option["claim"] == "threefold_repetition"
+                for option in claimed_undo["claimOptions"]
+            ), claimed_undo
+            assert page.locator("#game-result-overlay").is_hidden()
+            assert page.locator("#best-move-button").is_enabled()
+            assert "أُلغيت مطالبة التعادل" in page.locator("#status").inner_text()
+            page.evaluate("() => { window.fetch = window.__undoDuplicateProbe.originalFetch; }")
+            evidence["undo_clears_saved_draw_claim"] = {
+                "pliesUndone": undo_response["pliesUndone"],
+                "same_fen": claimed_undo["fen"] == repetition_fen,
+                "same_history": claimed_undo["history"] == repetition_history,
+                "claim_options_recomputed": len(claimed_undo["claimOptions"]) > 0,
+                "game_analysis_enabled_again": page.locator("#best-move-button").is_enabled(),
+                "duplicate_undo_rejected": True,
+            }
             page.reload(wait_until="networkidle")
             page.wait_for_function(
                 "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
-                "return s.history.length === 6 && s.gameClaim === null && s.gameStatus === null; }",
+                "return s.history.length === 8 && s.gameClaim === null && s.gameStatus === null && " +
+                "s.gameStatusReady && s.claimOptions.some(option => option.claim === 'threefold_repetition'); }",
                 timeout=30000,
             )
             evidence["undo_claim_state_survives_reload"] = True

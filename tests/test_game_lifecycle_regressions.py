@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from educational_arrows import server
-from pychess_engine.position import Position, uci_to_move
+from pychess_engine.position import Position, move_to_uci, uci_to_move
 
 
 START_FEN = server.START_FEN
@@ -218,6 +218,390 @@ class TestGameLifecycleRegressions(unittest.TestCase):
         self.assertEqual(result["engineMove"], "g8f6")
         for field, expected in telemetry.items():
             self.assertEqual(result[field], expected)
+
+
+
+    def test_engine_draw_claim_blocks_full_position_analysis_and_undoes_one_ply(self):
+        fen = "5r1k/8/5n2/8/4K3/2B5/8/8 w - - 99 1"
+        position = Position(fen, strict_fen=True)
+        quiet_white_moves = [
+            move for move in position.legal_moves()
+            if position.board[move[0]].upper() != "P"
+            and position.board[move[1]] == "."
+            and move[2] is None
+        ]
+        self.assertTrue(quiet_white_moves)
+        human_uci = move_to_uci(quiet_white_moves[0])
+        position.make_move(quiet_white_moves[0])
+        self.assertTrue(any(
+            option["claim"] == "fifty_moves"
+            for option in position.draw_claim_options()
+        ))
+        black_uci = move_to_uci(position.legal_moves()[0])
+        analysis = {
+            "move": black_uci,
+            "bestmove": black_uci,
+            "multipv_complete": True,
+            "info": {
+                "depth": server.OPPONENT_PROFILES[3]["depth"],
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 0},
+                "pv": [black_uci],
+            },
+        }
+        client_id = "engine-claim-lifecycle-test"
+        root_payload = {
+            "fen": fen,
+            "startFen": fen,
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        self.assertIsNone(server.game_status_payload(root_payload)["status"])
+
+        with patch.object(
+            server.EngineBridge, "best_move_analysis_for_level", return_value=analysis
+        ):
+            played = server.play_payload({
+                **root_payload,
+                "move": human_uci,
+                "opponentLevel": 3,
+            })
+        self.assertEqual(played["status"], "draw_claimed_by_engine")
+        self.assertIsNone(played["engineMove"])
+        server._record_game_session_response(root_payload, played)
+
+        with patch.object(server.ENGINE, "best_move_analysis") as best_move:
+            with self.assertRaises(server.GameFinishedError):
+                server.best_move_payload({
+                    "fen": played["fen"],
+                    "startFen": fen,
+                    "history": played["history"],
+                    "clientId": client_id,
+                    "gameContext": True,
+                    # Deliberately omit status/claim: the server session remains
+                    # authoritative after the client loses or falsifies its flag.
+                })
+        best_move.assert_not_called()
+
+        undone = server.undo_payload({
+            "fen": played["fen"],
+            "startFen": fen,
+            "history": played["history"],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": played["status"],
+            "gameClaim": played["drawClaimedByEngine"],
+        })
+        self.assertEqual(undone["pliesUndone"], 1)
+        self.assertEqual(undone["history"], [])
+        self.assertEqual(undone["fen"], fen)
+        self.assertIsNone(undone["status"])
+        server._record_game_session_response(root_payload, undone)
+
+    def test_human_draw_claim_blocks_analysis_and_undo_cancels_claim_only(self):
+        history = KNIGHT_LOOP * 2
+        position, normalized = server.replay_game_history(history)
+        client_id = "human-claim-lifecycle-test"
+        base = {
+            "fen": position.to_fen(),
+            "startFen": START_FEN,
+            "history": normalized,
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        status = server.game_status_payload(base)
+        self.assertIsNone(status["status"])
+        self.assertTrue(any(
+            option["claim"] == "threefold_repetition"
+            for option in status["claimOptions"]
+        ))
+
+        accepted = server.claim_draw_payload({
+            **base,
+            "claim": "threefold_repetition",
+            "move": None,
+        })
+        self.assertEqual(accepted["status"], "threefold_repetition")
+        server._record_game_session_response(base, accepted)
+
+        with patch.object(server.ENGINE, "best_move_analysis") as best_move:
+            with self.assertRaises(server.GameFinishedError):
+                server.best_move_payload({
+                    "fen": accepted["fen"],
+                    "startFen": START_FEN,
+                    "history": accepted["history"],
+                    "clientId": client_id,
+                    "gameContext": True,
+                })
+        best_move.assert_not_called()
+
+        undo = server.undo_payload({
+            "fen": accepted["fen"],
+            "startFen": START_FEN,
+            "history": accepted["history"],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": accepted["status"],
+            "gameClaim": {
+                "claim": accepted["claim"],
+                "move": accepted.get("announcedMove"),
+            },
+        })
+        self.assertEqual(undo["pliesUndone"], 0)
+        self.assertEqual(undo["fen"], accepted["fen"])
+        self.assertEqual(undo["history"], normalized)
+        self.assertIsNone(undo["status"])
+        self.assertIn("مطالبة", undo["message"])
+        self.assertTrue(any(
+            option["claim"] == "threefold_repetition"
+            for option in undo["claimOptions"]
+        ))
+        server._record_game_session_response(base, undo)
+
+        with patch.object(server.ENGINE, "best_move_analysis") as best_move:
+            best_move.return_value = {
+                "bestmove": "e2e4",
+                "info": {
+                    "depth": 1,
+                    "multipv": 1,
+                    "score": {"kind": "cp", "value": 10},
+                    "pv": ["e2e4"],
+                },
+            }
+            resumed = server.best_move_payload({
+                "fen": undo["fen"],
+                "startFen": START_FEN,
+                "history": undo["history"],
+                "clientId": client_id,
+                "gameContext": True,
+                "gameStatus": None,
+                "gameClaim": None,
+                "depth": 1,
+            })
+        best_move.assert_called_once()
+        self.assertEqual(resumed["uci"], "e2e4")
+
+    def test_terminal_game_status_blocks_analysis_for_all_terminal_categories(self):
+        fivefold_history = KNIGHT_LOOP * 4
+        fivefold_position, fivefold_history = server.replay_game_history(fivefold_history)
+        cases = (
+            (
+                "checkmate",
+                "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
+                [],
+            ),
+            (
+                "stalemate",
+                "k7/8/1QK5/8/8/8/8/8 b - - 0 1",
+                [],
+            ),
+            (
+                "dead_position",
+                "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+                [],
+            ),
+            (
+                "seventyfive_moves",
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 150 76",
+                [],
+            ),
+            (
+                "fivefold_repetition",
+                fivefold_position.to_fen(),
+                fivefold_history,
+            ),
+        )
+        for expected, fen, history in cases:
+            with self.subTest(status=expected):
+                client_id = "terminal-" + expected + "-test"
+                payload = {
+                    "fen": fen,
+                    "startFen": START_FEN if history else fen,
+                    "history": history,
+                    "clientId": client_id,
+                    "gameContext": True,
+                    "gameStatus": None,
+                    "gameClaim": None,
+                }
+                status = server.game_status_payload(payload)
+                self.assertEqual(status["status"], expected)
+                with patch.object(server.ENGINE, "best_move_analysis") as best_move:
+                    with self.assertRaises(server.GameFinishedError):
+                        server.best_move_payload({
+                            **payload,
+                            "depth": 1,
+                        })
+                best_move.assert_not_called()
+
+    def test_client_cannot_forge_a_draw_claim_over_a_live_server_session(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 b - - 100 50"
+        client_id = "forged-claim-lifecycle-test"
+        live = {
+            "fen": fen,
+            "startFen": fen,
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        self.assertIsNone(server.game_status_payload(live)["status"])
+        with patch.object(server.ENGINE, "best_move_analysis") as best_move:
+            with self.assertRaises(server.GameSessionError):
+                server.best_move_payload({
+                    **live,
+                    "gameStatus": "draw_claimed_by_engine",
+                    "gameClaim": {"claim": "fifty_moves", "move": None},
+                    "depth": 1,
+                })
+        best_move.assert_not_called()
+
+    def test_client_cannot_restore_a_claimed_terminal_game_without_server_record(self):
+        history = KNIGHT_LOOP * 2
+        position, normalized = server.replay_game_history(history)
+        with self.assertRaises(server.GameSessionError):
+            server.game_status_payload({
+                "fen": position.to_fen(),
+                "startFen": START_FEN,
+                "history": normalized,
+                "clientId": "untrusted-restored-claim-test",
+                "gameContext": True,
+                "gameStatus": "threefold_repetition",
+                "gameClaim": {"claim": "threefold_repetition", "move": None},
+            })
+
+
+    def test_status_refresh_cannot_replace_an_active_server_session_position(self):
+        client_id = "active-session-position-replacement-test"
+        initial = {
+            "fen": START_FEN,
+            "startFen": START_FEN,
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        opened = server.game_status_payload(initial)
+        self.assertIsNone(opened["status"])
+
+        moved = Position(START_FEN, strict_fen=True)
+        moved.make_move(uci_to_move(moved, "e2e4"))
+        with self.assertRaises(server.GameSessionError):
+            server.game_status_payload({
+                **initial,
+                "fen": moved.to_fen(),
+                "history": ["e2e4"],
+            })
+
+        with patch.object(server.ENGINE, "best_move_for_level", return_value="g8f6"):
+            played = server.play_payload({
+                **initial,
+                "move": "e2e4",
+                "opponentLevel": 3,
+            })
+        self.assertEqual(played["history"], ["e2e4", "g8f6"])
+        server._record_game_session_response(initial, played)
+        refreshed = server.game_status_payload({
+            **initial,
+            "fen": played["fen"],
+            "history": played["history"],
+        })
+        self.assertIsNone(refreshed["status"])
+        self.assertEqual(refreshed["history"], ["e2e4", "g8f6"])
+
+    def test_explicit_new_game_reopens_a_terminal_client_session(self):
+        client_id = "explicit-new-game-after-terminal-test"
+        initial = {
+            "fen": "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
+            "startFen": "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        terminal = server.game_status_payload(initial)
+        self.assertEqual(terminal["status"], "checkmate")
+        with self.assertRaises(server.GameSessionError):
+            server.game_status_payload({
+                **initial,
+                "fen": START_FEN,
+                "startFen": START_FEN,
+                "history": [],
+                "gameStatus": None,
+                "gameClaim": None,
+            })
+
+        fresh = server.new_game_payload({
+            "clientId": client_id,
+            "gameContext": True,
+            "startFen": START_FEN,
+        })
+        self.assertEqual(fresh["fen"], START_FEN)
+        self.assertEqual(fresh["history"], [])
+        self.assertIsNone(fresh["status"])
+        resumed = server.game_status_payload({
+            "fen": START_FEN,
+            "startFen": START_FEN,
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        })
+        self.assertIsNone(resumed["status"])
+
+
+    def test_terminal_transition_during_best_move_search_discards_search_result(self):
+        history = KNIGHT_LOOP * 2
+        position, normalized = server.replay_game_history(history)
+        client_id = "terminal-during-best-move-test"
+        payload = {
+            "fen": position.to_fen(),
+            "startFen": START_FEN,
+            "history": normalized,
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+            "depth": 1,
+        }
+        active = server.game_status_payload(payload)
+        self.assertIsNone(active["status"])
+
+        completed_search = {
+            "bestmove": "e2e4",
+            "info": {
+                "depth": 1,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 10},
+                "pv": ["e2e4"],
+            },
+        }
+
+        def finish_game_while_searching(*args, **kwargs):
+            claimed = server.claim_draw_payload({
+                **payload,
+                "claim": "threefold_repetition",
+                "move": None,
+            })
+            server._record_game_session_response(payload, claimed)
+            return completed_search
+
+        with patch.object(
+            server.ENGINE, "best_move_analysis",
+            side_effect=finish_game_while_searching,
+        ) as search:
+            with self.assertRaises(server.GameFinishedError):
+                server.best_move_payload(payload)
+        search.assert_called_once()
+
 
 
 if __name__ == "__main__":

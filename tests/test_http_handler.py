@@ -756,5 +756,76 @@ class TestHttpHandler(unittest.TestCase):
 
 
 
+    def test_best_move_api_rejects_verified_terminal_game_with_http_409(self):
+        terminal_fen = "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"
+        client_id = "http-terminal-best-move-test"
+        base = {
+            "fen": terminal_fen,
+            "startFen": terminal_fen,
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        status, _, body = self.request("POST", "/api/status", base)
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        self.assertEqual(json.loads(body)["status"], "checkmate")
+
+        request = {
+            "fen": terminal_fen,
+            "startFen": terminal_fen,
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            # A missing client terminal flag must not override the server session.
+        }
+        with patch.object(app.ENGINE, "best_move_analysis") as search:
+            status, _, body = self.request("POST", "/api/best-move", request)
+        payload = json.loads(body)
+        self.assertEqual(status, 409, payload)
+        self.assertTrue(payload["finished"], payload)
+        self.assertEqual(payload["status"], "checkmate")
+        self.assertIn("لا توجد نقلة تالية للتحليل", payload["error"])
+        search.assert_not_called()
+
+        # Only the explicit new-game endpoint reopens this client session.
+        status, _, body = self.request("POST", "/api/new-game", {
+            "clientId": client_id,
+            "gameContext": True,
+            "startFen": app.START_FEN,
+        })
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        self.assertEqual(json.loads(body)["fen"], app.START_FEN)
+        self.assertEqual(json.loads(body)["history"], [])
+
+    def test_status_api_rejects_forged_engine_draw_claim_over_live_session(self):
+        fen = "4k3/8/8/8/8/8/3R4/4K3 b - - 100 50"
+        client_id = "http-forged-draw-claim-test"
+        base = {
+            "fen": fen,
+            "startFen": fen,
+            "history": [],
+            "clientId": client_id,
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        status, _, body = self.request("POST", "/api/status", base)
+        self.assertEqual(status, 200, body.decode("utf-8"))
+        self.assertIsNone(json.loads(body)["status"])
+
+        forged = {
+            **base,
+            "gameStatus": "draw_claimed_by_engine",
+            "gameClaim": {"claim": "fifty_moves", "move": None},
+        }
+        status, _, body = self.request("POST", "/api/status", forged)
+        payload = json.loads(body)
+        self.assertEqual(status, 409, payload)
+        self.assertTrue(payload["sessionInvalid"], payload)
+        self.assertIn("لا تطابق الحالة", payload["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
