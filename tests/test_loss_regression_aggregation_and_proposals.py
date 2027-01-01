@@ -65,18 +65,24 @@ def _make_move(
     best_lines_before: list | None = None,
     best_lines_after: list | None = None,
 ) -> dict:
-    score_before = {"kind": "cp", "value_cp": 500.0, "perspective": side}
-    reported_loss_number = 0.0
+    score_number: int | float = 500
+    reported_loss_number: int | float = 0
     if isinstance(cp_loss, (int, float)) and not isinstance(cp_loss, bool):
         try:
             candidate_loss = float(cp_loss)
         except (OverflowError, ValueError, TypeError):
             candidate_loss = float("inf")
         if math.isfinite(candidate_loss) and 0 <= candidate_loss <= 10000:
-            reported_loss_number = candidate_loss
+            if isinstance(cp_loss, float) and not cp_loss.is_integer():
+                score_number = 500.0
+                reported_loss_number = candidate_loss
+            else:
+                score_number = 500
+                reported_loss_number = int(candidate_loss)
+    score_before = {"kind": "cp", "value_cp": score_number, "perspective": side}
     score_after = {
         "kind": "cp",
-        "value_cp": 500.0 - reported_loss_number,
+        "value_cp": score_number - reported_loss_number,
         "perspective": side,
     }
     score_delta = score_after["value_cp"] - score_before["value_cp"]
@@ -266,7 +272,7 @@ class TestAggregationHardening(unittest.TestCase):
         move["analysis_before"]["score"] = move["score_before"]
         move["analysis_after"]["score"] = move["score_after"]
         move["score_delta_cp"] = -250
-        move["cp_loss"] = 250
+        move["cp_loss"] = 0
         move["severity"] = "below_review"
         result = aggregate_reports([{"games": [_make_game("forged-cp-loss", [move])]}])
         category = result["derived_metrics"]["ranked_categories"][0]
