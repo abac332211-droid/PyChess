@@ -14,6 +14,7 @@ from tools.aggregate_loss_regressions import (
     _atomic_write_pair as agg_atomic_write_pair,
     aggregate_reports,
     infer_game_phase,
+    _opening_key,
 )
 from tools.classify_chess_regressions import classify_report
 from tools.propose_engine_improvements import (
@@ -166,6 +167,46 @@ class TestAggregationHardening(unittest.TestCase):
         cat = agg["derived_metrics"]["ranked_categories"][0]
         self.assertEqual(cat["occurrences"], 2)
         self.assertEqual(cat["independent_games_affected"], 1)
+
+    def test_reanalysis_with_source_specific_game_ids_is_one_logical_game(self):
+        moves_a = [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 120, category="missed_tactic")]
+        moves_b = [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 180, category="missed_tactic")]
+        headers = {"White": "PyChess", "Black": "Stockfish", "Result": "0-1"}
+        g_a = _make_game("games-a.pgn:1", moves_a, headers=headers)
+        g_b = _make_game("games-b.pgn:9", moves_b, headers=headers)
+
+        agg = aggregate_reports([
+            {"configuration": {"depth": 8}, "games": [g_a]},
+            {"configuration": {"depth": 12}, "games": [g_b]},
+        ])
+        self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 2)
+        self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 1)
+        self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
+        self.assertEqual(
+            agg["derived_metrics"]["ranked_categories"][0]["independent_games_affected"],
+            1,
+        )
+
+    def test_missing_opening_tags_do_not_infer_independence_from_move_prefixes(self):
+        agg = self._three_legal_hanging_games_agg(include_opening_tags=False)
+        category = agg["derived_metrics"]["ranked_categories"][0]
+        self.assertEqual(category["independent_games_affected"], 3)
+        self.assertEqual(category["independent_openings_affected"], 1)
+        result = generate_proposals(agg, repo_root=ROOT)
+        self.assertEqual(result["proposals"], [])
+        self.assertTrue(any(
+            "independent_openings 1 < 2" in item["reason"]
+            for item in result["skipped_or_unmapped"]
+        ))
+
+    def test_ECO_family_overrides_display_name_variants(self):
+        agg = self._three_legal_hanging_games_agg(same_eco=True)
+        category = agg["derived_metrics"]["ranked_categories"][0]
+        self.assertEqual(category["independent_openings_affected"], 1)
+        self.assertEqual(
+            _opening_key({"headers": {"ECO": "c20", "Opening": "Another Display Name"}}, []),
+            "eco:C20",
+        )
 
     def test_input_order_invariance_across_permutation(self):
         r1 = {"configuration": {"depth": 8}, "games": [_make_game("g1", [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")], result="0-1")]}
@@ -359,7 +400,14 @@ class TestAggregationHardening(unittest.TestCase):
 
 
 class TestProposalsHardening(unittest.TestCase):
-    def _three_legal_hanging_games_agg(self, *, same_opening: bool = False, unknown_count: int = 0) -> dict:
+    def _three_legal_hanging_games_agg(
+        self,
+        *,
+        same_opening: bool = False,
+        unknown_count: int = 0,
+        include_opening_tags: bool = True,
+        same_eco: bool = False,
+    ) -> dict:
         specs = [
             # (ply, fen, played_quiet, best_capture, reply_capture, captured_type, loss_cp, pv_mat_loss)
             (5, OPENING_WHITE_FEN, "f3g5", "f3e5", "d8g5", "KNIGHT", 250, 300),
@@ -374,6 +422,12 @@ class TestProposalsHardening(unittest.TestCase):
             board_after.push(chess.Move.from_uci(played))
             self.assertTrue(chess.Move.from_uci(reply) in board_after.legal_moves)
 
+            headers = {"White": "PyChess", "Black": "SF"}
+            if same_eco:
+                headers.update({"ECO": "C20", "Opening": f"Display name variant {i}"})
+            elif include_opening_tags:
+                headers["Opening"] = "Same-Opening" if same_opening else f"Line-{i}"
+
             games.append(
                 _make_game(
                     f"g{i}",
@@ -384,7 +438,7 @@ class TestProposalsHardening(unittest.TestCase):
                         reply_facts={"move_uci": reply, "capture": True, "captured_piece_type": cap_type},
                         pv_material_loss=pv_loss,
                     )],
-                    headers={"White": "PyChess", "Black": "SF", "Opening": "Same-Opening" if same_opening else f"Line-{i}"},
+                    headers=headers,
                 )
             )
         for j in range(unknown_count):
@@ -652,6 +706,34 @@ class TestProposalsHardening(unittest.TestCase):
         self.assertEqual(prop["mechanism_explanation_status"], "unverified_hypothesis_requires_reproduction")
         self.assertFalse(prop["ast_symbol_checks"]["ast_symbol_checks"][0]["semantic_verified"])
         self.assertFalse(prop["acceptance_and_rejection_criteria"]["acceptance_gate_executable_now"])
+
+    def test_proposals_atomic_write_pair_reports_incomplete_rollback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            json_target = tmp / "proposals.json"
+            md_target = tmp / "proposals.md"
+            json_target.write_text('{"preserved": true}\\n', encoding="utf-8")
+            md_target.write_text("# Old\\n", encoding="utf-8")
+
+            calls = {"n": 0}
+            real_replace = __import__("os").replace
+
+            def fail_second_and_rollback(src, dst):
+                calls["n"] += 1
+                if calls["n"] in {2, 3}:
+                    raise OSError("disk failure during replacement/rollback")
+                return real_replace(src, dst)
+
+            with patch("tools.propose_engine_improvements.os.replace", side_effect=fail_second_and_rollback):
+                with self.assertRaisesRegex(RuntimeError, "rollback/cleanup incomplete"):
+                    prop_atomic_write_pair([
+                        ('{"new": true}\\n', json_target),
+                        ("# New\\n", md_target),
+                    ])
+
+            self.assertEqual(json_target.read_text(encoding="utf-8"), '{"new": true}\\n')
+            self.assertEqual(md_target.read_text(encoding="utf-8"), "# Old\\n")
+            self.assertEqual(list(tmp.glob("*.tmp")), [])
 
     def test_proposals_atomic_write_pair_rolls_back_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:
