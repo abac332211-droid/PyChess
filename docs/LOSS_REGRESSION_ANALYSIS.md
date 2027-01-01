@@ -2,10 +2,12 @@
 
 ## Scope of this stage
 
-This stage adds two independent diagnostic tools:
+This stage provides four diagnostic tools:
 
-- tools/analyze_loss_regressions.py replays standard-chess PGN games, evaluates each position before and after the played move with a selected UCI engine, records the mover-perspective score and engine telemetry, and detects configurable collapse patterns.
-- tools/classify_chess_regressions.py adds conservative, evidence-linked labels to the raw report. Unsupported causes remain unknown.
+- `tools/analyze_loss_regressions.py` replays standard-chess PGN games, evaluates each position before and after the played move with a selected UCI engine, records mover-perspective scores and engine telemetry, and detects configurable collapse patterns.
+- `tools/classify_chess_regressions.py` adds conservative, evidence-linked labels to the raw report. Unsupported causes remain unknown.
+- `tools/aggregate_loss_regressions.py` combines analyzer/classified reports, deduplicates records, and measures repeated patterns across logically independent games and openings.
+- `tools/propose_engine_improvements.py` turns sufficiently replicated aggregate patterns into traceable engineering hypotheses. It does not edit or apply engine code; every proposal remains unverified until separate reproduction and benchmark/Holdout work.
 
 The tools do not modify the engine, OPPONENT_PROFILES, production settings, or existing calibration code.
 
@@ -117,15 +119,46 @@ The report keeps the FENs, played move, best PVs, scores, comparability status, 
 ## Classification policy
 
 The classifier currently emits a narrow label only when the report contains direct evidence:
-- piece_hanging requires an engine reply capture of a non-pawn piece and a material deficit still present after the two-ply PV fragment;
-- missed_tactic requires a forcing best-move candidate, a non-forcing played move, and a measured CP loss;
-- missed_draw requires a recorded legal draw claim before the move and a non-winning post-move evaluation;
+- `piece_hanging` requires an engine reply capture of a non-pawn piece and a material deficit still present after the two-ply PV fragment;
+- `missed_tactic` requires a forcing best-move candidate, a non-forcing played move, and a measured CP loss;
+- `missed_draw` requires a recorded legal draw claim before the move and a non-winning post-move evaluation;
 - unstable or incomparable analysis is not misreported as a strategic cause;
-- non-terminal Mate transitions remain a separate non-CP evidence record and classify as `unknown`; they do not become missed-tactic or search-code causes solely because a PV or a reported CP field is present;
-- this stage contains no proposal generator or automatic engine-edit path. Mate records cannot trigger LMR proposals or any search/evaluation modification;
+- non-terminal Mate transitions remain separate non-CP evidence and classify as `unknown`; they are never converted into invented centipawn losses;
 - all other unsupported cases remain unknown.
 
 These labels do not prove that a specific engine function is defective. Code attribution requires a separate reproducible position-level test and source review.
+
+## Cross-game aggregation
+
+Aggregate one or more raw analyzer reports or classified reports (the latter preserve the classifier's evidence labels):
+
+    python tools/aggregate_loss_regressions.py \
+      --input artifacts/loss-regression-analysis.json artifacts/another-report.json \
+      --output artifacts/loss-regression-aggregated.json
+
+The command also writes a Markdown summary beside the JSON output. `--input` accepts one or more files. Optional controls include:
+
+- `--focus-only` to retain only the selected focus player's records; `--focus-player NAME` supplies an explicit case-insensitive name filter.
+- `--min-severity review|major|severe|below_review` to change the included event floor (default: `review`).
+- `--no-collapse-evidence` to omit supporting sub-threshold moves referenced by collapse evidence.
+
+The aggregate report tracks unique source reports and game records, logical-game and opening independence, category recurrence, phase/side/piece distributions, CP/mate/instability modes, concentration, data-quality exclusions, and descriptive outcome associations. Deduplication prevents repeated copies of the same report/game record from being counted as independent observations. Reanalyses can be retained as records while logical-game grouping is used for independence estimates.
+
+An aggregate event count is not an independent sample count. Repeated positions from one game or opening are not treated as independent games/openings. Concentration and independence gates are explicit because a large raw count can still be driven by a small number of games or opening families. Triage ranks are prioritization aids, not statistical significance tests, causal estimates, or proof of a code defect.
+
+## Hypothesis and proposal generation
+
+Generate traceable hypotheses from an aggregate report:
+
+    python tools/propose_engine_improvements.py \
+      --input artifacts/loss-regression-aggregated.json \
+      --output artifacts/improvement-proposals.json
+
+A Markdown summary is written beside the JSON file by default. The default evidence gates require at least 3 events, 3 independent games, 2 independent positions and 2 independent openings; CP-mode hypotheses additionally require a mean loss of at least 80 CP. Single-game and single-opening concentration limits default to 0.70 and 0.80. The unknown-classification quality gate defaults to a maximum 0.60 unknown share and blocks extreme unknown share above 0.85. These are explicit conservative defaults and can be changed through the CLI options.
+
+The proposal report contains the qualifying measurement mode and its independent-sample counts, sample traceability, candidate repository files/symbols, alternative explanations, risks, and a proposed reproduction/verification experiment. AST checks establish file containment and symbol presence only; they do not establish runtime behavior, semantic correctness, or causality. Unknown and unmapped categories are skipped, and inconsistent category totals, duplicate categories, malformed confidence values, or incomplete CP summary statistics are rejected.
+
+Every generated proposal has `auto_apply=false`; the report's `auto_apply_permitted` is also false. Proposal mechanisms are explicitly unverified hypotheses. The acceptance gate is non-executable in this stage because the required three-way engine comparison and independent Holdout implementation are not yet delivered. A proposal is not evidence that a defect exists or that a proposed change improves playing strength.
 
 Run classification independently, preserving the raw report:
 
@@ -134,7 +167,7 @@ Run classification independently, preserving the raw report:
 
 ## Checkpoint and failure behavior
 
-The analyzer and classifier atomically replace JSON and Markdown outputs using a uniquely named temporary file in the destination directory, flush and sync the completed contents, and then call `os.replace`. A failed write or replace removes the temporary file and leaves the previous destination untouched when failure occurs before replacement. This protects readers from partial files.
+The analyzer, classifier, aggregator and proposal generator stage JSON/Markdown outputs through uniquely named temporary files in the destination directory, flush and sync completed contents, and then replace the destination. The proposal writer stages both outputs and attempts rollback if a later replacement fails. A two-file write is best-effort rollback, not a crash-proof multi-file transaction. A failed write before replacement leaves the prior destination untouched; temporary files are cleaned up where possible. This protects readers from partial individual files.
 
 Temporary-file uniqueness prevents concurrent writers from colliding on a shared `.tmp` filename; it does not serialize writes to the final destination. If two processes write the same output path, the last successful `os.replace` wins. There is no lock, merge, or ordering guarantee; callers needing deterministic ownership must use distinct output paths or coordinate externally.
 
@@ -147,6 +180,9 @@ A completed_with_limits_or_errors report is not a full-dataset PASS. In particul
 Focused unit tests are in:
 
     python -m unittest tests.test_loss_regression_analysis
+    python -m unittest tests.test_loss_regression_aggregation_and_proposals
+
+The aggregation/proposal test module covers report/game deduplication, independence and concentration, mode-specific evidence gates, data-quality exclusions, malformed JSON types, exact focus-player matching, CP-statistic and counter consistency, duplicate category rejection, source-path containment, Unicode decoding errors, and output-write rollback.
 
 The suite includes a small known-result PGN fixture at tests/data/loss_regression_reference.pgn: Fool's Mate (black checkmate win), Scholar's Mate (white checkmate win), and a threefold-repetition draw claim. These are canonical legal test sequences with deterministic rule outcomes, not archival tournament-game records. The fixture is replayed for legality and result validation and is also analyzed end-to-end by the bundled PyChess UCI engine at depth 2.
 
@@ -156,14 +192,13 @@ The remaining unit tests use a deterministic fake analysis engine. No tournament
 
 ## Not yet delivered by this stage
 
-The following requested phases remain separate work and must not be represented as completed:
+The following remain separate work and must not be represented as completed:
 
-1. Cross-game aggregation and pattern ranking.
-2. Expanded tactical/positional diagnosis with evidence thresholds.
-3. Mapping replicated cases to engine source modules.
-4. Hypothesis generation and acceptance tracking.
-5. A three-way equal-resource A/B harness, including Stockfish.
-6. Independent holdout design, paired statistical analysis, confidence intervals, and bootstrap by opening pair.
-7. Any production-engine change or evidence of increased playing strength.
+1. Broader tactical/positional diagnosis beyond the conservative labels currently implemented.
+2. Verified causal attribution from replicated PGN patterns to engine source code. Candidate symbol mappings are hypotheses only; AST existence checks are not semantic verification.
+3. Automated acceptance tracking and executable acceptance gates.
+4. A three-way equal-resource benchmark harness for original PyChess, candidate PyChess and Stockfish.
+5. An independent Holdout design and execution with opening-family/EPD isolation, paired statistical analysis, confidence intervals and bootstrap by opening pair.
+6. Any production-engine change or evidence of increased playing strength.
 
-No Fastchess, SPRT, Elo, Stockfish tournament, or large PGN run is authorized or performed by this stage.
+No Fastchess, SPRT, Elo, Stockfish tournament, independent Holdout experiment or large PGN batch was run in this stage. The proposal output specifies future verification requirements but does not execute them.
