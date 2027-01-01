@@ -636,6 +636,56 @@ class TestLossRegressionAnalysis(unittest.TestCase):
                 ["completed", "completed", "completed"],
             )
 
+    def test_analyzer_cli_rejects_output_collisions_without_mutating_pgn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            pgn_text = (
+                '[Event "collision"]\\n[White "A"]\\n[Black "B"]\\n'
+                '[Result "*"]\\n\\n1. e4 e5 *\\n'
+            )
+            pgn_path = tmp / "source.pgn"
+            pgn_path.write_text(pgn_text, encoding="utf-8")
+            original_pgn = pgn_path.read_bytes()
+
+            overwrite_input = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "tools" / "analyze_loss_regressions.py"),
+                    "--pgn", str(pgn_path), "--output", str(pgn_path),
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(overwrite_input.returncode, 2)
+            self.assertIn("cannot overwrite", overwrite_input.stderr)
+            self.assertNotIn("Traceback", overwrite_input.stderr)
+            self.assertEqual(pgn_path.read_bytes(), original_pgn)
+
+            markdown_collision = tmp / "source.md"
+            markdown_collision.write_text(pgn_text, encoding="utf-8")
+            original_markdown_input = markdown_collision.read_bytes()
+            markdown_target_collision = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "tools" / "analyze_loss_regressions.py"),
+                    "--pgn", str(markdown_collision),
+                    "--output", str(tmp / "source.json"),
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(markdown_target_collision.returncode, 2)
+            self.assertIn("cannot overwrite", markdown_target_collision.stderr)
+            self.assertNotIn("Traceback", markdown_target_collision.stderr)
+            self.assertEqual(markdown_collision.read_bytes(), original_markdown_input)
+
+            markdown_output = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "tools" / "analyze_loss_regressions.py"),
+                    "--pgn", str(pgn_path), "--output", str(tmp / "report.md"),
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(markdown_output.returncode, 2)
+            self.assertIn("must be a JSON path", markdown_output.stderr)
+            self.assertFalse((tmp / "report.md").exists())
+
     def test_direct_cli_invocation_uses_real_pychess_uci_on_small_pgn(self):
         pgn = (
             '[Event "uci-smoke"]\n[GameId "uci-smoke-1"]\n'
@@ -1133,6 +1183,26 @@ class TestChessRegressionClassifier(unittest.TestCase):
             self.assertIn(str(invalid_path), invalid_run.stderr)
             self.assertIn("games", invalid_run.stderr)
             self.assertNotIn("Traceback", invalid_run.stderr)
+
+    def test_classifier_cli_rejects_overwriting_input_report(self):
+        report = self._valid_report()
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = Path(directory) / "raw.json"
+            input_path.write_text(json.dumps(report), encoding="utf-8")
+            original = input_path.read_bytes()
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "classify_chess_regressions.py"),
+                    "--input", str(input_path),
+                    "--output", str(input_path),
+                ],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("cannot overwrite", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(input_path.read_bytes(), original)
 
     def test_classifier_cli_focus_only_rejects_missing_identity_cleanly(self):
         report = self._valid_report(schema_version=2)

@@ -789,6 +789,9 @@ def main() -> int:
 
     if not args.input.is_file():
         parser.error(f"input report does not exist: {args.input}")
+    output = args.output or args.input.with_name(args.input.stem + ".classified.json")
+    if output.expanduser().resolve() == args.input.expanduser().resolve():
+        parser.error("output path cannot overwrite the input report")
     try:
         raw_text = args.input.read_text(encoding="utf-8")
         if not raw_text.strip():
@@ -805,7 +808,6 @@ def main() -> int:
             focus_only=args.focus_only,
             report_name=str(args.input),
         )
-        output = args.output or args.input.with_name(args.input.stem + ".classified.json")
         _atomic_write_json(classified, output)
     except (OSError, UnicodeError, ValueError) as exc:
         parser.exit(2, f"classification failed: {exc}\n")

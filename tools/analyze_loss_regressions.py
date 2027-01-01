@@ -1184,6 +1184,17 @@ def parse_args() -> argparse.Namespace:
 
     if not args.pgn.is_file():
         parser.error(f"PGN file does not exist: {args.pgn}")
+    if args.output.suffix.lower() == ".md":
+        parser.error(
+            "--output must be a JSON path; the Markdown report is written to its .md sibling"
+        )
+    input_path = args.pgn.expanduser().resolve()
+    output_json_path = args.output.expanduser().resolve()
+    output_markdown_path = args.output.with_suffix(".md").expanduser().resolve()
+    if output_json_path == output_markdown_path:
+        parser.error("JSON and Markdown output paths must be distinct")
+    if input_path in {output_json_path, output_markdown_path}:
+        parser.error("output paths cannot overwrite the --pgn input file")
     if args.focus_player is not None:
         args.focus_player = args.focus_player.strip()
         if not args.focus_player:
