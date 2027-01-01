@@ -1352,12 +1352,38 @@ def _render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _write_bytes_atomic(target: Path, content: bytes) -> None:
+    """Atomically replace one file with already-computed bytes."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.rollback.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    temporary = Path(temporary_name)
+    try:
+        try:
+            stream = os.fdopen(descriptor, "wb")
+        except Exception:
+            os.close(descriptor)
+            raise
+        with stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def _atomic_write_pair(items: list[tuple[str, Path]]) -> None:
-    """Write multiple output files safely: stage & fsync all temps first, then replace with rollback."""
+    """Stage both outputs and atomically replace each; explicitly report failed rollback."""
     staged: list[tuple[Path, Path, bytes | None]] = []
     replaced: list[tuple[Path, bytes | None]] = []
     try:
-        for text, target in items:
+        for content, target in items:
             target.parent.mkdir(parents=True, exist_ok=True)
             backup = target.read_bytes() if target.exists() else None
             with tempfile.NamedTemporaryFile(
@@ -1368,26 +1394,38 @@ def _atomic_write_pair(items: list[tuple[str, Path]]) -> None:
                 suffix=".tmp",
                 delete=False,
             ) as handle:
-                tmp_path = Path(handle.name)
-                handle.write(text)
+                temporary = Path(handle.name)
+                handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
-            staged.append((tmp_path, target, backup))
+            staged.append((temporary, target, backup))
 
-        for tmp_path, target, backup in staged:
-            os.replace(tmp_path, target)
+        for temporary, target, backup in staged:
+            os.replace(temporary, target)
             replaced.append((target, backup))
-    except Exception:
-        for tmp_path, _target, _backup in staged:
-            tmp_path.unlink(missing_ok=True)
+    except BaseException as write_error:
+        cleanup_errors: list[str] = []
+        for temporary, _target, _backup in staged:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                cleanup_errors.append(f"temporary cleanup {temporary}: {cleanup_error}")
+
+        rollback_errors: list[str] = []
         for target, backup in reversed(replaced):
             try:
                 if backup is None:
                     target.unlink(missing_ok=True)
                 else:
-                    target.write_bytes(backup)
-            except OSError:
-                pass
+                    _write_bytes_atomic(target, backup)
+            except OSError as rollback_error:
+                rollback_errors.append(f"{target}: {rollback_error}")
+
+        if rollback_errors or cleanup_errors:
+            details = "; ".join(rollback_errors + cleanup_errors)
+            raise RuntimeError(
+                f"output write failed ({write_error!r}); rollback/cleanup incomplete: {details}"
+            ) from write_error
         raise
 
 
