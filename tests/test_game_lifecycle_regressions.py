@@ -288,7 +288,7 @@ class TestGameLifecycleRegressions(unittest.TestCase):
                 })
         best_move.assert_not_called()
 
-        undone = server.undo_payload({
+        undo_request = {
             "fen": played["fen"],
             "startFen": fen,
             "history": played["history"],
@@ -296,12 +296,13 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             "gameContext": True,
             "gameStatus": played["status"],
             "gameClaim": played["drawClaimedByEngine"],
-        })
+        }
+        undone = server.undo_payload(undo_request)
         self.assertEqual(undone["pliesUndone"], 1)
         self.assertEqual(undone["history"], [])
         self.assertEqual(undone["fen"], fen)
         self.assertIsNone(undone["status"])
-        server._record_game_session_response(root_payload, undone)
+        server._record_game_session_response(undo_request, undone)
 
     def test_human_draw_claim_blocks_analysis_and_undo_cancels_claim_only(self):
         history = KNIGHT_LOOP * 2
@@ -344,7 +345,7 @@ class TestGameLifecycleRegressions(unittest.TestCase):
                 })
         best_move.assert_not_called()
 
-        undo = server.undo_payload({
+        undo_request = {
             "fen": accepted["fen"],
             "startFen": START_FEN,
             "history": accepted["history"],
@@ -356,7 +357,8 @@ class TestGameLifecycleRegressions(unittest.TestCase):
                 "claim": accepted["claim"],
                 "move": accepted.get("announcedMove"),
             },
-        })
+        }
+        undo = server.undo_payload(undo_request)
         self.assertEqual(undo["pliesUndone"], 0)
         self.assertEqual(undo["fen"], accepted["fen"])
         self.assertEqual(undo["history"], normalized)
@@ -366,7 +368,7 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             option["claim"] == "threefold_repetition"
             for option in undo["claimOptions"]
         ))
-        server._record_game_session_response(base, undo)
+        server._record_game_session_response(undo_request, undo)
 
         with patch.object(server.ENGINE, "best_move_analysis") as best_move:
             best_move.return_value = {
@@ -611,6 +613,74 @@ class TestGameLifecycleRegressions(unittest.TestCase):
             with self.assertRaises(server.GameFinishedError):
                 server.best_move_payload(payload)
         search.assert_called_once()
+
+
+    def test_stale_play_response_cannot_overwrite_draw_claim_from_another_tab(self):
+        history = KNIGHT_LOOP * 2
+        position, normalized = server.replay_game_history(history)
+        client_id = "stale-play-vs-draw-claim-test"
+        base = {
+            "fen": position.to_fen(),
+            "startFen": START_FEN,
+            "history": normalized,
+            "clientId": client_id,
+            "requestId": "stale-play-request",
+            "gameContext": True,
+            "gameStatus": None,
+            "gameClaim": None,
+        }
+        opened = server.game_status_payload(base)
+        self.assertIsNone(opened["status"])
+        self.assertTrue(any(
+            option["claim"] == "threefold_repetition"
+            for option in opened["claimOptions"]
+        ))
+
+        depth = server.OPPONENT_PROFILES[3]["depth"]
+        completed_analysis = {
+            "move": "g8f6",
+            "bestmove": "g8f6",
+            "level": 3,
+            "depth": depth,
+            "multipv_complete": True,
+            "info": {
+                "depth": depth,
+                "multipv": 1,
+                "score": {"kind": "cp", "value": 10},
+                "pv": ["g8f6"],
+            },
+        }
+        with patch.object(
+            server.ENGINE, "best_move_analysis_for_level",
+            return_value=completed_analysis,
+        ):
+            stale_play = server.play_payload({
+                **base,
+                "move": "g1f3",
+                "opponentLevel": 3,
+            })
+        self.assertEqual(stale_play["history"][-2:], ["g1f3", "g8f6"])
+
+        claim_request = {
+            **base,
+            "requestId": "draw-claim-from-second-tab",
+            "claim": "threefold_repetition",
+            "move": None,
+        }
+        accepted = server.claim_draw_payload(claim_request)
+        self.assertEqual(accepted["status"], "threefold_repetition")
+        server._record_game_session_response(claim_request, accepted)
+
+        with self.assertRaises(server.GameSessionError):
+            server._record_game_session_response(base, stale_play)
+
+        terminal_state = server.game_status_payload({
+            **base,
+            "gameStatus": "threefold_repetition",
+            "gameClaim": {"claim": "threefold_repetition", "move": None},
+        })
+        self.assertEqual(terminal_state["status"], "threefold_repetition")
+        self.assertEqual(terminal_state["history"], normalized)
 
 
 
