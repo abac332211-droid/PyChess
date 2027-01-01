@@ -243,6 +243,17 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertIn("best_lines_before", first)
         self.assertIn("nodes", first["analysis_before"])
 
+    def test_repetition_claim_history_survives_after_move_analysis(self):
+        game = _parse_one(
+            '[Event "repetition"]\\n[GameId "repeat-1"]\\n[White "PyChess"]\\n'
+            '[Black "Other"]\\n[Result "*"]\\n\\n'
+            '1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 5. e4 *\\n'
+        )
+        record = _analyze_one_game(FakeEngine(), game, 1, "repetition.pgn", _args())
+        self.assertEqual(record["status"], "completed")
+        ninth_ply = record["moves"][8]
+        self.assertIn("threefold_repetition", ninth_ply["claimable_draws_before"])
+
     def test_non_standard_variant_is_rejected(self):
         game = _parse_one(
             '[Event "variant"]\n[Variant "Atomic"]\n[Result "*"]\n\n1. e4 *\n'
