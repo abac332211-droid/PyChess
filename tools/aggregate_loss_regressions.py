@@ -219,6 +219,18 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
                 board, best_facts, expected_uci=best_uci
             ):
                 return False
+
+            best_lines = move_record.get("best_lines_before")
+            if best_facts:
+                if (
+                    not isinstance(best_lines, list)
+                    or not best_lines
+                    or not isinstance(best_lines[0], dict)
+                    or not isinstance(best_lines[0].get("pv_uci"), list)
+                    or not best_lines[0]["pv_uci"]
+                    or best_lines[0]["pv_uci"][0] != best_uci
+                ):
+                    return False
         elif best_facts:
             return False
 
@@ -227,21 +239,18 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
         reply_facts = move_record.get("best_reply_facts")
         if not _validate_reported_move_facts(after_play, reply_facts):
             return False
-
-        # When the UCI PV is present, its first reply must match the facts
-        # extracted for that reply; otherwise the facts are not traceable to it.
-        lines = move_record.get("best_lines_after")
-        if lines is not None:
-            if not isinstance(lines, list):
+        if reply_facts:
+            reply_lines = move_record.get("best_lines_after")
+            reply_token = reply_facts.get("move_uci")
+            if (
+                not isinstance(reply_lines, list)
+                or not reply_lines
+                or not isinstance(reply_lines[0], dict)
+                or not isinstance(reply_lines[0].get("pv_uci"), list)
+                or not reply_lines[0]["pv_uci"]
+                or reply_lines[0]["pv_uci"][0] != reply_token
+            ):
                 return False
-            if lines and isinstance(lines[0], dict):
-                pv = lines[0].get("pv_uci")
-                reply_token = (
-                    reply_facts.get("move_uci") if isinstance(reply_facts, dict) else None
-                )
-                if pv and reply_token is not None:
-                    if not isinstance(pv, list) or pv[0] != reply_token:
-                        return False
         return True
     except (ValueError, TypeError, AttributeError):
         return False
