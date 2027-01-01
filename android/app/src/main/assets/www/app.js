@@ -1772,7 +1772,12 @@ async function refreshGameStatus() {
   } catch (error) {
     if (request === state.statusRequestId && !error.stale) {
       const message = String(error.message || "");
+      // A rejected status verification is authoritative evidence that this
+      // saved play record cannot be resumed. Preserve it for study instead
+      // of leaving the client indefinitely in an unverified play state.
+      const rejectedSavedState = error.status === 400 || error.sessionInvalid;
       const historyMismatch =
+        rejectedSavedState ||
         message.includes("FEN does not match the supplied game move history") ||
         message.includes("Illegal move in history") ||
         message.includes("Illegal UCI move") ||
