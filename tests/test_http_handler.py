@@ -777,6 +777,7 @@ class TestHttpHandler(unittest.TestCase):
             "startFen": terminal_fen,
             "history": [],
             "clientId": client_id,
+            "requestId": "http-best-move-after-checkmate",
             "gameContext": True,
             # A missing client terminal flag must not override the server session.
         }
@@ -824,7 +825,7 @@ class TestHttpHandler(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(status, 409, payload)
         self.assertTrue(payload["sessionInvalid"], payload)
-        self.assertIn("لا تطابق الحالة", payload["error"])
+        self.assertIn("مطالبة تعادل", payload["error"])
 
 
 if __name__ == "__main__":
