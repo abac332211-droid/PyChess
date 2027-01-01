@@ -11,9 +11,11 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -843,14 +845,48 @@ def _configure_engine(
     }
 
 
-def _write_json_atomic(report: dict[str, Any], path: Path) -> None:
+def _write_atomic_text(content: str, path: Path) -> None:
+    """Atomically replace one file using a unique temporary sibling.
+
+    Concurrent writers do not share temporary files. They still race for the
+    destination: the last successful os.replace wins; no locking or ordering
+    guarantee is provided.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    temporary: Path | None = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=str(path.parent),
+        )
+        temporary = Path(temporary_name)
+        try:
+            stream = os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+        except Exception:
+            os.close(descriptor)
+            raise
+        with stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                # Preserve the primary write/replace exception. The path is
+                # unique and will remain visible for manual cleanup if needed.
+                pass
+
+
+def _write_json_atomic(report: dict[str, Any], path: Path) -> None:
+    content = json.dumps(
+        report, ensure_ascii=False, indent=2, sort_keys=True
+    ) + "\n"
+    _write_atomic_text(content, path)
 
 
 def _write_markdown(report: dict[str, Any], path: Path) -> None:
@@ -933,10 +969,14 @@ def _write_markdown(report: dict[str, Any], path: Path) -> None:
         "- No engine strength, Elo, SPRT, or Stockfish comparison is established by this PGN analysis.",
         "",
     ])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text("\n".join(rows), encoding="utf-8")
-    temporary.replace(path)
+    _write_atomic_text("\n".join(rows), path)
+
+
+def _normalise_player_identity(value: Any) -> str:
+    """Canonical comparison key for exact PGN player-name identity."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split()).casefold()
 
 
 def _analyze_one_game(
@@ -976,6 +1016,30 @@ def _analyze_one_game(
         record["status"] = "unsupported_variant"
         record["error"] = f"Unsupported PGN variant: {headers.get('Variant')}"
         return record
+
+    focus_filter_applied = args.focus_player is not None
+    focus_player_key = _normalise_player_identity(args.focus_player)
+    focus_matches = [
+        color
+        for color, header_name in (
+            (chess.WHITE, headers.get("White")),
+            (chess.BLACK, headers.get("Black")),
+        )
+        if focus_filter_applied
+        and focus_player_key
+        and _normalise_player_identity(header_name) == focus_player_key
+    ]
+    if len(focus_matches) > 1:
+        record["status"] = "invalid_player_identity"
+        record["error"] = (
+            f"Focus player {args.focus_player!r} matches both PGN player headers; "
+            "the game cannot be isolated unambiguously."
+        )
+        return record
+    focus_color = focus_matches[0] if focus_matches else None
+    record["focus_player_side"] = (
+        chess.COLOR_NAMES[focus_color] if focus_color is not None else None
+    )
 
     board = game.board()
     mainline = list(game.mainline_moves())
@@ -1055,8 +1119,7 @@ def _analyze_one_game(
                 board, move, after.get("lines", []), mover
             ),
             "is_focus_player": (
-                args.focus_player is None
-                or args.focus_player.casefold() in str(headers.get("White" if mover else "Black", "")).casefold()
+                None if not focus_filter_applied else mover == focus_color
             ),
         }
         move_record["classification"] = classify_move(move_record, args.thresholds)
@@ -1067,9 +1130,7 @@ def _analyze_one_game(
         record["status"] = "ply_limit_reached" if args.max_plies and len(mainline) > args.max_plies else "completed"
 
     for color in (chess.WHITE, chess.BLACK):
-        color_name = "White" if color else "Black"
-        player_name = str(headers.get(color_name, ""))
-        if args.focus_player and args.focus_player.casefold() not in player_name.casefold():
+        if focus_filter_applied and color != focus_color:
             continue
         record["collapse"][chess.COLOR_NAMES[color]] = detect_collapse(
             record["moves"],
@@ -1102,7 +1163,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout-seconds", type=float, default=30.0)
     parser.add_argument("--max-games", type=int, default=10, help="Bounded by default; 0 means all games")
     parser.add_argument("--max-plies", type=int, default=0, help="0 means full games")
-    parser.add_argument("--focus-player", help="Optional case-insensitive player-name substring for collapse reporting")
+    parser.add_argument(
+        "--focus-player",
+        help="Optional exact player-name identity (case-insensitive, surrounding whitespace ignored)",
+    )
     parser.add_argument("--threshold-review", type=int, default=100)
     parser.add_argument("--threshold-major", type=int, default=200)
     parser.add_argument("--threshold-severe", type=int, default=400)
@@ -1119,6 +1183,10 @@ def parse_args() -> argparse.Namespace:
 
     if not args.pgn.is_file():
         parser.error(f"PGN file does not exist: {args.pgn}")
+    if args.focus_player is not None:
+        args.focus_player = args.focus_player.strip()
+        if not args.focus_player:
+            parser.error("--focus-player cannot be empty or whitespace only")
     if not 1 <= args.depth <= 64:
         parser.error("--depth must be in [1, 64]")
     if not 1 <= args.multipv <= 8:
@@ -1163,7 +1231,7 @@ def main() -> int:
     source_bytes = args.pgn.read_bytes()
     checkout_sha = _git_head_sha()
     report: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "running",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "repository": "abac332211-droid/PyChess",
@@ -1183,6 +1251,8 @@ def main() -> int:
             "max_games": args.max_games,
             "max_plies": args.max_plies,
             "focus_player": args.focus_player,
+            "focus_filter_applied": args.focus_player is not None,
+            "focus_match_policy": "trimmed_casefold_exact",
             "thresholds": args.thresholds,
             "collapse_window": args.collapse_window,
             "collapse_min_events": args.collapse_min_events,
@@ -1206,6 +1276,7 @@ def main() -> int:
             "critical_moves": 0,
             "cp_loss_observations": 0,
             "collapse_candidates": 0,
+            "focus_player_games_matched": 0,
         },
         "errors": [],
     }
@@ -1231,6 +1302,12 @@ def main() -> int:
                 engine, game, index, args.pgn.name, args
             )
             report["games"].append(game_record)
+            if (
+                args.focus_player is not None
+                and game_record.get("focus_player_side") in {"white", "black"}
+                and game_record["status"] in {"completed", "ply_limit_reached"}
+            ):
+                report["summary"]["focus_player_games_matched"] += 1
             if game_record["status"] in {"completed", "ply_limit_reached"}:
                 report["summary"]["games_analyzed"] += 1
             else:
