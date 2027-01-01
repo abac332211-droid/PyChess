@@ -189,6 +189,12 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
         played_uci = move_record.get("played_move_uci")
         if not isinstance(played_uci, str):
             return False
+        side = move_record.get("side")
+        expected_side = "white" if board.turn == chess.WHITE else "black"
+        if side != expected_side:
+            return False
+        if "score_perspective" in move_record and move_record.get("score_perspective") != expected_side:
+            return False
         played_move = chess.Move.from_uci(played_uci)
         if played_move not in board.legal_moves:
             return False
