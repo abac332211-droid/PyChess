@@ -253,6 +253,25 @@ class TestLossRegressionAnalysis(unittest.TestCase):
 
 
 class TestChessRegressionClassifier(unittest.TestCase):
+    def test_missed_draw_requires_pre_move_claim_and_nonwinning_after_score(self):
+        result = classify_move({
+            "cp_loss": 250,
+            "analysis_quality": {"status": "stable", "depths_match": True},
+            "claimable_draws_before": ["threefold_repetition"],
+            "score_after": {"kind": "cp", "value_cp": -35},
+        })
+        self.assertEqual(result["category"], "missed_draw")
+        self.assertEqual(result["confidence"], "medium")
+
+    def test_no_missed_draw_label_without_claimable_rule_evidence(self):
+        result = classify_move({
+            "cp_loss": 250,
+            "analysis_quality": {"status": "stable", "depths_match": True},
+            "claimable_draws_before": [],
+            "score_after": {"kind": "cp", "value_cp": -35},
+        })
+        self.assertEqual(result["category"], "unknown")
+
     def test_piece_hanging_requires_reply_and_material_evidence(self):
         result = classify_move({
             "cp_loss": 260,
