@@ -66,14 +66,14 @@ def _make_move(
     best_lines_after: list | None = None,
 ) -> dict:
     score_before = {"kind": "cp", "value_cp": 500.0, "perspective": side}
-    reported_loss_number = (
-        float(cp_loss)
-        if isinstance(cp_loss, (int, float))
-        and not isinstance(cp_loss, bool)
-        and math.isfinite(float(cp_loss))
-        and 0 <= float(cp_loss) <= 10000
-        else 0.0
-    )
+    reported_loss_number = 0.0
+    if isinstance(cp_loss, (int, float)) and not isinstance(cp_loss, bool):
+        try:
+            candidate_loss = float(cp_loss)
+        except (OverflowError, ValueError, TypeError):
+            candidate_loss = float("inf")
+        if math.isfinite(candidate_loss) and 0 <= candidate_loss <= 10000:
+            reported_loss_number = candidate_loss
     score_after = {
         "kind": "cp",
         "value_cp": 500.0 - reported_loss_number,
@@ -108,7 +108,9 @@ def _make_move(
         "best_move_facts": best_facts or {},
         "played_move_facts": played_facts or {},
         "best_reply_facts": reply_facts or {},
-        "best_lines_before": best_lines_before or [],
+        "best_lines_before": (
+            best_lines_before if best_lines_before is not None else [{"pv_uci": [best]}]
+        ),
         "best_lines_after": best_lines_after or [],
         "pv_material_loss_cp_after_two_plies": pv_material_loss,
     }
@@ -336,6 +338,16 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(len(categories), 1)
         self.assertEqual(categories[0]["category"], "unknown")
         self.assertEqual(result["raw_metrics"]["classification_label_mismatches"], 1)
+
+    def test_aggregator_rejects_best_move_without_pre_move_pv_provenance(self):
+        move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            best_facts={},
+            best_lines_before=[],
+        )
+        result = aggregate_reports([{"games": [_make_game("best-move-no-pv", [move])]}])
+        self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
+        self.assertEqual(result["raw_metrics"]["data_quality"]["invalid_move_fact_count"], 1)
 
     def test_aggregator_rejects_a_forged_capture_flag(self):
         move = _make_move(
