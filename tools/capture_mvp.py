@@ -1824,8 +1824,6 @@ def main():
             assert mixed_details["cancel"]["status"] == 200, mixed_details
             assert mixed_details["cancel"]["body"]["requestId"] == mixed_details["studyRequest"]["requestId"], mixed_details
             assert mixed_details["cancel"]["body"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
-            assert mixed_details["cancel"]["body"]["requestId"] == mixed_details["studyRequest"]["requestId"], mixed_details
-            assert mixed_details["cancel"]["body"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
             assert mixed_details["cancel"]["payload"].get("pending") is not True, mixed_details
             diagnostics = mixed_details["diagnosticsAtNextStart"]
             assert diagnostics["lastCancel"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
