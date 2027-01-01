@@ -273,6 +273,30 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(categories[0]["category"], "unknown")
         self.assertEqual(result["raw_metrics"]["classification_label_mismatches"], 1)
 
+    def test_aggregator_rejects_a_forged_capture_flag(self):
+        move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="missed_tactic",
+            played_facts={"move_uci": "e2e4", "capture": False},
+            best_facts={"move_uci": "d2d4", "capture": True},
+        )
+        result = aggregate_reports([{"games": [_make_game("forged-capture", [move])]}])
+        self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
+        self.assertEqual(result["raw_metrics"]["data_quality"]["invalid_move_fact_count"], 1)
+
+    def test_aggregator_rejects_forged_reply_capture_after_played_move(self):
+        move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="piece_hanging",
+            played_facts={"move_uci": "e2e4", "capture": False},
+            best_facts={"move_uci": "d2d4", "capture": False},
+            reply_facts={"move_uci": "e7e5", "capture": True, "captured_piece_type": "KNIGHT"},
+            pv_material_loss=300,
+        )
+        result = aggregate_reports([{"games": [_make_game("forged-reply", [move])]}])
+        self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
+        self.assertEqual(result["raw_metrics"]["data_quality"]["invalid_move_fact_count"], 1)
+
     def test_malformed_move_facts_are_skipped_before_classification(self):
         move = _make_move(
             1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
@@ -291,7 +315,7 @@ class TestAggregationHardening(unittest.TestCase):
                 [_make_move(
                     5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 200,
                     category="piece_hanging",
-                    played_facts={"capture": False, "gives_check": False},
+                    played_facts={"move_uci": "f3g5", "capture": False, "gives_check": False},
                     best_facts={"move_uci": "f3e5", "capture": True},
                     reply_facts={
                         "move_uci": "d8g5",
@@ -353,7 +377,7 @@ class TestAggregationHardening(unittest.TestCase):
                 [_make_move(
                     5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 210,
                     category="missed_tactic",
-                    played_facts={"capture": False, "gives_check": False},
+                    played_facts={"move_uci": "f3g5", "capture": False, "gives_check": False},
                     best_facts={"move_uci": "f3e5", "capture": True},
                 )],
             )]
@@ -494,7 +518,7 @@ class TestProposalsHardening(unittest.TestCase):
                     f"g{i}",
                     [_make_move(
                         ply, "white", fen, played, best, cp_loss,
-                        played_facts={"capture": False, "gives_check": False},
+                        played_facts={"move_uci": played, "capture": False, "gives_check": False},
                         best_facts={"move_uci": best, "capture": True},
                         reply_facts={"move_uci": reply, "capture": True, "captured_piece_type": cap_type},
                         pv_material_loss=pv_loss,
