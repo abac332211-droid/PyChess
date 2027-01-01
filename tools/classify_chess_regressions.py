@@ -252,34 +252,70 @@ def _require_nonnegative_int(value: Any, report_name: str, field_path: str) -> i
     return value
 
 
+def _validate_score_record(
+    score: Any,
+    report_name: str,
+    field_path: str,
+) -> None:
+    record = _require_dict(score, report_name, field_path)
+    kind = record.get("kind")
+    if kind not in {"cp", "mate", "terminal", "unknown"}:
+        raise ValueError(
+            f"report {report_name!r}: {field_path}.kind has unsupported value {kind!r}"
+        )
+    if kind == "cp":
+        value = record.get("value_cp")
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise _report_error(report_name, f"{field_path}.value_cp", "an integer", value)
+    elif kind == "mate":
+        value = record.get("value")
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise _report_error(report_name, f"{field_path}.value", "an integer", value)
+    if "perspective" in record and record["perspective"] not in {"white", "black"}:
+        raise ValueError(
+            f"report {report_name!r}: {field_path}.perspective must be 'white' or 'black'"
+        )
+
+
 def _validate_analysis_record(
     analysis: dict[str, Any],
     report_name: str,
     field_path: str,
 ) -> None:
-    if "score" in analysis:
-        _require_dict(analysis["score"], report_name, f"{field_path}.score")
-    if "stability" in analysis:
-        _require_dict(analysis["stability"], report_name, f"{field_path}.stability")
-    if "lines" in analysis:
-        lines = _require_list(analysis["lines"], report_name, f"{field_path}.lines")
-        for line_index, line in enumerate(lines):
-            _require_dict(line, report_name, f"{field_path}.lines[{line_index}]")
-    if "claimable_draws" in analysis:
-        claims = _require_list(
-            analysis["claimable_draws"], report_name, f"{field_path}.claimable_draws"
+    for required in ("score", "stability", "lines", "terminal", "claimable_draws", "depth"):
+        if required not in analysis:
+            raise ValueError(f"report {report_name!r}: missing required field {field_path}.{required}")
+
+    _validate_score_record(analysis["score"], report_name, f"{field_path}.score")
+    stability = _require_dict(analysis["stability"], report_name, f"{field_path}.stability")
+    if "status" not in stability or not isinstance(stability["status"], str):
+        raise _report_error(
+            report_name, f"{field_path}.stability.status", "a string", stability.get("status")
         )
-        for claim_index, claim in enumerate(claims):
-            if not isinstance(claim, str):
-                raise _report_error(
-                    report_name,
-                    f"{field_path}.claimable_draws[{claim_index}]",
-                    "a string",
-                    claim,
-                )
-    if "terminal" in analysis and not isinstance(analysis["terminal"], bool):
+    lines = _require_list(analysis["lines"], report_name, f"{field_path}.lines")
+    for line_index, line_value in enumerate(lines):
+        line_path = f"{field_path}.lines[{line_index}]"
+        line = _require_dict(line_value, report_name, line_path)
+        if "score" in line:
+            _validate_score_record(line["score"], report_name, f"{line_path}.score")
+        if "pv_uci" in line:
+            _require_list(line["pv_uci"], report_name, f"{line_path}.pv_uci")
+        if "pv_san" in line:
+            _require_list(line["pv_san"], report_name, f"{line_path}.pv_san")
+    claims = _require_list(
+        analysis["claimable_draws"], report_name, f"{field_path}.claimable_draws"
+    )
+    for claim_index, claim in enumerate(claims):
+        if not isinstance(claim, str):
+            raise _report_error(
+                report_name,
+                f"{field_path}.claimable_draws[{claim_index}]",
+                "a string",
+                claim,
+            )
+    if not isinstance(analysis["terminal"], bool):
         raise _report_error(report_name, f"{field_path}.terminal", "a boolean", analysis["terminal"])
-    if "depth" in analysis and analysis["depth"] is not None:
+    if analysis["depth"] is not None:
         _require_nonnegative_int(analysis["depth"], report_name, f"{field_path}.depth")
 
 
@@ -312,11 +348,19 @@ def validate_report_structure(
         raise ValueError(f"report {report_name!r}: missing required field configuration")
     configuration = _require_dict(root["configuration"], report_name, "configuration")
 
+    if schema_version >= 2 and "thresholds" not in configuration:
+        raise ValueError(
+            f"report {report_name!r}: missing required field configuration.thresholds"
+        )
     if "thresholds" in configuration:
         thresholds = _require_dict(
             configuration["thresholds"], report_name, "configuration.thresholds"
         )
         for key in ("review", "major", "severe"):
+            if schema_version >= 2 and key not in thresholds:
+                raise ValueError(
+                    f"report {report_name!r}: missing required field configuration.thresholds.{key}"
+                )
             if key in thresholds:
                 value = _require_nonnegative_int(
                     thresholds[key], report_name, f"configuration.thresholds.{key}"
@@ -386,6 +430,8 @@ def validate_report_structure(
             raise ValueError(f"report {report_name!r}: missing required field {game_path}.moves")
         moves = _require_list(game["moves"], report_name, f"{game_path}.moves")
 
+        if schema_version >= 2 and "collapse" not in game:
+            raise ValueError(f"report {report_name!r}: missing required field {game_path}.collapse")
         if "headers" in game:
             _require_dict(game["headers"], report_name, f"{game_path}.headers")
         if "parse_errors" in game:
@@ -421,7 +467,20 @@ def validate_report_structure(
                 if schema_version >= 2 and field not in move:
                     raise ValueError(f"report {report_name!r}: missing required field {move_path}.{field}")
                 if field in move:
-                    _require_dict(move[field], report_name, f"{move_path}.{field}")
+                    if field in {"score_before", "score_after"}:
+                        _validate_score_record(move[field], report_name, f"{move_path}.{field}")
+                    else:
+                        quality = _require_dict(move[field], report_name, f"{move_path}.{field}")
+                        if "status" not in quality or not isinstance(quality["status"], str):
+                            raise _report_error(
+                                report_name, f"{move_path}.{field}.status", "a string",
+                                quality.get("status"),
+                            )
+                        if "depths_match" in quality and not isinstance(quality["depths_match"], bool):
+                            raise _report_error(
+                                report_name, f"{move_path}.{field}.depths_match", "a boolean",
+                                quality["depths_match"],
+                            )
 
             if "is_focus_player" in move:
                 flag = move["is_focus_player"]
