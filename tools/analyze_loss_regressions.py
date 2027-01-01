@@ -358,7 +358,14 @@ def _analysis_quality(before: dict[str, Any], after: dict[str, Any]) -> dict[str
     after_depth = after.get("depth")
     before_kind = (before.get("score") or {}).get("kind")
     after_kind = (after.get("score") or {}).get("kind")
-    if before.get("terminal") or after.get("terminal"):
+    before_stability = before.get("stability", {}).get("status", "not_checked")
+    after_stability = after.get("stability", {}).get("status", "not_checked")
+
+    # A verified unstable search must not be hidden by a simultaneous score-kind
+    # mismatch. Mate/CP transitions are handled by a separate non-CP path below.
+    if "unstable" in {before_stability, after_stability}:
+        status = "unstable"
+    elif before.get("terminal") or after.get("terminal"):
         status = "incomparable"
     elif not isinstance(before_depth, int) or not isinstance(after_depth, int):
         status = "incomparable"
@@ -366,16 +373,11 @@ def _analysis_quality(before: dict[str, Any], after: dict[str, Any]) -> dict[str
         status = "incomparable"
     elif before_kind != after_kind:
         status = "incomparable"
-    elif (
-        before.get("stability", {}).get("status") == "unstable"
-        or after.get("stability", {}).get("status") == "unstable"
-    ):
-        status = "unstable"
+    elif before_stability == after_stability == "not_checked":
+        status = "not_checked"
     else:
-        status = "not_checked" if (
-            before.get("stability", {}).get("status") == "not_checked"
-            and after.get("stability", {}).get("status") == "not_checked"
-        ) else "stable"
+        status = "stable"
+
     return {
         "status": status,
         "before_depth": before_depth,
@@ -383,9 +385,11 @@ def _analysis_quality(before: dict[str, Any], after: dict[str, Any]) -> dict[str
         "depths_match": before_depth == after_depth,
         "score_kinds_match": before_kind == after_kind,
         "stability_checked": (
-            before.get("stability", {}).get("status") != "not_checked"
-            and after.get("stability", {}).get("status") != "not_checked"
+            before_stability != "not_checked"
+            and after_stability != "not_checked"
         ),
+        "before_stability": before_stability,
+        "after_stability": after_stability,
     }
 
 
@@ -409,13 +413,155 @@ def _cp_loss_is_comparable(move: dict[str, Any]) -> bool:
     quality = move.get("analysis_quality") or {}
     before = move.get("score_before") or {}
     after = move.get("score_after") or {}
+    loss = move.get("cp_loss")
     return (
         quality.get("status") in {"stable", "not_checked"}
         and quality.get("depths_match") is True
         and before.get("kind") == "cp"
         and after.get("kind") == "cp"
-        and isinstance(move.get("cp_loss"), int)
+        and isinstance(loss, int)
+        and not isinstance(loss, bool)
+        and loss >= 0
     )
+
+
+def _mate_transition_is_comparable(move: dict[str, Any]) -> bool:
+    """Mate transitions are compared as mate events, never as centipawns."""
+    quality = move.get("analysis_quality") or {}
+    before_analysis = move.get("analysis_before") or {}
+    after_analysis = move.get("analysis_after") or {}
+    before_stability = (before_analysis.get("stability") or {}).get(
+        "status", quality.get("before_stability", "not_checked")
+    )
+    after_stability = (after_analysis.get("stability") or {}).get(
+        "status", quality.get("after_stability", "not_checked")
+    )
+    return (
+        quality.get("depths_match") is True
+        and before_stability != "unstable"
+        and after_stability != "unstable"
+        and not before_analysis.get("terminal")
+        and not after_analysis.get("terminal")
+    )
+
+
+def _confidence_for_candidate(
+    evidence: list[dict[str, Any]],
+    kind: str,
+    loss_total: int,
+    cumulative_target_cp: int,
+    net_drop_cp: int | None = None,
+) -> dict[str, Any]:
+    """Confidence reflects evidence count, search quality, and persistence."""
+    count = len(evidence)
+    statuses = [
+        (item.get("analysis_quality") or {}).get("status", "unknown")
+        for item in evidence
+    ]
+    stable_count = sum(status == "stable" for status in statuses)
+    unchecked_count = sum(status == "not_checked" for status in statuses)
+    quality_count = stable_count + unchecked_count
+    all_verified_stable = count > 0 and stable_count == count
+
+    score = 0.25
+    count_bonus = min(0.22, max(0, count - 1) * 0.07)
+    score += count_bonus
+
+    if count and stable_count == count:
+        quality_bonus = 0.25
+    elif quality_count == count and stable_count:
+        quality_bonus = 0.18
+    elif quality_count == count:
+        quality_bonus = 0.10
+    else:
+        quality_bonus = 0.0
+    score += quality_bonus
+
+    loss_ratio = min(1.0, loss_total / max(1, cumulative_target_cp))
+    loss_bonus = 0.15 * loss_ratio
+    score += loss_bonus
+
+    if kind == "progressive":
+        persistence_bonus = 0.18
+    elif kind in {"advantage_to_draw", "advantage_to_loss"}:
+        persistence_bonus = 0.08
+    else:
+        persistence_bonus = 0.05
+    score += persistence_bonus
+
+    net_drop_bonus = 0.0
+    if net_drop_cp is not None and kind == "progressive":
+        net_drop_bonus = 0.10 if net_drop_cp >= 100 else 0.05 if net_drop_cp >= 50 else 0.0
+        score += net_drop_bonus
+
+    score = round(min(0.95, score), 3)
+    # High confidence requires all constituent evaluations to have passed an
+    # explicit deeper stability check and at least four independent decisions.
+    if score >= 0.80 and all_verified_stable and count >= 4:
+        label = "high"
+    elif score >= 0.50:
+        label = "medium"
+    else:
+        label = "low"
+
+    return {
+        "label": label,
+        "score": score,
+        "factors": {
+            "evidence_count": count,
+            "stable_analysis_count": stable_count,
+            "not_checked_analysis_count": unchecked_count,
+            "cumulative_cp_loss": loss_total,
+            "cumulative_target_cp": cumulative_target_cp,
+            "net_position_drop_cp": net_drop_cp,
+            "evidence_count_bonus": round(count_bonus, 3),
+            "analysis_quality_bonus": quality_bonus,
+            "loss_magnitude_bonus": round(loss_bonus, 3),
+            "persistence_bonus": persistence_bonus,
+            "net_drop_bonus": net_drop_bonus,
+            "high_confidence_requires_verified_stability": True,
+        },
+        "limitation": (
+            "Confidence rates the strength of the recorded pattern, not the certainty "
+            "of a causal engine-code diagnosis."
+        ),
+    }
+
+
+def _make_collapse_candidate(
+    kind: str,
+    evidence: list[dict[str, Any]],
+    trigger: str,
+    cumulative_target_cp: int,
+    net_drop_cp: int | None = None,
+) -> dict[str, Any]:
+    plies = [item.get("ply") for item in evidence]
+    losses = [
+        item.get("cp_loss") for item in evidence
+        if isinstance(item.get("cp_loss"), int) and not isinstance(item.get("cp_loss"), bool)
+    ]
+    loss_total = sum(losses)
+    confidence = _confidence_for_candidate(
+        evidence,
+        kind,
+        loss_total,
+        cumulative_target_cp,
+        net_drop_cp,
+    )
+    return {
+        "kind": kind,
+        "start_ply": plies[0],
+        "end_ply": plies[-1],
+        "evidence_plies": plies,
+        "evidence_count": len(evidence),
+        "cp_loss_sum": loss_total if losses else None,
+        "net_position_drop_cp": net_drop_cp,
+        "trigger": trigger,
+        "confidence": confidence["label"],
+        "confidence_score": confidence["score"],
+        "confidence_factors": confidence["factors"],
+        "confidence_limitation": confidence["limitation"],
+    }
 
 
 def detect_collapse(
@@ -424,45 +570,91 @@ def detect_collapse(
     thresholds: dict[str, int] | None = None,
     window: int = 3,
     min_events: int = 2,
+    cumulative_window: int = 4,
+    cumulative_min_events: int = 3,
+    cumulative_min_loss_cp: int = 20,
+    cumulative_total_cp: int = 120,
+    cumulative_min_net_drop_cp: int = 50,
 ) -> dict[str, Any]:
-    """Find the earliest severe shock or repeated loss for one player's turns."""
+    """Detect isolated shocks, advantage transitions, and sustained cumulative decline.
+
+    The cumulative path deliberately accepts losses below the ordinary 100 CP
+    review threshold, but requires multiple independent decisions, a minimum
+    accumulated loss, and a net deterioration in the same player's evaluation.
+    """
     limits = dict(DEFAULT_THRESHOLDS)
     if thresholds:
         limits.update(thresholds)
-    own_moves = [move for move in moves if move.get("side") == chess.COLOR_NAMES[color]]
-    candidates: list[dict[str, Any]] = []
+    if window < 1 or min_events < 1 or min_events > window:
+        raise ValueError("window and min_events must satisfy 1 <= min_events <= window")
+    if cumulative_window < 2 or cumulative_min_events < 2 or cumulative_min_events > cumulative_window:
+        raise ValueError("cumulative settings must satisfy 2 <= min_events <= window")
+    if cumulative_min_loss_cp < 1 or cumulative_total_cp < 1 or cumulative_min_net_drop_cp < 0:
+        raise ValueError("cumulative loss thresholds are invalid")
 
-    for index, move in enumerate(own_moves):
+    side = chess.COLOR_NAMES[color]
+    own_moves = [move for move in moves if move.get("side") == side]
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+
+    def add_candidate(candidate: dict[str, Any]) -> None:
+        identity = (
+            candidate.get("kind"),
+            candidate.get("start_ply"),
+            candidate.get("end_ply"),
+            candidate.get("trigger"),
+        )
+        if identity not in seen:
+            seen.add(identity)
+            candidates.append(candidate)
+
+    # First, register discrete transitions and genuinely severe one-move shocks.
+    for move in own_moves:
         loss = move.get("cp_loss")
         transition = move.get("score_transition")
         mate_transition = move.get("mate_transition")
-
-        quality = move.get("analysis_quality") or {}
         cp_usable = _cp_loss_is_comparable(move)
-        mate_usable = (
-            quality.get("depths_match") is True
-            and quality.get("status") != "unstable"
+
+        if cp_usable and transition == "advantage_to_disadvantage":
+            add_candidate(_make_collapse_candidate(
+                "advantage_to_loss",
+                [move],
+                "advantage_to_disadvantage",
+                cumulative_total_cp,
+            ))
+        elif cp_usable and transition == "advantage_to_draw_or_worse":
+            add_candidate(_make_collapse_candidate(
+                "advantage_to_draw",
+                [move],
+                "advantage_to_draw_or_worse",
+                cumulative_total_cp,
+            ))
+        elif cp_usable and isinstance(loss, int) and loss >= limits["severe"]:
+            add_candidate(_make_collapse_candidate(
+                "single_shock",
+                [move],
+                "severe_cp_loss",
+                cumulative_total_cp,
+            ))
+
+        elif (
+            _mate_transition_is_comparable(move)
             and mate_transition in {
                 "winning_mate_to_losing_mate",
                 "winning_mate_no_longer_proven",
+                "winning_mate_lost_or_changed",
                 "allowed_forced_mate",
             }
-        )
-        if (
-            (cp_usable and isinstance(loss, int) and loss >= limits["severe"])
-            or (cp_usable and transition == "advantage_to_disadvantage")
-            or mate_usable
         ):
-            candidates.append({
-                "kind": "single_shock",
-                "start_ply": move.get("ply"),
-                "end_ply": move.get("ply"),
-                "evidence_plies": [move.get("ply")],
-                "cp_loss_sum": loss,
-                "trigger": transition or mate_transition or "severe_cp_loss",
-            })
-            continue
+            add_candidate(_make_collapse_candidate(
+                "mate_transition",
+                [move],
+                mate_transition,
+                cumulative_total_cp,
+            ))
 
+    # Preserve the original high-threshold repeated-loss path.
+    for index in range(len(own_moves)):
         group = own_moves[index:index + window]
         qualifying = [
             item for item in group
@@ -472,39 +664,94 @@ def detect_collapse(
         if len(qualifying) >= min_events:
             loss_sum = sum(item["cp_loss"] for item in qualifying)
             if loss_sum >= limits["major"]:
-                first = qualifying[0]
-                candidates.append({
-                    "kind": "progressive",
-                    "start_ply": first.get("ply"),
-                    "end_ply": qualifying[-1].get("ply"),
-                    "evidence_plies": [item.get("ply") for item in qualifying],
-                    "cp_loss_sum": loss_sum,
-                    "trigger": "repeated_significant_move_losses",
-                })
+                first_before = (qualifying[0].get("score_before") or {}).get("value_cp")
+                last_after = (qualifying[-1].get("score_after") or {}).get("value_cp")
+                net_drop = (
+                    first_before - last_after
+                    if isinstance(first_before, int) and isinstance(last_after, int)
+                    else None
+                )
+                add_candidate(_make_collapse_candidate(
+                    "progressive",
+                    qualifying,
+                    "repeated_significant_move_losses",
+                    cumulative_total_cp,
+                    net_drop,
+                ))
+
+    # New cumulative path: three or more smaller errors can form a collapse
+    # even when none reaches the 100 CP per-move review threshold.
+    for index in range(len(own_moves)):
+        group = own_moves[index:index + cumulative_window]
+        qualifying = [
+            item for item in group
+            if _cp_loss_is_comparable(item)
+            and cumulative_min_loss_cp <= item["cp_loss"] < limits["review"]
+        ]
+        if len(qualifying) < cumulative_min_events:
+            continue
+        loss_sum = sum(item["cp_loss"] for item in qualifying)
+        if loss_sum < cumulative_total_cp:
+            continue
+
+        first_before = (qualifying[0].get("score_before") or {}).get("value_cp")
+        last_after = (qualifying[-1].get("score_after") or {}).get("value_cp")
+        net_drop = (
+            first_before - last_after
+            if isinstance(first_before, int) and isinstance(last_after, int)
+            else None
+        )
+        if net_drop is None or net_drop < cumulative_min_net_drop_cp:
+            continue
+
+        add_candidate(_make_collapse_candidate(
+            "progressive",
+            qualifying,
+            "cumulative_subthreshold_losses",
+            cumulative_total_cp,
+            net_drop,
+        ))
 
     if not candidates:
         return {
             "detected": False,
-            "side": chess.COLOR_NAMES[color],
+            "side": side,
             "first_deterioration_ply": None,
-            "reason": "No configured collapse pattern was observed in this game.",
+            "confidence": "none",
+            "candidates_considered": 0,
+            "reason": (
+                "No reliable collapse pattern met the configured evidence thresholds. "
+                "A single non-severe loss, sub-threshold noise, or unstable/incomparable "
+                "searches are not promoted to a progressive collapse."
+            ),
         }
 
     candidates.sort(key=lambda item: (
-        item["start_ply"] if isinstance(item.get("start_ply"), int) else 10**9
+        item["start_ply"] if isinstance(item.get("start_ply"), int) else 10**9,
+        -item.get("evidence_count", 0),
+        -item.get("confidence_score", 0.0),
     ))
     first = candidates[0]
     return {
         "detected": True,
-        "side": chess.COLOR_NAMES[color],
+        "side": side,
         "first_deterioration_ply": first["start_ply"],
         "kind": first["kind"],
         "end_ply": first["end_ply"],
         "evidence_plies": first["evidence_plies"],
+        "evidence_count": first["evidence_count"],
         "cp_loss_sum": first["cp_loss_sum"],
+        "net_position_drop_cp": first["net_position_drop_cp"],
         "trigger": first["trigger"],
-        "confidence": "low",
-        "limitation": "Collapse is a configurable temporal signal, not a proven causal explanation.",
+        "confidence": first["confidence"],
+        "confidence_score": first["confidence_score"],
+        "confidence_factors": first["confidence_factors"],
+        "confidence_limitation": first["confidence_limitation"],
+        "additional_candidates": candidates[1:],
+        "limitation": (
+            "The detector identifies a statistically inspectable pattern in evaluation "
+            "records; it does not prove the cause lies in a particular engine function."
+        ),
     }
 
 
@@ -799,6 +1046,11 @@ def _analyze_one_game(
             args.thresholds,
             window=args.collapse_window,
             min_events=args.collapse_min_events,
+            cumulative_window=args.collapse_cumulative_window,
+            cumulative_min_events=args.collapse_cumulative_min_events,
+            cumulative_min_loss_cp=args.collapse_cumulative_min_loss_cp,
+            cumulative_total_cp=args.collapse_cumulative_total_cp,
+            cumulative_min_net_drop_cp=args.collapse_cumulative_min_net_drop_cp,
         )
     record["final_fen"] = board.fen(en_passant="fen")
     return record
@@ -825,6 +1077,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--threshold-severe", type=int, default=400)
     parser.add_argument("--collapse-window", type=int, default=3)
     parser.add_argument("--collapse-min-events", type=int, default=2)
+    parser.add_argument("--collapse-cumulative-window", type=int, default=4)
+    parser.add_argument("--collapse-cumulative-min-events", type=int, default=3)
+    parser.add_argument("--collapse-cumulative-min-loss-cp", type=int, default=20)
+    parser.add_argument("--collapse-cumulative-total-cp", type=int, default=120)
+    parser.add_argument("--collapse-cumulative-min-net-drop-cp", type=int, default=50)
     parser.add_argument("--stability-depth-offset", type=int, default=0, help="Optional extra verification search; 0 disables it")
     parser.add_argument("--max-score-drift-cp", type=int, default=150)
     args = parser.parse_args()
@@ -847,6 +1104,14 @@ def parse_args() -> argparse.Namespace:
         parser.error("--collapse-window must be in [1, 20]")
     if not 1 <= args.collapse_min_events <= args.collapse_window:
         parser.error("--collapse-min-events must be within the collapse window")
+    if not 2 <= args.collapse_cumulative_window <= 20:
+        parser.error("--collapse-cumulative-window must be in [2, 20]")
+    if not 2 <= args.collapse_cumulative_min_events <= args.collapse_cumulative_window:
+        parser.error("--collapse-cumulative-min-events must be within the cumulative window")
+    if args.collapse_cumulative_min_loss_cp < 1 or args.collapse_cumulative_total_cp < 1:
+        parser.error("cumulative CP thresholds must be positive")
+    if args.collapse_cumulative_min_net_drop_cp < 0:
+        parser.error("--collapse-cumulative-min-net-drop-cp cannot be negative")
     args.thresholds = {
         "review": args.threshold_review,
         "major": args.threshold_major,
@@ -890,6 +1155,11 @@ def main() -> int:
             "thresholds": args.thresholds,
             "collapse_window": args.collapse_window,
             "collapse_min_events": args.collapse_min_events,
+            "collapse_cumulative_window": args.collapse_cumulative_window,
+            "collapse_cumulative_min_events": args.collapse_cumulative_min_events,
+            "collapse_cumulative_min_loss_cp": args.collapse_cumulative_min_loss_cp,
+            "collapse_cumulative_total_cp": args.collapse_cumulative_total_cp,
+            "collapse_cumulative_min_net_drop_cp": args.collapse_cumulative_min_net_drop_cp,
             "stability_depth_offset": args.stability_depth_offset,
             "max_score_drift_cp": args.max_score_drift_cp,
             "score_perspective": "player who made the move",
