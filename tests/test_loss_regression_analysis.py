@@ -813,6 +813,13 @@ class TestChessRegressionClassifier(unittest.TestCase):
                 "analysis_quality": {"status": "not_checked", "depths_match": True},
                 "score_before": {"kind": "cp", "value_cp": 30},
                 "score_after": {"kind": "cp", "value_cp": 10},
+                "played_move_facts": {},
+                "best_move_facts": {},
+                "best_reply_facts": {},
+                "best_lines_before": [],
+                "best_lines_after": [],
+                "claimable_draws_before": [],
+                "claimable_draws_after": [],
                 "cp_loss": 20,
             }
 
@@ -1011,6 +1018,48 @@ class TestChessRegressionClassifier(unittest.TestCase):
         report["games"][0]["collapse"] = []
         with self.assertRaisesRegex(ValueError, "games\\[0\\]\\.collapse.*list"):
             validate_report_structure(report, "bad-report.json")
+
+    def test_report_validator_rejects_missing_game_moves_and_analysis_fields(self):
+        missing_moves = self._valid_report()
+        del missing_moves["games"][0]["moves"]
+        with self.assertRaisesRegex(ValueError, "games\\[0\\]\\.moves"):
+            validate_report_structure(missing_moves, "missing.json")
+
+        missing_analysis = self._valid_report()
+        del missing_analysis["games"][0]["moves"][0]["analysis_after"]
+        with self.assertRaisesRegex(ValueError, "moves\\[0\\]\\.analysis_after"):
+            validate_report_structure(missing_analysis, "missing.json")
+
+    def test_report_validator_rejects_non_object_move_facts_and_wrong_draw_claim_type(self):
+        malformed_facts = self._valid_report()
+        malformed_facts["games"][0]["moves"][0]["best_move_facts"] = True
+        with self.assertRaisesRegex(ValueError, "best_move_facts.*bool"):
+            validate_report_structure(malformed_facts, "facts.json")
+
+        malformed_claims = self._valid_report()
+        malformed_claims["games"][0]["moves"][0]["claimable_draws_before"] = "threefold"
+        with self.assertRaisesRegex(ValueError, "claimable_draws_before.*str"):
+            validate_report_structure(malformed_claims, "claims.json")
+
+    def test_report_validator_rejects_focus_flag_that_disagrees_with_exact_player(self):
+        report = self._valid_report(
+            schema_version=2,
+            focus_filter_applied=True,
+            focus_player="Alex",
+        )
+        report["games"][0]["moves"][1]["is_focus_player"] = True
+        with self.assertRaisesRegex(ValueError, "does not match the exact PGN player identity"):
+            validate_report_structure(report, "spoofed-focus.json")
+
+    def test_report_validator_rejects_inconsistent_focus_match_count(self):
+        report = self._valid_report(
+            schema_version=2,
+            focus_filter_applied=True,
+            focus_player="Alex",
+        )
+        report["summary"]["focus_player_games_matched"] = 0
+        with self.assertRaisesRegex(ValueError, "does not match the number of completed games"):
+            validate_report_structure(report, "focus-count.json")
 
     def test_report_validator_rejects_wrong_analysis_before_and_after_types(self):
         for field in ("analysis_before", "analysis_after"):
