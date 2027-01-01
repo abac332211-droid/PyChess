@@ -1478,6 +1478,10 @@ def main():
             assert reset_snapshot["history"] == [], reset_snapshot
             assert not reset_snapshot["playHistoryUnavailable"], reset_snapshot
             assert reset_snapshot["gameStatus"] is None, reset_snapshot
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatusReady === true",
+                timeout=15000,
+            )
 
             # Hold status revalidation only after the browser has actually issued
             # the request and the server has returned its HTTP response. Recording
@@ -1520,13 +1524,15 @@ def main():
               return {
                 mode: s.mode, fen: s.fen, history: s.history,
                 playHistoryUnavailable: s.playHistoryUnavailable,
-                gameStatus: s.gameStatus
+                gameStatus: s.gameStatus,
+                gameStatusReady: s.gameStatusReady
               };
             }""")
             assert status_before["mode"] == "play", status_before
             assert isinstance(status_before["history"], list), status_before
             assert not status_before["playHistoryUnavailable"], status_before
             assert status_before["gameStatus"] is None, status_before
+            assert status_before["gameStatusReady"] is True, status_before
 
             # Do not return this async operation from page.evaluate: Playwright
             # would await it, while this test deliberately holds its response
@@ -1572,6 +1578,10 @@ def main():
             })""")
             assert status_response["error"] is None, status_response
             assert status_response["status"] == {"status": 200, "ok": True}, status_response
+            readiness_during_refresh = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatusReady"
+            )
+            assert readiness_during_refresh is True, readiness_during_refresh
             page.locator("#sq-e2").click()
             page.wait_for_function(
                 "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
