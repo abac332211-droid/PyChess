@@ -719,7 +719,9 @@ def _analyze_one_game(
             engine, board, mover, args.depth, args.multipv,
             args.stability_depth_offset, args.max_score_drift_cp,
         )
-        board_after = board.copy(stack=False)
+        # Preserve the full PGN stack: UCI analysis and draw-claim
+        # detection need repetition history, not just the resulting FEN.
+        board_after = board.copy(stack=True)
         board_after.push(move)
         after_fen = board_after.fen(en_passant="fen")
         after = analyse_snapshot(
