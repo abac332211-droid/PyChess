@@ -88,6 +88,7 @@ def run_record(
         "id": run_id,
         "name": name,
         "path": path,
+        "workflow_id": 445295036 if path == EDU_PATH else 446603194,
         "run_number": run_number,
         "run_attempt": run_attempt,
         "head_sha": head_sha,
@@ -320,10 +321,18 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
         fixture["runs"][0]["event"] = "push"
         self.assert_rejected(fixture, "No matching workflow run found for required workflow")
 
-    def test_rejects_wrong_workflow_name_or_path(self):
+    def test_newest_owner_run_with_wrong_path_does_not_fall_back_to_older_success(self):
         fixture = base_fixture()
-        fixture["runs"][0]["path"] = ".github/workflows/unrelated.yml"
-        self.assert_rejected(fixture, "No matching workflow run found for required workflow")
+        older = run_record(1099, EDU_NAME, EDU_PATH, 1417)
+        newest = run_record(1101, EDU_NAME, EDU_PATH, 1418)
+        newest["path"] = ".github/workflows/unrelated.yml"
+        fixture["runs"] = [older, newest, fixture["runs"][1]]
+        fixture["jobs"]["1099"] = {"jobs": passing_jobs()}
+        fixture["jobs"]["1101"] = {"jobs": passing_jobs()}
+        self.assert_rejected(
+            fixture,
+            "Newest run for workflow ID 445295036 has unexpected name/path",
+        )
 
     def test_workflow_names_and_paths_match_their_owning_sources(self):
         workflow_text = WORKFLOW.read_text(encoding="utf-8")
@@ -344,6 +353,9 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
             workflow_text,
         )
 
+        self.assertIn('expected_workflow_ids["educational-arrows-mvp"]="445295036"', workflow_text)
+        self.assertIn('expected_workflow_ids["Android APK and emulator validation"]="446603194"', workflow_text)
+
         if not (ROOT / EDU_PATH).is_file() or not (ROOT / ANDROID_PATH).is_file():
             self.skipTest("owner workflow files are absent from this focused local fixture")
         educational = (ROOT / EDU_PATH).read_text(encoding="utf-8")
@@ -356,10 +368,18 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
         self.assertIn(f"name: {ANDROID_JOB}", android)
         self.assertIn(f"name: {INSTRUMENTATION_STEP}", android)
 
-    def test_rejects_wrong_workflow_display_name_even_when_path_matches(self):
+    def test_newest_owner_run_with_wrong_name_does_not_fall_back_to_older_success(self):
         fixture = base_fixture()
-        fixture["runs"][0]["name"] = "unrelated-workflow"
-        self.assert_rejected(fixture, "No matching workflow run found for required workflow")
+        older = run_record(1099, EDU_NAME, EDU_PATH, 1417)
+        newest = run_record(1101, EDU_NAME, EDU_PATH, 1418)
+        newest["name"] = "unrelated-workflow"
+        fixture["runs"] = [older, newest, fixture["runs"][1]]
+        fixture["jobs"]["1099"] = {"jobs": passing_jobs()}
+        fixture["jobs"]["1101"] = {"jobs": passing_jobs()}
+        self.assert_rejected(
+            fixture,
+            "Newest run for workflow ID 445295036 has unexpected name/path",
+        )
 
     def test_rejects_wrong_required_job_name(self):
         fixture = base_fixture()

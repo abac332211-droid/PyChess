@@ -96,6 +96,9 @@ jobs:
           expected_workflows["Build PyChess APK and test on Android emulator"]="Android APK and emulator validation"
           expected_workflow_paths["educational-arrows-mvp"]=".github/workflows/educational-arrows-mvp.yml"
           expected_workflow_paths["Android APK and emulator validation"]=".github/workflows/android-apk.yml"
+          declare -A expected_workflow_ids=()
+          expected_workflow_ids["educational-arrows-mvp"]="445295036"
+          expected_workflow_ids["Android APK and emulator validation"]="446603194"
 
           declare -A selected_jobs=()
           declare -A selected_run_ids=()
@@ -114,14 +117,19 @@ jobs:
           do
             expected_workflow="${expected_workflows[$required]}"
             expected_workflow_path="${expected_workflow_paths[$expected_workflow]}"
+            expected_workflow_id="${expected_workflow_ids[$expected_workflow]}"
             if [[ -z "${selected_workflow_run_ids[$expected_workflow]+present}" ]]; then
               selected_run=""
               while IFS= read -r run_id; do
                 [[ -n "$run_id" ]] || continue
-                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .event == "pull_request")' <<< "$workflow_runs")"
-                run_name="$(jq -r '.name // ""' <<< "$run_record")"
-                run_path="$(jq -r '.path // ""' <<< "$run_record")"
-                if [[ "$run_name" == "$expected_workflow" && "$run_path" == "$expected_workflow_path" ]]; then
+                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" --argjson workflow_id "$expected_workflow_id" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .event == "pull_request" and .workflow_id == $workflow_id)' <<< "$workflow_runs")"
+                if [[ -n "$run_record" && "$run_record" != "null" ]]; then
+                  run_name="$(jq -r '.name // ""' <<< "$run_record")"
+                  run_path="$(jq -r '.path // ""' <<< "$run_record")"
+                  if [[ "$run_name" != "$expected_workflow" || "$run_path" != "$expected_workflow_path" ]]; then
+                    echo "::error::Newest run for workflow ID $expected_workflow_id has unexpected name/path: name='$run_name' path='$run_path'."
+                    exit 1
+                  fi
                   selected_run="$run_record"
                   selected_workflow_run_ids["$expected_workflow"]="$run_id"
                   selected_workflow_status["$expected_workflow"]="$(jq -r '.status // ""' <<< "$run_record")"
