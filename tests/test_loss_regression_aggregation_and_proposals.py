@@ -316,7 +316,7 @@ class TestAggregationHardening(unittest.TestCase):
             {"games": [malformed_nested]},
         ])
         self.assertEqual(agg["raw_metrics"]["malformed_reports_skipped"], 1)
-        self.assertEqual(agg["raw_metrics"]["malformed_moves_skipped"], 1)
+        self.assertEqual(agg["raw_metrics"]["data_quality"]["malformed_moves_skipped"], 1)
         self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
 
 
@@ -358,7 +358,15 @@ class TestProposalsHardening(unittest.TestCase):
                     headers={"White": "PyChess", "Black": "SF", "Opening": f"Unk-{j}"},
                 )
             )
-        return aggregate_reports([classify_report({"games": games})])
+        # This fixture models the supported legacy analyzer schema (v1).
+        # The v1 validator checks nested analysis objects when present, so omit
+        # those incomplete v2-shaped placeholders from these focused classifier inputs.
+        for game in games:
+            for move in game["moves"]:
+                move.pop("analysis_before", None)
+                move.pop("analysis_after", None)
+        legacy_report = {"schema_version": 1, "configuration": {}, "games": games}
+        return aggregate_reports([classify_report(legacy_report)])
 
     def test_generate_proposals_validates_thresholds_types_and_std_cp_directly(self):
         valid_agg = self._three_legal_hanging_games_agg()
