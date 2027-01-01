@@ -17,7 +17,6 @@ from tools.aggregate_loss_regressions import (
     infer_game_phase,
     _opening_key,
 )
-from tools.classify_chess_regressions import classify_report
 from tools.propose_engine_improvements import (
     _atomic_write_pair as prop_atomic_write_pair,
     generate_proposals,
@@ -655,15 +654,11 @@ class TestProposalsHardening(unittest.TestCase):
                     headers={"White": "PyChess", "Black": "SF", "Opening": f"Unk-{j}"},
                 )
             )
-        # This fixture models the supported legacy analyzer schema (v1).
-        # The v1 validator checks nested analysis objects when present, so omit
-        # those incomplete v2-shaped placeholders from these focused classifier inputs.
-        for game in games:
-            for move in game["moves"]:
-                move.pop("analysis_before", None)
-                move.pop("analysis_after", None)
+        # Feed the raw v1-shaped evidence directly to the aggregator. It
+        # reclassifies from move facts itself; keep both analysis score records
+        # because the aggregator verifies score provenance against them.
         legacy_report = {"schema_version": 1, "configuration": {}, "games": games}
-        return aggregate_reports([classify_report(legacy_report)])
+        return aggregate_reports([legacy_report])
 
     def test_missing_opening_tags_do_not_infer_independence_from_move_prefixes(self):
         agg = self._three_legal_hanging_games_agg(include_opening_tags=False)
