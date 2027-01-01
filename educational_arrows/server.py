@@ -1869,6 +1869,11 @@ def _require_game_session(
 def _record_game_session_response(payload: dict, result: dict):
     if not _game_context_enabled(payload):
         return
+    if "gameStatus" not in payload or "gameClaim" not in payload:
+        raise GameSessionError(
+            "تحديث حالة الجلسة يحتاج لقطة الحالة التي تحقّق منها العميل."
+        )
+
     status = result.get("status")
     claim_record = result.get("drawClaimedByEngine")
     if claim_record is None and status in (
@@ -1882,15 +1887,30 @@ def _record_game_session_response(payload: dict, result: dict):
                 "claim": raw_claim,
                 "move": result.get("announcedMove"),
             }
-    _remember_game_session(
-        payload,
-        result.get("fen"),
-        result.get("startFen", _request_start_fen(payload)),
-        result.get("history", result.get("moves")),
-        status,
-        claim_record,
-    )
 
+    # A long engine response may race with a draw claim, undo, or new-game
+    # request from another tab using the same clientId. Compare the exact
+    # pre-request state and commit while holding the same re-entrant lock.
+    # Otherwise an older response could overwrite a newer terminal state.
+    input_fen = payload.get("fen", START_FEN)
+    input_start_fen = _request_start_fen(payload)
+    input_history = _payload_history(payload)
+    with _GAME_SESSION_LOCK:
+        _require_game_session(
+            payload,
+            input_fen,
+            input_start_fen,
+            input_history,
+            allow_terminal=True,
+        )
+        _remember_game_session(
+            payload,
+            result.get("fen"),
+            result.get("startFen", input_start_fen),
+            result.get("history", result.get("moves")),
+            status,
+            claim_record,
+        )
 
 def game_state_payload(payload: dict) -> dict:
     """Compatibility endpoint shape used by clients predating /api/status."""
