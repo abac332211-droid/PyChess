@@ -328,6 +328,18 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertEqual(result["kind"], "mate_transition")
         self.assertIsNone(result["cp_loss_sum"])
 
+    def test_unstable_mate_transition_is_not_counted_as_collapse(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        move = _collapse_move(
+            17, white, None, before_cp=None, after_cp=40,
+            mate_transition="winning_mate_no_longer_proven",
+            before_kind="mate", after_kind="cp",
+        )
+        move["analysis_quality"]["status"] = "unstable"
+        move["analysis_before"]["stability"]["status"] = "unstable"
+        result = detect_collapse([move], chess.WHITE)
+        self.assertFalse(result["detected"])
+
     def test_mate_to_cp_loss_of_forced_win_is_detected_separately(self):
         white = chess.COLOR_NAMES[chess.WHITE]
         move = _collapse_move(
