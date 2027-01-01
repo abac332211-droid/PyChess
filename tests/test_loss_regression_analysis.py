@@ -5,6 +5,7 @@ import json
 from argparse import Namespace
 import subprocess
 import sys
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -24,6 +25,7 @@ from tools.analyze_loss_regressions import (
     _write_json_atomic,
     _claimable_draws,
     analyse_snapshot,
+    _analysis_quality,
     ROOT,
 )
 from tools.classify_chess_regressions import classify_move, classify_report
@@ -64,6 +66,11 @@ def _args(**overrides):
         "thresholds": {"review": 100, "major": 200, "severe": 400},
         "collapse_window": 3,
         "collapse_min_events": 2,
+        "collapse_cumulative_window": 4,
+        "collapse_cumulative_min_events": 3,
+        "collapse_cumulative_min_loss_cp": 20,
+        "collapse_cumulative_total_cp": 120,
+        "collapse_cumulative_min_net_drop_cp": 50,
     }
     values.update(overrides)
     return Namespace(**values)
@@ -76,14 +83,47 @@ def _parse_one(pgn_text):
     return game
 
 
-def _collapse_move(ply, side, cp_loss, quality="not_checked"):
+def _collapse_move(
+    ply,
+    side,
+    cp_loss,
+    quality="not_checked",
+    before_cp=100,
+    after_cp=None,
+    transition=None,
+    mate_transition=None,
+    before_kind="cp",
+    after_kind="cp",
+):
+    if after_cp is None and before_kind == after_kind == "cp":
+        after_cp = before_cp - cp_loss
+    before_stability = "stable" if quality == "stable" else (
+        "unstable" if quality == "unstable" else "not_checked"
+    )
     return {
         "ply": ply,
         "side": side,
-        "cp_loss": cp_loss,
-        "analysis_quality": {"status": quality, "depths_match": True},
-        "score_before": {"kind": "cp", "value_cp": 100},
-        "score_after": {"kind": "cp", "value_cp": 100 - cp_loss},
+        "cp_loss": cp_loss if before_kind == after_kind == "cp" else None,
+        "score_transition": transition,
+        "mate_transition": mate_transition,
+        "analysis_quality": {
+            "status": quality,
+            "depths_match": True,
+            "before_stability": before_stability,
+            "after_stability": before_stability,
+        },
+        "analysis_before": {
+            "depth": 8,
+            "terminal": False,
+            "stability": {"status": before_stability},
+        },
+        "analysis_after": {
+            "depth": 8,
+            "terminal": False,
+            "stability": {"status": before_stability},
+        },
+        "score_before": {"kind": before_kind, "value_cp": before_cp} if before_kind == "cp" else {"kind": before_kind, "value": 4},
+        "score_after": {"kind": after_kind, "value_cp": after_cp} if after_kind == "cp" else {"kind": after_kind, "value": -2},
     }
 
 
@@ -174,6 +214,133 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         self.assertEqual(result["kind"], "progressive")
         self.assertEqual(result["first_deterioration_ply"], 1)
         self.assertEqual(result["evidence_plies"], [1, 3])
+
+
+    def test_cumulative_subthreshold_losses_detect_progressive_collapse(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        black = chess.COLOR_NAMES[chess.BLACK]
+        moves = [
+            _collapse_move(1, white, 35, before_cp=420, after_cp=385),
+            _collapse_move(2, black, 0),
+            _collapse_move(3, white, 40, before_cp=350, after_cp=310),
+            _collapse_move(4, black, 0),
+            _collapse_move(5, white, 50, before_cp=275, after_cp=225),
+        ]
+        result = detect_collapse(moves, chess.WHITE)
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["kind"], "progressive")
+        self.assertEqual(result["trigger"], "cumulative_subthreshold_losses")
+        self.assertEqual(result["first_deterioration_ply"], 1)
+        self.assertEqual(result["evidence_plies"], [1, 3, 5])
+        self.assertEqual(result["cp_loss_sum"], 125)
+        self.assertGreaterEqual(result["net_position_drop_cp"], 50)
+
+    def test_advantage_to_draw_or_worse_is_detected(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        move = _collapse_move(
+            7, white, 150, before_cp=180, after_cp=0,
+            transition="advantage_to_draw_or_worse",
+        )
+        result = detect_collapse([move], chess.WHITE)
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["kind"], "advantage_to_draw")
+        self.assertEqual(result["trigger"], "advantage_to_draw_or_worse")
+
+    def test_advantage_to_loss_is_detected_as_distinct_transition(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        move = _collapse_move(
+            11, white, 330, before_cp=220, after_cp=-110,
+            transition="advantage_to_disadvantage",
+        )
+        result = detect_collapse([move], chess.WHITE)
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["kind"], "advantage_to_loss")
+        self.assertEqual(result["first_deterioration_ply"], 11)
+
+    def test_one_error_followed_by_stability_is_not_progressive_collapse(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        moves = [
+            _collapse_move(1, white, 85, before_cp=250, after_cp=165),
+            _collapse_move(3, white, 0, before_cp=170, after_cp=175),
+            _collapse_move(5, white, 0, before_cp=175, after_cp=180),
+            _collapse_move(7, white, 0, before_cp=180, after_cp=180),
+        ]
+        result = detect_collapse(moves, chess.WHITE)
+        self.assertFalse(result["detected"])
+        self.assertEqual(result["first_deterioration_ply"], None)
+
+    def test_unstable_deeper_search_evaluations_are_excluded(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        moves = [
+            _collapse_move(1, white, 45, "unstable", 360, 315),
+            _collapse_move(3, white, 45, "unstable", 300, 255),
+            _collapse_move(5, white, 45, "unstable", 245, 200),
+        ]
+        result = detect_collapse(moves, chess.WHITE)
+        self.assertFalse(result["detected"])
+
+    def test_analysis_quality_prefers_unstable_over_score_kind_mismatch(self):
+        before = {
+            "depth": 8,
+            "score": {"kind": "mate", "value": 4},
+            "terminal": False,
+            "stability": {"status": "unstable"},
+        }
+        after = {
+            "depth": 8,
+            "score": {"kind": "cp", "value_cp": 120},
+            "terminal": False,
+            "stability": {"status": "stable"},
+        }
+        quality = _analysis_quality(before, after)
+        self.assertEqual(quality["status"], "unstable")
+        self.assertFalse(quality["score_kinds_match"])
+
+    def test_mate_transition_is_detected_without_converting_to_cp(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        move = _collapse_move(
+            13, white, None, before_cp=None, after_cp=None,
+            mate_transition="winning_mate_to_losing_mate",
+            before_kind="mate", after_kind="mate",
+        )
+        result = detect_collapse([move], chess.WHITE)
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["kind"], "mate_transition")
+        self.assertIsNone(result["cp_loss_sum"])
+
+    def test_mate_to_cp_loss_of_forced_win_is_detected_separately(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        move = _collapse_move(
+            15, white, None, before_cp=None, after_cp=40,
+            mate_transition="winning_mate_no_longer_proven",
+            before_kind="mate", after_kind="cp",
+        )
+        move["analysis_quality"]["status"] = "incomparable"
+        result = detect_collapse([move], chess.WHITE)
+        self.assertTrue(result["detected"])
+        self.assertEqual(result["kind"], "mate_transition")
+        self.assertEqual(result["trigger"], "winning_mate_no_longer_proven")
+
+    def test_confidence_increases_with_verified_quality_and_more_evidence(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        unchecked = [
+            _collapse_move(1, white, 35, "not_checked", 420, 385),
+            _collapse_move(3, white, 40, "not_checked", 350, 310),
+            _collapse_move(5, white, 50, "not_checked", 275, 225),
+        ]
+        stable = [
+            _collapse_move(1, white, 35, "stable", 420, 385),
+            _collapse_move(3, white, 40, "stable", 350, 310),
+            _collapse_move(5, white, 50, "stable", 275, 225),
+            _collapse_move(7, white, 55, "stable", 220, 165),
+        ]
+        low_quality = detect_collapse(unchecked, chess.WHITE)
+        high_quality = detect_collapse(stable, chess.WHITE)
+        self.assertTrue(low_quality["detected"])
+        self.assertTrue(high_quality["detected"])
+        self.assertGreater(high_quality["confidence_score"], low_quality["confidence_score"])
+        self.assertEqual(high_quality["confidence"], "high")
+        self.assertEqual(high_quality["confidence_factors"]["stable_analysis_count"], 4)
 
     def test_single_severe_blunder_is_detected_without_two_event_streak(self):
         white = chess.COLOR_NAMES[chess.WHITE]
