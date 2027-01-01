@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aggregate classified PGN loss-regression reports across independent games.
+"""Aggregate raw or classified PGN loss-regression reports across independent games.
 
 Policy & scientific boundaries:
 - Exact duplicate reports (full analytical payload) and exact duplicate game
@@ -35,7 +35,7 @@ if str(ROOT) not in sys.path:
 
 import chess
 
-from tools.classify_chess_regressions import KNOWN_CATEGORIES, classify_move
+from tools.classify_chess_regressions import classify_move
 
 STANDARD_START_FEN = chess.STARTING_FEN
 SEVERE_MATE_TRANSITIONS = frozenset({
