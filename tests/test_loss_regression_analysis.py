@@ -19,6 +19,7 @@ from tools.analyze_loss_regressions import (
     iter_pgn_games,
     move_facts,
     score_to_record,
+    _write_json_atomic,
 )
 from tools.classify_chess_regressions import classify_move, classify_report
 
@@ -68,6 +69,17 @@ def _parse_one(pgn_text):
     if game is None:
         raise AssertionError("test PGN did not parse")
     return game
+
+
+def _collapse_move(ply, side, cp_loss, quality="not_checked"):
+    return {
+        "ply": ply,
+        "side": side,
+        "cp_loss": cp_loss,
+        "analysis_quality": {"status": quality, "depths_match": True},
+        "score_before": {"kind": "cp", "value_cp": 100},
+        "score_after": {"kind": "cp", "value_cp": 100 - cp_loss},
+    }
 
 
 class TestLossRegressionAnalysis(unittest.TestCase):
@@ -126,10 +138,10 @@ class TestLossRegressionAnalysis(unittest.TestCase):
         white = chess.COLOR_NAMES[chess.WHITE]
         black = chess.COLOR_NAMES[chess.BLACK]
         moves = [
-            {"ply": 1, "side": white, "cp_loss": 110},
-            {"ply": 2, "side": black, "cp_loss": 0},
-            {"ply": 3, "side": white, "cp_loss": 120},
-            {"ply": 4, "side": black, "cp_loss": 0},
+            _collapse_move(1, white, 110),
+            _collapse_move(2, black, 0),
+            _collapse_move(3, white, 120),
+            _collapse_move(4, black, 0),
         ]
         result = detect_collapse(moves, chess.WHITE, window=3, min_events=2)
         self.assertTrue(result["detected"])
@@ -140,7 +152,7 @@ class TestLossRegressionAnalysis(unittest.TestCase):
     def test_single_severe_blunder_is_detected_without_two_event_streak(self):
         white = chess.COLOR_NAMES[chess.WHITE]
         result = detect_collapse(
-            [{"ply": 9, "side": white, "cp_loss": 450}],
+            [_collapse_move(9, white, 450)],
             chess.WHITE,
         )
         self.assertTrue(result["detected"])
@@ -150,10 +162,24 @@ class TestLossRegressionAnalysis(unittest.TestCase):
     def test_no_collapse_is_reported_without_evidence(self):
         white = chess.COLOR_NAMES[chess.WHITE]
         result = detect_collapse(
-            [{"ply": 1, "side": white, "cp_loss": 30}],
+            [_collapse_move(1, white, 30)],
             chess.WHITE,
         )
         self.assertFalse(result["detected"])
+
+    def test_incomparable_depth_losses_do_not_create_collapse(self):
+        white = chess.COLOR_NAMES[chess.WHITE]
+        move = _collapse_move(1, white, 500, quality="incomparable")
+        move["analysis_quality"]["depths_match"] = False
+        result = detect_collapse([move], chess.WHITE)
+        self.assertFalse(result["detected"])
+
+    def test_json_checkpoint_is_atomic_and_readable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            _write_json_atomic({"status": "completed", "count": 2}, path)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["count"], 2)
+            self.assertFalse(path.with_name(path.name + ".tmp").exists())
 
     def test_pgn_reader_reconstructs_multiple_games(self):
         text = (
