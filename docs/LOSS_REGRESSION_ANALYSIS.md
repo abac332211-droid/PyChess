@@ -59,6 +59,29 @@ Mate and terminal results are serialized as separate score kinds and never conve
 
 Depth mismatch, terminal positions, and score-kind mismatch are marked as incomparable. Optional stability verification can be enabled with --stability-depth-offset; it performs an additional deeper search on each analyzed position. A changed best move alone is recorded, but it does not automatically prove score instability.
 
+## JSON report schema and player identity
+
+The analyzer emits report schema version 2. Version 2 adds auditable focus-player metadata without removing the existing report, game, move, score, PV, collapse, or engine-provenance fields:
+
+- `configuration.focus_player`: the requested player name, or null when none was selected;
+- `configuration.focus_filter_applied`: true only when a player was explicitly selected;
+- `configuration.focus_match_policy`: `trimmed_casefold_exact`;
+- `summary.focus_player_games_matched`: the number of successfully analyzed games containing one exact player-name match;
+- `game.focus_player_side`: `white`, `black`, or null;
+- `move.is_focus_player`: null when no focus player was selected; otherwise true only for that player's moves and false for the opponent's moves.
+
+Matching trims surrounding/repeated whitespace and applies Unicode case-folding, but compares the complete player names. It is not a substring or prefix search. If the requested identity matches both player headers in one game, that game is rejected as `invalid_player_identity` rather than ambiguously assigning its moves.
+
+The classifier accepts schema versions 1 and 2 for ordinary all-move classification. It validates the report structure before consuming nested fields and reports the input filename, game index, and field path for malformed values. The CLI exits with code 2 and a concise error for empty, malformed, or structurally invalid input. The optional `--focus-only` mode is fail-closed: it requires schema version 2, an applied exact-match filter, at least one matched game, and at least one move explicitly marked true. It will not infer player identity from old schema-version-1 reports or from missing flags.
+
+Example:
+
+    python tools/classify_chess_regressions.py \\
+      --input artifacts/loss-regression-analysis.json \\
+      --focus-only
+
+The classifier's own nested `classification.schema_version` is independent of the top-level analyzer report schema version.
+
 ## Collapse detection
 
 Initial thresholds are configurable:
@@ -109,7 +132,11 @@ Run classification independently, preserving the raw report:
 
 ## Checkpoint and failure behavior
 
-The analyzer atomically replaces JSON and Markdown report files using a temporary sibling file. It saves a checkpoint after each completed game and writes a final interrupted or failed status when it can handle the interruption or exception. An interrupted in-progress game may not have a completed-game record; the last completed games remain intact. Temporary files are replaced only after a complete serialization.
+The analyzer and classifier atomically replace JSON and Markdown outputs using a uniquely named temporary file in the destination directory, flush and sync the completed contents, and then call `os.replace`. A failed write or replace removes the temporary file and leaves the previous destination untouched when failure occurs before replacement. This protects readers from partial files.
+
+Temporary-file uniqueness prevents concurrent writers from colliding on a shared `.tmp` filename; it does not serialize writes to the final destination. If two processes write the same output path, the last successful `os.replace` wins. There is no lock, merge, or ordering guarantee; callers needing deterministic ownership must use distinct output paths or coordinate externally.
+
+The analyzer saves a checkpoint after each completed game and writes a final interrupted or failed status when it can handle the interruption or exception. An interrupted in-progress game may not have a completed-game record; the last completed games remain intact.
 
 A completed_with_limits_or_errors report is not a full-dataset PASS. In particular, reaching a non-zero --max-games cap means full PGN coverage has not been established.
 
