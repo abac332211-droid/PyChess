@@ -1766,15 +1766,42 @@ def main():
             pre_release = page.evaluate("""() => ({
               health: window.__mixedTap.preReleaseHealth,
               attempt: window.__mixedTap.preReleaseSupersedeAttempt,
+              cancel: window.__mixedTap.cancels[0],
               playRequest: window.__mixedTap.playRequest
             })""")
             assert pre_release["health"]["searchBusy"] is True, pre_release
-            assert pre_release["attempt"]["sent"] is False, pre_release
-            assert pre_release["attempt"]["outcome"] == "suppressed_already_sent_for_search", pre_release
             assert pre_release["attempt"]["searchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
             assert pre_release["health"]["testDiagnostics"]["stopCommandCount"] == 1, pre_release
             assert pre_release["health"]["testDiagnostics"]["activeSearchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
             assert pre_release["health"]["testDiagnostics"]["lastCompletedSearchId"] != page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+
+            # The cancel endpoint and the replacement request may race. Both
+            # orders are valid: either explicit cancellation sends the one STOP
+            # and the replacement is suppressed, or the replacement sends the
+            # one STOP and the now-stale cancellation is rejected. The invariant
+            # is exactly one STOP for search A before search B can start.
+            cancel = pre_release["cancel"]
+            assert cancel["status"] == 200, pre_release
+            assert str(cancel["body"]["requestId"]) == pre_release["health"]["testDiagnostics"]["lastCancel"]["requestId"], pre_release
+            assert cancel["payload"].get("pending") is not True, pre_release
+            explicit_cancel_won = (
+                cancel["payload"].get("cancelled") is True
+                and cancel["payload"].get("stale") is False
+                and pre_release["health"]["testDiagnostics"]["lastCancel"]["stopSent"] is True
+            )
+            replacement_won = (
+                cancel["payload"].get("cancelled") is False
+                and cancel["payload"].get("stale") is True
+                and pre_release["health"]["testDiagnostics"]["lastCancel"]["stopSent"] is False
+                and pre_release["attempt"]["sent"] is True
+                and pre_release["attempt"]["outcome"] == "sent_to_uci_stdin"
+            )
+            assert explicit_cancel_won or replacement_won, pre_release
+            if explicit_cancel_won:
+                assert pre_release["attempt"]["sent"] is False, pre_release
+                assert pre_release["attempt"]["outcome"] == "suppressed_already_sent_for_search", pre_release
+            else:
+                assert pre_release["attempt"]["sent"] is True, pre_release
             stop_wait_deadline = time.monotonic() + 5.0
             while time.monotonic() < stop_wait_deadline:
                 if "STOP_WAIT:1" in mock_log_path.read_text(encoding="utf-8").splitlines():
@@ -2576,12 +2603,24 @@ def main():
                 timeout=15000,
             )
             status_text = page.locator("#status").inner_text()
-            assert "التكرار الثلاثي" in status_text, {
+            result_text = page.locator("#game-result").inner_text()
+            overlay_text = page.locator("#game-result-overlay").inner_text()
+            assert "انتهت المباراة" in status_text, {
                 "status_text": status_text,
                 "snapshot": page.evaluate("() => window.__PYCHESS_TEST__.snapshot()"),
                 "status_outer_html": page.locator("#status").evaluate("(el) => el.outerHTML"),
-                "result_text": page.locator("#game-result").inner_text(),
-                "overlay_text": page.locator("#game-result-overlay").inner_text(),
+                "result_text": result_text,
+                "overlay_text": overlay_text,
+            }
+            assert "تعادل بمطالبة التكرار الثلاثي" in result_text, {
+                "status_text": status_text,
+                "result_text": result_text,
+                "overlay_text": overlay_text,
+            }
+            assert "تعادل بمطالبة التكرار الثلاثي" in overlay_text, {
+                "status_text": status_text,
+                "result_text": result_text,
+                "overlay_text": overlay_text,
             }
             assert page.locator("#claim-draw").is_hidden()
             assert page.locator("#game-result-overlay").is_visible()
