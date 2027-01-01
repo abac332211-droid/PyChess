@@ -625,11 +625,17 @@ def aggregate_reports(
             malformed_reports_skipped += 1
             continue
         report_focus = configuration.get("focus_player")
+        if report_focus is not None and not isinstance(report_focus, str):
+            malformed_reports_skipped += 1
+            continue
         raw_games = report.get("games") or []
 
         prepared_games: list[tuple[str, str, int, dict[str, Any], list[dict[str, Any]]]] = []
         for game_pos, game in enumerate(raw_games):
             if not isinstance(game, dict):
+                malformed_games_skipped += 1
+                continue
+            if not isinstance(game.get("status"), str):
                 malformed_games_skipped += 1
                 continue
             raw_moves = game.get("moves")
@@ -735,9 +741,17 @@ def aggregate_reports(
                 opening_plies[opening_key] += 1
 
                 quality_obj = move.get("analysis_quality")
-                if not isinstance(quality_obj, dict):
-                    quality_obj = {}
+                if quality_obj is not None and not isinstance(quality_obj, dict):
+                    malformed_moves_skipped += 1
+                    continue
+                quality_obj = quality_obj or {}
                 quality = quality_obj.get("status")
+                if quality is not None and not isinstance(quality, str):
+                    malformed_moves_skipped += 1
+                    continue
+                if "depths_match" in quality_obj and not isinstance(quality_obj["depths_match"], bool):
+                    malformed_moves_skipped += 1
+                    continue
                 before_obj = move.get("analysis_before")
                 after_obj = move.get("analysis_after")
                 if (before_obj is not None and not isinstance(before_obj, dict)) or (
@@ -745,8 +759,19 @@ def aggregate_reports(
                 ):
                     malformed_moves_skipped += 1
                     continue
-                before_terminal = bool((before_obj or {}).get("terminal"))
-                after_terminal = bool((after_obj or {}).get("terminal"))
+                if (
+                    isinstance(before_obj, dict)
+                    and "terminal" in before_obj
+                    and not isinstance(before_obj["terminal"], bool)
+                ) or (
+                    isinstance(after_obj, dict)
+                    and "terminal" in after_obj
+                    and not isinstance(after_obj["terminal"], bool)
+                ):
+                    malformed_moves_skipped += 1
+                    continue
+                before_terminal = (before_obj or {}).get("terminal", False)
+                after_terminal = (after_obj or {}).get("terminal", False)
                 depths_match = quality_obj.get("depths_match")
 
                 raw_loss = move.get("cp_loss")
@@ -766,6 +791,9 @@ def aggregate_reports(
                         invalid_cp_loss_count += 1
 
                 mate_transition = move.get("mate_transition")
+                if mate_transition is not None and not isinstance(mate_transition, str):
+                    malformed_moves_skipped += 1
+                    continue
                 is_collapse_ply = (side, ply_int) in collapse_plies
                 is_unstable_event = quality == "unstable"
                 is_mate_event = (
@@ -792,10 +820,11 @@ def aggregate_reports(
 
                 critical_events_total += 1
                 classification = move.get("classification")
-                if (
-                    not isinstance(classification, dict)
-                    or classification.get("category") not in KNOWN_CATEGORIES
-                ):
+                category_value = (
+                    classification.get("category")
+                    if isinstance(classification, dict) else None
+                )
+                if not isinstance(category_value, str) or category_value not in KNOWN_CATEGORIES:
                     classification = classify_move(move)
                 category = classification["category"]
 
