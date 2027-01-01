@@ -1034,6 +1034,22 @@ class TestChessRegressionClassifier(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "moves\\[0\\]\\.analysis_after"):
             validate_report_structure(missing_analysis, "missing.json")
 
+    def test_report_validator_rejects_string_booleans_in_move_facts(self):
+        report = self._valid_report()
+        report["games"][0]["moves"][0]["best_move_facts"]["capture"] = "False"
+        with self.assertRaisesRegex(ValueError, "best_move_facts\\.capture.*str"):
+            validate_report_structure(report, "fact-boolean.json")
+
+    def test_report_validator_checks_terminal_score_semantics(self):
+        report = self._valid_report()
+        report["games"][0]["moves"][0]["analysis_after"]["score"] = {
+            "kind": "terminal",
+            "terminal_status": "not-a-terminal-kind",
+            "winner": "white",
+        }
+        with self.assertRaisesRegex(ValueError, "analysis_after\\.score\\.terminal_status"):
+            validate_report_structure(report, "terminal-score.json")
+
     def test_report_validator_rejects_non_object_move_facts_and_wrong_draw_claim_type(self):
         malformed_facts = self._valid_report()
         malformed_facts["games"][0]["moves"][0]["best_move_facts"] = True
