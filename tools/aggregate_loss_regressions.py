@@ -204,23 +204,32 @@ def _eligible_sides_for_game(
                 has_any_player_name = True
             if needle == normalized_name and normalized_name:
                 matched.add(side)
+        # A name matching both PGN headers is ambiguous. Never treat both
+        # sides as one focus player, even if an upstream report was malformed.
+        if len(matched) > 1:
+            return set(), True
         return matched, (not has_any_player_name)
 
-    matched = set()
-    missing_focus_flags = False
+    matched: set[str] = set()
     for side in ("white", "black"):
         side_moves = [m for m in moves if m.get("side") == side]
-        if side_moves:
-            explicit_flags = [
-                m.get("is_focus_player")
-                for m in side_moves
-                if isinstance(m.get("is_focus_player"), bool)
-            ]
-            if not explicit_flags:
-                missing_focus_flags = True
-            elif any(flag is True for flag in explicit_flags):
-                matched.add(side)
-    return matched, missing_focus_flags
+        if not side_moves:
+            continue
+
+        raw_flags = [m.get("is_focus_player") for m in side_moves]
+        # Focus flags are per-player, not per-move hints. Every move for a
+        # side must carry the same explicit boolean; partial, non-boolean or
+        # contradictory flags make the whole game's inferred identity unsafe.
+        if not all(isinstance(flag, bool) for flag in raw_flags):
+            return set(), True
+        if any(raw_flags) and not all(raw_flags):
+            return set(), True
+        if all(raw_flags):
+            matched.add(side)
+
+    if len(matched) > 1:
+        return set(), True
+    return matched, False
 
 
 def _collapse_evidence_plies(
