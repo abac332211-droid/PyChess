@@ -261,6 +261,29 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 0)
         self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
 
+    def test_aggregator_recomputes_stored_classification_from_raw_evidence(self):
+        move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="piece_hanging",
+        )
+        game = _make_game("spoofed-classification", [move])
+        result = aggregate_reports([{"games": [game]}])
+        categories = result["derived_metrics"]["ranked_categories"]
+        self.assertEqual(len(categories), 1)
+        self.assertEqual(categories[0]["category"], "unknown")
+        self.assertEqual(result["raw_metrics"]["classification_label_mismatches"], 1)
+
+    def test_malformed_move_facts_are_skipped_before_classification(self):
+        move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category=None,
+        )
+        move["played_move_facts"] = ["not", "an", "object"]
+        game = _make_game("malformed-facts", [move])
+        result = aggregate_reports([{"games": [game]}])
+        self.assertEqual(result["raw_metrics"]["data_quality"]["malformed_moves_skipped"], 1)
+        self.assertEqual(result["raw_metrics"]["critical_events_total"], 0)
+
     def test_high_unknown_share_downgrades_other_categories_in_aggregation(self):
         games = [
             _make_game(f"h{i}", [_make_move(13 + i * 2, "white", MIDDLEGAME_WHITE_FEN, "a2a3", "d3d4", 200, category="piece_hanging")],
