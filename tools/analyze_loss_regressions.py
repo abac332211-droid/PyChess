@@ -17,13 +17,15 @@ import sys
 from pathlib import Path
 from typing import Any, Iterator
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 import chess
 import chess.engine
 import chess.pgn
 
 from tools.classify_chess_regressions import classify_move
-
-ROOT = Path(__file__).resolve().parents[1]
 PIECE_VALUES_CP = {
     chess.PAWN: 100,
     chess.KNIGHT: 300,
