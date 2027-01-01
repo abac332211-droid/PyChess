@@ -114,6 +114,25 @@ def classify_move(
             "limitation": "The move does not meet the configured review threshold.",
         }
 
+    draw_claims = move_record.get("claimable_draws_before") or []
+    score_after = move_record.get("score_after") or {}
+    missed_draw_position = (
+        score_after.get("kind") == "cp" and score_after.get("value_cp", 1) <= 0
+    ) or (
+        score_after.get("kind") == "mate" and score_after.get("value", 0) < 0
+    )
+    if draw_claims and missed_draw_position:
+        return {
+            "category": "missed_draw",
+            "confidence": "medium" if score_after.get("kind") == "mate" or score_after.get("value_cp", 0) < 0 else "low",
+            "evidence": [
+                {"kind": "claimable_draw_before_move", "rules": list(draw_claims)},
+                {"kind": "post_move_eval_not_winning", "score_after": score_after},
+                {"kind": "measured_cp_loss", "cp_loss": loss},
+            ],
+            "limitation": "A draw claim was available before the move; the engine evaluation after the played move is no longer winning. Review the full game context before attributing intent or a rules-handling defect.",
+        }
+
     played = move_record.get("played_move_facts") or {}
     best = move_record.get("best_move_facts") or {}
     reply = move_record.get("best_reply_facts") or {}
