@@ -123,7 +123,12 @@ def _normalize_position_key(fen_before: str) -> str:
         return "invalid_fen"
     try:
         board = chess.Board(fen_before)
-        return " ".join(board.fen(en_passant="fen").split()[:4])
+        if not board.is_valid():
+            return f"raw_invalid:{fen_before.strip()}"
+        # Use legal en-passant availability for position identity. A raw FEN
+        # target that cannot be captured legally (for example, because the
+        # capturing pawn is pinned) does not distinguish the legal position.
+        return " ".join(board.fen(en_passant="legal").split()[:4])
     except (ValueError, TypeError):
         return f"raw_invalid:{fen_before.strip()}"
 
@@ -135,6 +140,8 @@ def _validate_fen_and_uci(fen_before: str, uci: Any) -> tuple[bool, bool, str]:
     try:
         board = chess.Board(fen_before)
     except (ValueError, TypeError):
+        return False, False, "unknown"
+    if not board.is_valid():
         return False, False, "unknown"
 
     if not isinstance(uci, str) or not uci.strip():
@@ -308,6 +315,8 @@ def _validate_move_evidence(fen_before: str, move_record: dict[str, Any]) -> boo
     """Anchor played/best/reply fact records to legal moves and the reported FEN."""
     try:
         board = chess.Board(fen_before)
+        if not board.is_valid():
+            return False
         played_uci = move_record.get("played_move_uci")
         if not isinstance(played_uci, str):
             return False
