@@ -57,3 +57,37 @@ against that specific Stockfish setting under this protocol. It is not an Elo
 rating. Repeat with a second independent opening set and a larger sample before
 making public strength claims. The benchmark does not modify application code
 or user-facing behavior.
+
+## Product target ladder (owner-defined; not measured ratings)
+
+The intended five-level experience is deliberately non-linear. Levels 1 and 2
+are teaching opponents: they must make beginner-accessible mistakes and are
+not expected to compete with Stockfish 1320. Their approximate design targets
+are 700–800 and 1000–1100, respectively. Their purpose is to help beginners
+learn, not to maximize engine strength.
+
+Levels 3–5 are the stronger progression:
+
+| PyChess level | Intended role | Approximate target strength |
+|---|---|---:|
+| 1 | Beginner teaching opponent | 700–800 |
+| 2 | Easy teaching opponent | 1000–1100 |
+| 3 | Medium | around 1600; close to or slightly above the target |
+| 4 | Advanced | around 1900; close to the target |
+| 5 | Expert | around 2200 or higher |
+
+These numbers are owner-defined product targets and approximate calibration
+guides, not measured FIDE ratings, certified Elo values, or claims about the
+current implementation. The rating pool and time-control context must be kept
+consistent when validating them. In particular, Stockfish UCI_Elo settings
+such as 1320/1600/1900/2200 are Stockfish-internal strength controls, not
+human-rating measurements; cross-play against those anchors is supporting
+evidence only and must not be presented as a direct rating conversion.
+
+A benchmark result in which levels 1 or 2 lose heavily to Stockfish 1320 is
+therefore compatible with the intended design and is not, by itself, a defect.
+The relevant question is whether each level delivers its intended learning
+experience and whether levels 3–5 reach their stronger target bands. All
+claims about achieved strength still require adequate paired samples,
+uncertainty analysis, and independent confirmation. The cancelled/partial
+external benchmark is exploratory evidence only.
