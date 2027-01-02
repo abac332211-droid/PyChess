@@ -52,7 +52,9 @@ public final class MainActivity extends Activity {
     private static final int REQUESTED_SERVER_PORT = 0;
     private volatile String appUrl = "";
     private volatile File webRoot;
-    private static final long RENDERER_RECOVERY_TIMEOUT_MS = 60_000L;
+    // CI evidence shows a valid replacement load can take ~71s on the API-30 emulator.
+    // Keep recovery alive long enough for slow WebView providers while still failing closed.
+    private static final long RENDERER_RECOVERY_TIMEOUT_MS = 120_000L;
     // Some older WebView providers can deliver a main-frame error just before
     // onPageStarted for the same navigation.
     private static final long PENDING_MAIN_FRAME_ERROR_TTL_MS = 10_000L;
