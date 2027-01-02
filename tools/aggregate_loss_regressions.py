@@ -804,13 +804,11 @@ def _analytical_game_fingerprint(
     """Digest one game analysis while keeping content identity independent from engine settings."""
     return _canonical_sha256({
         "logical": _logical_game_fingerprint(game, moves),
-        "analysis_provenance": analysis_provenance,
-        "record_metadata": {
-            "game_id": game.get("game_id"),
-            "white": game.get("white"),
-            "black": game.get("black"),
-            "result": game.get("result"),
-            "headers": game.get("headers"),
+        "analysis_identity": {
+            "configuration": analysis_provenance.get("configuration"),
+            "engine": analysis_provenance.get("engine"),
+            "pychess_checkout_commit_sha": analysis_provenance.get("pychess_checkout_commit_sha"),
+            "engine_source_commit_sha": analysis_provenance.get("engine_source_commit_sha"),
         },
         "status": game.get("status"),
         "collapse": game.get("collapse"),
@@ -981,6 +979,7 @@ def aggregate_reports(
     mate_transitions_summary: Counter[str] = Counter()
 
     logical_game_side_outcomes: dict[tuple[str, str], float] = {}
+    logical_game_result_candidates: dict[tuple[str, str], set[float]] = defaultdict(set)
     conflicting_logical_game_outcomes: set[tuple[str, str]] = set()
     collapse_games_by_side: dict[str, set[str]] = defaultdict(set)
     eligible_logical_games: set[str] = set()
@@ -1065,6 +1064,21 @@ def aggregate_reports(
                 continue
             games_valid += 1
 
+            # Collect outcome metadata before analytical deduplication. A PGN
+            # re-import with altered headers must not duplicate move evidence,
+            # but contradictory results must invalidate outcome associations.
+            result_str = game.get("result")
+            if result_str is None and isinstance(game.get("headers"), dict):
+                result_str = game["headers"].get("Result")
+            for outcome_side in ("white", "black"):
+                outcome_score = _side_outcome_score(result_str, outcome_side)
+                if outcome_score is not None:
+                    outcome_key = (l_digest, outcome_side)
+                    logical_game_result_candidates[outcome_key].add(outcome_score)
+                    if len(logical_game_result_candidates[outcome_key]) > 1:
+                        conflicting_logical_game_outcomes.add(outcome_key)
+                        logical_game_side_outcomes.pop(outcome_key, None)
+
             if a_digest in seen_analytical_game_digests:
                 duplicate_game_records_skipped += 1
                 continue
@@ -1079,7 +1093,6 @@ def aggregate_reports(
             unique_record_id = f"{report_digest[:10]}:{game_pos + 1}:{raw_game_id}:{a_digest[:10]}"
             logical_game_key = l_digest
             opening_key = _opening_key(game, moves)
-            result_str = game.get("result")
 
             eligible_sides, missing_focus_meta = _eligible_sides_for_game(
                 game,
@@ -1569,11 +1582,12 @@ def aggregate_reports(
             "deduplication_policy": (
                 "Exact duplicate reports and exact duplicate analytical game records are skipped. "
                 "Logical game identity is canonical initial FEN plus ordered UCI moves; player/result/"
-                "source metadata is excluded. Different analyses or metadata variants of one logical game "
-                "remain traceable records but share one logical_game_key for independence counts. Conflicting "
-                "result metadata excludes that game's side outcome from outcome associations. Exact-content "
-                "replays cannot be distinguished without a trusted external game ID and are conservatively "
-                "grouped as one independent sample."
+                "source metadata is excluded. Metadata-only re-imports do not duplicate move evidence. "
+                "Different analysis configurations/engine identities remain distinct analysis records but "
+                "share one logical_game_key for independence counts. Conflicting result metadata is detected "
+                "before analytical deduplication and removes that side outcome from outcome associations. "
+                "Exact-content replays cannot be distinguished without a trusted external game ID and are "
+                "conservatively grouped as one independent sample."
             ),
             "phase_heuristic": (
                 "opening if ply <= 16 and non-king phase >= 20; "

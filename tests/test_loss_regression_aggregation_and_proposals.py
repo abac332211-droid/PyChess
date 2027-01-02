@@ -202,11 +202,12 @@ class TestAggregationHardening(unittest.TestCase):
             headers={"White": "Player One", "Black": "Player Two", "Result": "0-1", "Event": "Copied PGN", "Site": "Online"},
         )
         agg = aggregate_reports([{"games": [first]}, {"games": [reimported]}])
-        self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 2)
-        self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 0)
-        self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 1)
+        self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 1)
+        self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 1)
+        self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 0)
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
         self.assertEqual(agg["raw_metrics"]["conflicting_logical_game_outcome_records"], 2)
+        self.assertIsNone(agg["derived_metrics"]["baseline_side_outcome_score"])
 
     def test_independent_games_with_same_result_and_ply_count_remain_distinct(self):
         first = _make_game(
@@ -262,6 +263,7 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 2)
         self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 1)
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
+        self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 0)
         samples = agg["derived_metrics"]["ranked_categories"][0]["sample_positions"]
         self.assertEqual(
             {s["analysis_provenance"]["configuration"]["depth"] for s in samples},
