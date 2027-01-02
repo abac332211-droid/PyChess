@@ -800,6 +800,13 @@ def _analytical_game_fingerprint(game: dict[str, Any], moves: list[dict[str, Any
     """Complete game-record digest including analysis telemetry, scores, and classification."""
     return _canonical_sha256({
         "logical": _logical_game_fingerprint(game, moves),
+        "record_metadata": {
+            "game_id": game.get("game_id"),
+            "white": game.get("white"),
+            "black": game.get("black"),
+            "result": game.get("result"),
+            "headers": game.get("headers"),
+        },
         "status": game.get("status"),
         "collapse": game.get("collapse"),
         "moves_analysis": [
@@ -906,6 +913,7 @@ def aggregate_reports(
     invalid_score_record_count = 0
     score_metadata_mismatches = 0
     classification_label_mismatches = 0
+    duplicate_move_plies_rejected = 0
 
     games_seen = 0
     games_valid = 0
@@ -968,6 +976,7 @@ def aggregate_reports(
     mate_transitions_summary: Counter[str] = Counter()
 
     logical_game_side_outcomes: dict[tuple[str, str], float] = {}
+    conflicting_logical_game_outcomes: set[tuple[str, str]] = set()
     collapse_games_by_side: dict[str, set[str]] = defaultdict(set)
     eligible_logical_games: set[str] = set()
 
@@ -1013,6 +1022,23 @@ def aggregate_reports(
             else:
                 malformed_games_skipped += 1
                 continue
+            seen_game_plies: set[int] = set()
+            duplicate_ply = False
+            for move_record in moves:
+                move_ply = move_record.get("ply")
+                if _is_int(move_ply) and move_ply >= 1:
+                    if move_ply in seen_game_plies:
+                        duplicate_ply = True
+                        break
+                    seen_game_plies.add(move_ply)
+            if duplicate_ply:
+                # A legal game has exactly one played move at each ply.
+                # Reject the whole game rather than silently counting either
+                # of two conflicting records for the same move number.
+                duplicate_move_plies_rejected += 1
+                malformed_games_skipped += 1
+                continue
+
             a_digest = _analytical_game_fingerprint(game, moves)
             l_digest = _logical_game_fingerprint(game, moves)
             prepared_games.append((a_digest, l_digest, game_pos, game, moves))
@@ -1061,7 +1087,19 @@ def aggregate_reports(
             for side in eligible_sides:
                 score = _side_outcome_score(result_str, side)
                 if score is not None:
-                    logical_game_side_outcomes[(logical_game_key, side)] = score
+                    outcome_key = (logical_game_key, side)
+                    if outcome_key in conflicting_logical_game_outcomes:
+                        pass
+                    elif (
+                        outcome_key in logical_game_side_outcomes
+                        and logical_game_side_outcomes[outcome_key] != score
+                    ):
+                        # Conflicting PGN result metadata for one identical
+                        # chess-content key is not a trustworthy outcome.
+                        logical_game_side_outcomes.pop(outcome_key, None)
+                        conflicting_logical_game_outcomes.add(outcome_key)
+                    else:
+                        logical_game_side_outcomes[outcome_key] = score
                 collapse_map = game.get("collapse")
                 if isinstance(collapse_map, dict):
                     collapse = collapse_map.get(side)
@@ -1540,6 +1578,8 @@ def aggregate_reports(
             "games_seen": games_seen,
             "games_valid": games_valid,
             "duplicate_game_records_skipped": duplicate_game_records_skipped,
+            "duplicate_move_plies_rejected": duplicate_move_plies_rejected,
+            "conflicting_logical_game_outcome_records": len(conflicting_logical_game_outcomes),
             "reanalyzed_same_game_records": reanalyzed_same_game_count,
             "games_unique_records_processed": games_unique_records_processed,
             "eligible_logical_games_count": total_eligible_games,
@@ -1559,6 +1599,8 @@ def aggregate_reports(
             "unknown_share_of_critical_events": unknown_share,
             "data_quality": {
                 "malformed_moves_skipped": malformed_moves_skipped,
+                "duplicate_move_plies_rejected": duplicate_move_plies_rejected,
+                "conflicting_logical_game_outcome_records": len(conflicting_logical_game_outcomes),
                 "invalid_fen_count": invalid_fen_count,
                 "invalid_uci_count": invalid_uci_count,
                 "negative_cp_loss_count": negative_cp_loss_count,

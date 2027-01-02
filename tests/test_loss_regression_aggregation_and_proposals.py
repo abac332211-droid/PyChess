@@ -202,9 +202,11 @@ class TestAggregationHardening(unittest.TestCase):
             headers={"White": "Player One", "Black": "Player Two", "Result": "0-1", "Event": "Copied PGN", "Site": "Online"},
         )
         agg = aggregate_reports([{"games": [first]}, {"games": [reimported]}])
-        self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 1)
-        self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 1)
+        self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 2)
+        self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 0)
+        self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 1)
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
+        self.assertEqual(agg["raw_metrics"]["conflicting_logical_game_outcome_records"], 1)
 
     def test_independent_games_with_same_result_and_ply_count_remain_distinct(self):
         first = _make_game(
@@ -279,6 +281,35 @@ class TestAggregationHardening(unittest.TestCase):
         agg_ab.pop("generated_at_utc")
         agg_ba.pop("generated_at_utc")
         self.assertEqual(agg_ab, agg_ba)
+
+    def test_duplicate_ply_rejects_entire_game_instead_of_double_counting(self):
+        first = _make_move(5, "white", chess.STARTING_FEN, "e2e4", "d2d4", 180)
+        duplicate = _make_move(5, "white", chess.STARTING_FEN, "c2c4", "d2d4", 220)
+        agg = aggregate_reports([{"games": [_make_game("duplicate-ply", [first, duplicate])]}])
+        self.assertEqual(agg["raw_metrics"]["duplicate_move_plies_rejected"], 1)
+        self.assertEqual(agg["raw_metrics"]["malformed_games_skipped"], 1)
+        self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
+
+    def test_white_and_black_errors_are_attributed_to_the_move_side(self):
+        white_move = _make_move(5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 180)
+        black_move = _make_move(6, "black", OPENING_BLACK_FEN, "e7e5", "c7c5", 190)
+        game = _make_game("both-sides", [white_move, black_move], result="1-0")
+        agg = aggregate_reports([{"games": [game]}])
+        by_side = agg["derived_metrics"]["by_side"]
+        self.assertEqual(by_side["white"]["count"], 1)
+        self.assertEqual(by_side["black"]["count"], 1)
+        self.assertEqual(by_side["white"]["independent_games_affected"], 1)
+        self.assertEqual(by_side["black"]["independent_games_affected"], 1)
+
+    def test_game_without_reviewable_errors_remains_valid_with_zero_events(self):
+        quiet = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 0,
+            severity="below_review",
+        )
+        agg = aggregate_reports([{"games": [_make_game("no-errors", [quiet])]}])
+        self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
+        self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
+        self.assertEqual(agg["derived_metrics"]["ranked_categories"], [])
 
     def test_cp_loss_float_overflow_negative_bool_and_invalid_values(self):
         moves = [
