@@ -110,3 +110,32 @@ level, and runs 20 holdout pairs for each adjacent comparison.
 No tuning candidate is written into production profile constants by the
 benchmark harness. Final profile edits require a separate, reviewed change
 after the independent confirmation succeeds.
+
+## Owner-defined product strength targets
+
+The intended product ladder is deliberately designed so that the first two
+levels are weaker teaching opponents, not competitive engine-strength
+settings. Approximate target bands are:
+
+| Level | Product role | Approximate target |
+|---|---|---:|
+| 1 | Beginner teaching opponent | 700–800 |
+| 2 | Easy teaching opponent | 1000–1100 |
+| 3 | Medium | around 1600, close to or slightly above |
+| 4 | Advanced | around 1900, close to the target |
+| 5 | Expert | around 2200 or higher |
+
+These are owner-defined design targets, not current measured ratings or
+certified FIDE Elo. Use a consistent rating pool and time-control context for
+calibration. Stockfish UCI_Elo anchors are internal engine controls and cannot
+be treated as human ratings. Consequently, levels 1 and 2 losing to Stockfish
+1320 is expected to be compatible with the design and is not a defect by
+itself. Validation should focus on the intended beginner learning experience
+for levels 1–2 and on reaching the stronger target bands for levels 3–5.
+
+This product ladder is distinct from the internal adjacent-level tuning score
+targets below: those scores are experimental selection criteria between two
+PyChess profiles, not rating targets. Neither exploration nor a single
+external cross-play run proves that a target has been achieved; final claims
+require complete paired samples, uncertainty analysis, and independent
+holdout confirmation.
