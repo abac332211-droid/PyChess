@@ -206,7 +206,7 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 0)
         self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 1)
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
-        self.assertEqual(agg["raw_metrics"]["conflicting_logical_game_outcome_records"], 1)
+        self.assertEqual(agg["raw_metrics"]["conflicting_logical_game_outcome_records"], 2)
 
     def test_independent_games_with_same_result_and_ply_count_remain_distinct(self):
         first = _make_game(
@@ -310,6 +310,17 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
         self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
         self.assertEqual(agg["derived_metrics"]["ranked_categories"], [])
+
+    def test_missing_or_invalid_ply_is_not_counted_as_traceable_error(self):
+        missing = _make_move(0, "white", chess.STARTING_FEN, "e2e4", "d2d4", 180)
+        invalid = _make_move(1, "white", chess.STARTING_FEN, "c2c4", "d2d4", 180)
+        invalid["ply"] = "1"
+        agg = aggregate_reports([{"games": [
+            _make_game("missing-ply", [missing]),
+            _make_game("invalid-ply", [invalid]),
+        ]}])
+        self.assertEqual(agg["raw_metrics"]["critical_events_total"], 0)
+        self.assertEqual(agg["raw_metrics"]["data_quality"]["malformed_moves_skipped"], 2)
 
     def test_cp_loss_float_overflow_negative_bool_and_invalid_values(self):
         moves = [

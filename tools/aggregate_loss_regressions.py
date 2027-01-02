@@ -1120,7 +1120,10 @@ def aggregate_reports(
                             continue
 
                 ply = move.get("ply")
-                ply_int = ply if _is_int(ply) and ply >= 1 else 0
+                if not _is_int(ply) or ply < 1:
+                    malformed_moves_skipped += 1
+                    continue
+                ply_int = ply
                 fen_before = move.get("fen_before")
                 fen_str = fen_before if isinstance(fen_before, str) else ""
                 played_uci = move.get("played_move_uci")
@@ -1551,8 +1554,9 @@ def aggregate_reports(
             "deduplication_policy": (
                 "Exact duplicate reports and exact duplicate analytical game records are skipped. "
                 "Logical game identity is canonical initial FEN plus ordered UCI moves; player/result/"
-                "source metadata is excluded. Different analyses of one logical game remain separate "
-                "analysis records but share one logical_game_key for independence counts. Exact-content "
+                "source metadata is excluded. Different analyses or metadata variants of one logical game "
+                "remain traceable records but share one logical_game_key for independence counts. Conflicting "
+                "result metadata excludes that game's side outcome from outcome associations. Exact-content "
                 "replays cannot be distinguished without a trusted external game ID and are conservatively "
                 "grouped as one independent sample."
             ),
