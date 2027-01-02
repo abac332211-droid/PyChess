@@ -53,7 +53,6 @@ class TestUndoEndpoint(unittest.TestCase):
         current = self.play(start_fen, history)
         status, result = self.request({
             "fen": current.to_fen(), "startFen": start_fen, "history": history,
-            "gameClaim": {"claim": "threefold_repetition"},
         })
         self.assertEqual(status, 200)
         self.assertEqual(result["pliesUndone"], 2)

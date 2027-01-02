@@ -33,6 +33,7 @@ SQUARE_RE = re.compile(r"^[a-h][1-8]$")
 MAX_REQUEST_BYTES = 32768
 MAX_ACTIVE_HTTP_REQUESTS = 16
 MAX_GAME_HISTORY_PLY = 2048
+MAX_GAME_SESSIONS = 256
 DEFAULT_DEPTH = 3
 MAX_DEPTH = 8
 MAX_BEST_MOVE_COMPARISON_LINES = 2
@@ -1549,6 +1550,15 @@ class DrawClaimError(ValueError):
     pass
 
 
+class GameSessionError(Exception):
+    """A client game context that is absent, stale, or conflicts with server state."""
+    pass
+
+
+_GAME_SESSION_LOCK = threading.RLock()
+_GAME_SESSIONS = {}
+
+
 def _payload_history(payload: dict):
     """Read the current history field or the legacy UCI-move-list alias."""
     if "history" in payload and "moves" in payload:
@@ -1698,6 +1708,238 @@ def _saved_draw_claim_details(
         raise ValueError("Saved claimed draw is no longer available in this position")
     return normalized, move
 
+
+def _game_context_enabled(payload: dict) -> bool:
+    value = payload.get("gameContext", False)
+    if type(value) is not bool:
+        raise ValueError("gameContext must be a boolean")
+    if not value and (payload.get("gameStatus") is not None or payload.get("gameClaim") is not None):
+        raise ValueError("gameStatus and gameClaim require a verified game context")
+    return value
+
+
+def _game_session_client_id(payload: dict) -> str:
+    client_id = payload.get("clientId")
+    if not isinstance(client_id, str) or not client_id or len(client_id) > 128:
+        raise GameSessionError("معرّف جلسة المباراة غير صالح؛ أعد التحقق من حالة المباراة.")
+    return client_id
+
+
+def _game_session_fingerprint(fen: str, start_fen: str, history: list[str]) -> str:
+    record = json.dumps(
+        [start_fen, history, fen],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(record).hexdigest()
+
+
+def _resolve_game_outcome(pos: Position, status_hint=None, claim_record=None):
+    """Derive a terminal result from rules and revalidate any accepted draw claim."""
+    automatic = automatic_game_status(pos)
+    if automatic is not None:
+        if claim_record is not None:
+            raise ValueError("An automatically finished game cannot also contain a draw claim")
+        if status_hint not in (None, automatic):
+            raise ValueError("Saved game status does not match the authoritative position")
+        return automatic, None
+
+    if claim_record is None:
+        if status_hint is not None:
+            raise ValueError("A claimed draw status requires a verifiable saved claim record")
+        return None, None
+
+    human_statuses = {
+        "threefold_repetition": "threefold_repetition",
+        "threefold_claim": "threefold_repetition",
+        "fifty_moves": "fifty_moves",
+        "fifty_moves_claim": "fifty_moves",
+    }
+    if status_hint == "draw_claimed_by_engine":
+        engine_claim = True
+    elif status_hint is None:
+        engine_claim = pos.turn == "b"
+    elif status_hint in human_statuses:
+        engine_claim = False
+    else:
+        raise ValueError("Saved game status is not a supported draw-claim result")
+
+    normalized, move = _saved_draw_claim_details(
+        pos, claim_record, engine_claim=engine_claim
+    )
+    result_status = (
+        "draw_claimed_by_engine"
+        if engine_claim
+        else ("threefold_repetition" if normalized == "threefold_repetition" else "fifty_moves")
+    )
+    if status_hint is not None:
+        normalized_hint = (
+            "draw_claimed_by_engine"
+            if status_hint == "draw_claimed_by_engine"
+            else human_statuses.get(status_hint)
+        )
+        if normalized_hint != result_status:
+            raise ValueError("Saved draw claim actor or type does not match the position")
+    return result_status, {"claim": normalized, "move": move}
+
+
+def _lookup_game_session(client_id: str):
+    with _GAME_SESSION_LOCK:
+        entry = _GAME_SESSIONS.get(client_id)
+        if entry is None:
+            return None
+        return {
+            "fingerprint": entry["fingerprint"],
+            "status": entry["status"],
+            "claim": dict(entry["claim"]) if isinstance(entry.get("claim"), dict) else None,
+            "revision": entry.get("revision", 1),
+        }
+
+
+def _remember_game_session(
+    payload: dict,
+    fen: str,
+    start_fen: str,
+    history,
+    status=None,
+    claim_record=None,
+    *,
+    force_new_revision: bool = False,
+):
+    if not _game_context_enabled(payload):
+        return None
+    client_id = _game_session_client_id(payload)
+    if not isinstance(history, list):
+        raise GameSessionError("لا يمكن توثيق مباراة دون سجل نقلات كامل.")
+    pos, normalized_history = _game_position(fen, history, start_fen)
+    resolved_status, normalized_claim = _resolve_game_outcome(
+        pos, status_hint=status, claim_record=claim_record
+    )
+    fingerprint = _game_session_fingerprint(
+        pos.to_fen(), start_fen, normalized_history
+    )
+    with _GAME_SESSION_LOCK:
+        previous = _GAME_SESSIONS.get(client_id)
+        previous_revision = previous.get("revision", 1) if previous is not None else 0
+        unchanged = (
+            previous is not None
+            and previous.get("fingerprint") == fingerprint
+            and previous.get("status") == resolved_status
+            and previous.get("claim") == normalized_claim
+        )
+        if unchanged and not force_new_revision:
+            revision = previous_revision
+        else:
+            revision = previous_revision + 1 if previous is not None else 1
+        entry = {
+            "fingerprint": fingerprint,
+            "status": resolved_status,
+            "claim": normalized_claim,
+            "revision": revision,
+        }
+        _GAME_SESSIONS.pop(client_id, None)
+        _GAME_SESSIONS[client_id] = entry
+        while len(_GAME_SESSIONS) > MAX_GAME_SESSIONS:
+            oldest = next(iter(_GAME_SESSIONS))
+            _GAME_SESSIONS.pop(oldest, None)
+    return entry
+
+
+def _require_game_session(
+    payload: dict,
+    fen: str,
+    start_fen: str,
+    history,
+    *,
+    allow_terminal: bool = False,
+):
+    if not _game_context_enabled(payload):
+        return None
+    client_id = _game_session_client_id(payload)
+    if not isinstance(history, list):
+        raise GameSessionError("سجل المباراة غير مكتمل؛ أعد التحقق من حالة المباراة.")
+    fingerprint = _game_session_fingerprint(fen, start_fen, history)
+    entry = _lookup_game_session(client_id)
+    if entry is None:
+        raise GameSessionError("لم تُسجّل حالة هذه المباراة بعد؛ أعد التحقق من وضع اللعب.")
+    if entry["fingerprint"] != fingerprint:
+        raise GameSessionError("الوضعية أو سجل النقلات تغيّر؛ أعد التحقق قبل متابعة الطلب.")
+    if entry["status"] is not None and not allow_terminal:
+        raise GameFinishedError(entry["status"])
+
+    if "gameStatus" in payload or "gameClaim" in payload:
+        # Draw-claim validity can depend on the complete repetition history.
+        # Rebuild from the same validated origin/history used by the session
+        # fingerprint; a FEN-only Position would lose threefold context.
+        pos, _ = _game_position(fen, history, start_fen)
+        claimed_status, claimed_record = _resolve_game_outcome(
+            pos,
+            status_hint=payload.get("gameStatus"),
+            claim_record=payload.get("gameClaim"),
+        )
+        if claimed_status != entry["status"] or claimed_record != entry["claim"]:
+            raise GameSessionError("حالة المباراة المرسلة لا تطابق الحالة التي تحقق منها الخادم.")
+    return entry
+
+
+def _record_game_session_response(payload: dict, result: dict):
+    if not _game_context_enabled(payload):
+        return
+    if "gameStatus" not in payload or "gameClaim" not in payload:
+        raise GameSessionError(
+            "تحديث حالة الجلسة يحتاج لقطة الحالة التي تحقّق منها العميل."
+        )
+
+    expected_session_revision = result.pop("_expectedSessionRevision", None)
+    if expected_session_revision is not None and (
+        type(expected_session_revision) is not int or expected_session_revision < 1
+    ):
+        raise GameSessionError("رقم مراجعة جلسة المباراة غير صالح.")
+
+    status = result.get("status")
+    claim_record = result.get("drawClaimedByEngine")
+    if claim_record is None and status in (
+        "threefold_repetition", "fifty_moves", "threefold_claim", "fifty_moves_claim"
+    ):
+        raw_claim = result.get("claim")
+        if isinstance(raw_claim, dict):
+            claim_record = raw_claim
+        elif isinstance(raw_claim, str):
+            claim_record = {
+                "claim": raw_claim,
+                "move": result.get("announcedMove"),
+            }
+
+    # A long engine response may race with a draw claim, undo, or new-game
+    # request from another tab using the same clientId. Compare the exact
+    # pre-request state and commit while holding the same re-entrant lock.
+    # Otherwise an older response could overwrite a newer terminal state.
+    input_fen = payload.get("fen", START_FEN)
+    input_start_fen = _request_start_fen(payload)
+    input_history = _payload_history(payload)
+    with _GAME_SESSION_LOCK:
+        current_session = _require_game_session(
+            payload,
+            input_fen,
+            input_start_fen,
+            input_history,
+            allow_terminal=True,
+        )
+        if (
+            expected_session_revision is not None
+            and current_session["revision"] != expected_session_revision
+        ):
+            raise GameSessionError(
+                "أُعيد إنشاء جلسة المباراة بعد بدء الطلب؛ تم تجاهل الرد المتقادم."
+            )
+        _remember_game_session(
+            payload,
+            result.get("fen"),
+            result.get("startFen", input_start_fen),
+            result.get("history", result.get("moves")),
+            status,
+            claim_record,
+        )
 
 def game_state_payload(payload: dict) -> dict:
     """Compatibility endpoint shape used by clients predating /api/status."""
@@ -2001,6 +2243,10 @@ def best_move_payload(payload: dict) -> dict:
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    if _game_context_enabled(payload):
+        _require_game_session(
+            payload, pos.to_fen(), start_fen, history, allow_terminal=False
+        )
 
     terminal = pos.automatic_draw_status()
     legal_moves = pos.legal_moves()
@@ -2034,6 +2280,13 @@ def best_move_payload(payload: dict) -> dict:
         request_id=request_id, history=history, start_fen=start_fen,
         multipv=requested_lines,
     )
+    # The game may have ended in another request or tab while the engine was
+    # searching. Revalidate the same session/fingerprint before publishing any
+    # result so a previously active board cannot receive a stale recommendation.
+    if _game_context_enabled(payload):
+        _require_game_session(
+            payload, pos.to_fen(), start_fen, history, allow_terminal=False
+        )
     telemetry = {
         "nodes": search.get("nodes"),
         "nps": search.get("nps"),
@@ -2204,12 +2457,95 @@ def best_move_payload(payload: dict) -> dict:
     }
 
 
+def new_game_payload(payload: dict) -> dict:
+    """Create an explicit new game session from a declared legal starting FEN."""
+    if not _game_context_enabled(payload):
+        raise ValueError("new-game requires gameContext=true")
+    client_id = _game_session_client_id(payload)
+    start_fen = _request_start_fen(payload)
+    pos = Position(start_fen, strict_fen=True)
+    status = automatic_game_status(pos)
+    if status is not None:
+        raise ValueError("A new game cannot start from an automatically finished position")
+    _remember_game_session(
+        {"gameContext": True, "clientId": client_id},
+        pos.to_fen(),
+        start_fen,
+        [],
+        None,
+        None,
+        force_new_revision=True,
+    )
+    return {
+        "fen": pos.to_fen(),
+        "startFen": start_fen,
+        "history": [],
+        "moves": [],
+        "status": None,
+        "gameClaim": None,
+        "claimOptions": pos.draw_claim_options(),
+    }
+
+
 def game_status_payload(payload: dict) -> dict:
     fen = payload.get("fen", START_FEN)
     if not isinstance(fen, str):
         raise ValueError("fen must be a string")
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    if _game_context_enabled(payload):
+        with _GAME_SESSION_LOCK:
+            if not isinstance(history, list):
+                raise GameSessionError("لا يمكن توثيق مباراة دون سجل نقلات كامل.")
+            fingerprint = _game_session_fingerprint(pos.to_fen(), start_fen, history)
+            client_id = _game_session_client_id(payload)
+            existing = _lookup_game_session(client_id)
+            status_hint = payload.get("gameStatus")
+            claim_record = payload.get("gameClaim")
+
+            if existing is not None:
+                if existing["fingerprint"] != fingerprint:
+                    raise GameSessionError(
+                        "الوضعية أو سجل النقلات لا يطابق آخر حالة سجّلها الخادم؛ "
+                        "استخدم التراجع أو ابدأ مباراة جديدة صراحةً."
+                    )
+                if existing["status"] is not None and claim_record is None:
+                    if status_hint not in (None, existing["status"]):
+                        raise GameSessionError("لا يمكن تغيير نتيجة مباراة نهائية من العميل.")
+                    status, normalized_claim = _resolve_game_outcome(
+                        pos, status_hint=existing["status"], claim_record=existing["claim"]
+                    )
+                else:
+                    status, normalized_claim = _resolve_game_outcome(
+                        pos, status_hint=status_hint, claim_record=claim_record
+                    )
+                    if status != existing["status"] or normalized_claim != existing["claim"]:
+                        raise GameSessionError("لا يمكن إنشاء أو محو مطالبة تعادل عبر فحص الحالة.")
+            else:
+                if claim_record is not None or status_hint in (
+                    "threefold_repetition", "threefold_claim", "fifty_moves", "fifty_moves_claim",
+                    "draw_claimed_by_engine",
+                ):
+                    raise GameSessionError(
+                        "لا يمكن استعادة مطالبة تعادل نهائية من بيانات العميل وحدها؛ يلزم سجل جلسة موثوق."
+                    )
+                status, normalized_claim = _resolve_game_outcome(
+                    pos, status_hint=status_hint, claim_record=None
+                )
+
+            _remember_game_session(
+                payload, pos.to_fen(), start_fen, history, status, normalized_claim
+            )
+            return {
+                "fen": pos.to_fen(),
+                "startFen": start_fen,
+                "history": history,
+                "moves": history,
+                "status": status,
+                "gameClaim": normalized_claim,
+                "claimOptions": pos.draw_claim_options() if status is None else [],
+            }
+
     return {
         "fen": pos.to_fen(),
         "startFen": start_fen,
@@ -2229,15 +2565,24 @@ def undo_payload(payload: dict) -> dict:
     if "history" not in payload or payload.get("history") is None:
         raise ValueError("Cannot undo safely without the complete move history")
     current, history = _game_position(fen, payload.get("history"), start_fen)
+    session = None
+    if _game_context_enabled(payload):
+        session = _require_game_session(
+            payload, current.to_fen(), start_fen, history, allow_terminal=True
+        )
     if not history:
         raise ValueError("There are no moves to undo")
 
-    # White-to-move means Black replied; Black-to-move means White's move
-    # itself ended the game before a black reply was made.
-    plies_to_undo = 2 if current.turn == "w" else 1
+    # A human draw claim consumes no move: undo cancels the claim and resumes
+    # from the exact same FEN/history. An engine claim follows White's move
+    # without Black replying, so that one human ply is undone.
+    human_claim = session is not None and session["status"] in (
+        "threefold_repetition", "fifty_moves"
+    )
+    plies_to_undo = 0 if human_claim else (2 if current.turn == "w" else 1)
     if len(history) < plies_to_undo:
         raise ValueError("The recorded history does not contain enough moves to undo")
-    restored_history = history[:-plies_to_undo]
+    restored_history = history if plies_to_undo == 0 else history[:-plies_to_undo]
     restored, normalized_history = replay_game_history(
         restored_history, start_fen=start_fen,
     )
@@ -2251,9 +2596,13 @@ def undo_payload(payload: dict) -> dict:
         "claimOptions": game["claimOptions"],
         "gameClaim": None,
         "message": (
-            "تم التراجع عن آخر دور كامل: نقلة اللاعب ورد المنافس الأسود."
-            if plies_to_undo == 2
-            else "تم التراجع عن نقلة اللاعب الأخيرة؛ لم يصدر رد من المنافس الأسود."
+            "أُلغيت مطالبة التعادل؛ استُعيد اللعب من الوضعية نفسها."
+            if plies_to_undo == 0
+            else (
+                "تم التراجع عن آخر دور كامل: نقلة اللاعب ورد المنافس الأسود."
+                if plies_to_undo == 2
+                else "تم التراجع عن نقلة اللاعب الأخيرة؛ لم يصدر رد من المنافس الأسود."
+            )
         ),
     }
 
@@ -2282,6 +2631,10 @@ def claim_draw_payload(payload: dict) -> dict:
 
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    if _game_context_enabled(payload):
+        _require_game_session(
+            payload, pos.to_fen(), start_fen, history, allow_terminal=False
+        )
     if pos.turn != "w":
         raise DrawClaimError("Only the human player's turn can claim a draw")
 
@@ -2375,6 +2728,12 @@ def play_payload(payload: dict) -> dict:
     client_id, request_id = request_identity(payload)
     start_fen = _request_start_fen(payload)
     pos, history = _game_position(fen, _payload_history(payload), start_fen)
+    session_revision = None
+    if _game_context_enabled(payload):
+        session = _require_game_session(
+            payload, pos.to_fen(), start_fen, history, allow_terminal=False
+        )
+        session_revision = session["revision"]
     engine_claim_status = payload.get("status") == "draw_claimed_by_engine"
     claim_record = (
         payload.get("drawClaimedByEngine", payload.get("claim"))
@@ -2484,7 +2843,7 @@ def play_payload(payload: dict) -> dict:
         "seventyfive_moves": "تعادل تلقائي: اكتملت خمس وسبعون نقلة لكل لاعب دون أخذ أو تحريك بيدق",
         "draw_claimed_by_engine": "طالب المحرك بالتعادل وفق قواعد المباراة",
     }
-    return {
+    response = {
         "fen": pos.to_fen(),
         "startFen": start_fen,
         "history": next_history,
@@ -2505,6 +2864,9 @@ def play_payload(payload: dict) -> dict:
         "claimable": legacy_draws["claimable"],
         "claimMoves": legacy_draws["claimMoves"],
     }
+    if session_revision is not None:
+        response["_expectedSessionRevision"] = session_revision
+    return response
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2627,7 +2989,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/legal", "/api/analyze", "/api/best-move", "/api/play", "/api/undo", "/api/cancel", "/api/status", "/api/game-state", "/api/claim"):
+        if path not in ("/api/legal", "/api/analyze", "/api/best-move", "/api/play", "/api/undo", "/api/cancel", "/api/status", "/api/game-state", "/api/claim", "/api/new-game"):
             self._json(404, {"error": "Not found"})
             return
         if not self._local_headers_allowed():
@@ -2686,24 +3048,64 @@ class Handler(BaseHTTPRequestHandler):
                 result = analyze_payload(payload)
                 self._json(409 if result.get("stale") else 200, result)
             elif path == "/api/best-move":
-                result = best_move_payload(payload)
+                try:
+                    result = best_move_payload(payload)
+                except GameFinishedError as exc:
+                    self._json(409, {
+                        "finished": True,
+                        "status": exc.status,
+                        "error": "انتهت المباراة؛ لا توجد نقلة تالية للتحليل.",
+                    })
+                    return
+                except GameSessionError as exc:
+                    self._json(409, {"sessionInvalid": True, "error": str(exc)})
+                    return
                 self._json(409 if result.get("stale") else 200, result)
             elif path == "/api/status":
-                self._json(200, game_status_payload(payload))
+                try:
+                    self._json(200, game_status_payload(payload))
+                except GameSessionError as exc:
+                    self._json(409, {"sessionInvalid": True, "error": str(exc)})
+            elif path == "/api/new-game":
+                try:
+                    self._json(200, new_game_payload(payload))
+                except GameSessionError as exc:
+                    self._json(409, {"sessionInvalid": True, "error": str(exc)})
             elif path == "/api/game-state":
                 self._json(200, game_state_payload(payload))
             elif path == "/api/undo":
-                self._json(200, undo_payload(payload))
+                try:
+                    result = undo_payload(payload)
+                    _record_game_session_response(payload, result)
+                    self._json(200, result)
+                except GameSessionError as exc:
+                    self._json(409, {"sessionInvalid": True, "error": str(exc)})
+                except GameFinishedError as exc:
+                    self._json(409, {
+                        "finished": True, "status": exc.status,
+                        "error": "انتهت المباراة؛ تعذر التراجع من سجل غير مطابق.",
+                    })
             elif path == "/api/claim":
                 try:
-                    self._json(200, claim_draw_payload(payload))
+                    result = claim_draw_payload(payload)
+                    _record_game_session_response(payload, result)
+                    self._json(200, result)
                 except DrawClaimError as exc:
                     self._json(409, {"error": str(exc)})
-            else:
-                try:
-                    self._json(200, play_payload(payload))
+                except GameSessionError as exc:
+                    self._json(409, {"sessionInvalid": True, "error": str(exc)})
                 except GameFinishedError as exc:
                     self._json(409, {"finished": True, "status": exc.status})
+            else:
+                try:
+                    result = play_payload(payload)
+                    _record_game_session_response(payload, result)
+                    self._json(200, result)
+                except GameFinishedError as exc:
+                    self._json(409, {"finished": True, "status": exc.status,
+                                     "error": "انتهت المباراة؛ ابدأ مباراة جديدة أو تراجع."})
+                except GameSessionError as exc:
+                    self._json(409, {"sessionInvalid": True, "error": str(exc)})
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
         except StaleRequestError as exc:

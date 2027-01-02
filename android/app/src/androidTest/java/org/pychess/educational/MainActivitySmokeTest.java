@@ -452,45 +452,62 @@ public final class MainActivitySmokeTest {
             assertTrue("Expected best-move depth 1: " + output, output.contains("\"bestMoveDepth\":1"));
 
             // Exercise the real Arabic WebView UI, not only direct HTTP fetches.
-            CountDownLatch uiClickCompleted = new CountDownLatch(1);
+            // Reset starts a new server-side game asynchronously. Poll the
+            // real UI until the server has confirmed that session and the
+            // guarded best-move button becomes enabled; never bypass the guard.
             AtomicReference<String> uiClickResult = new AtomicReference<>("");
-            activity.runOnUiThread(() -> {
-                WebView activeView = activity.getGameWebView();
-                if (activeView == null) {
-                    uiClickResult.set("webView=null");
-                    uiClickCompleted.countDown();
-                    return;
-                }
-                activeView.evaluateJavascript(
-                    "(() => {" +
-                    " const reset = document.getElementById('reset-board');" +
-                    " if (!reset) return 'reset-unavailable';" +
-                    " reset.click();" +
-                    " const depth = document.getElementById('depth');" +
-                    " if (!depth) return 'depth-unavailable';" +
-                    " depth.value = '8';" +
-                    " if (depth.value !== '8') return 'depth-option-unavailable';" +
-                    " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
-                    " const depthEightSelectable = depth.value === '8';" +
-                    " depth.value = '3';" +
-                    " if (depth.value !== '3') return 'default-depth-unavailable';" +
-                    " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
-                    " const button = document.getElementById('best-move-button');" +
-                    " if (!button || button.disabled) return 'button-unavailable';" +
-                    " button.click();" +
-                    " return depthEightSelectable ? 'clicked:depth8-selectable:search3' : 'depth8-not-selectable';" +
-                    "})()",
-                    value -> {
-                        uiClickResult.set(value == null ? "" : value);
-                        uiClickCompleted.countDown();
-                    }
-                );
-            });
             long uiClickDeadline = System.nanoTime()
                 + TimeUnit.SECONDS.toNanos(UI_CLICK_TIMEOUT_SECONDS);
-            awaitWebViewCallback(
-                uiClickCompleted, "best-move button click", activity, uiClickDeadline
-            );
+            while (System.nanoTime() < uiClickDeadline && uiClickResult.get().isEmpty()) {
+                CountDownLatch uiProbeCompleted = new CountDownLatch(1);
+                activity.runOnUiThread(() -> {
+                    WebView activeView = activity.getGameWebView();
+                    if (activeView == null) {
+                        uiClickResult.set("webView=null");
+                        uiProbeCompleted.countDown();
+                        return;
+                    }
+                    activeView.evaluateJavascript(
+                        "(() => {" +
+                        " const reset = document.getElementById('reset-board');" +
+                        " if (!reset) return 'reset-unavailable';" +
+                        " if (!window.__PYCHESS_ANDROID_RESET_REQUESTED__) {" +
+                        "   window.__PYCHESS_ANDROID_RESET_REQUESTED__ = true;" +
+                        "   reset.click();" +
+                        " }" +
+                        " const button = document.getElementById('best-move-button');" +
+                        " if (!button) return 'button-unavailable';" +
+                        " if (button.disabled) return 'waiting-for-game-session';" +
+                        " const depth = document.getElementById('depth');" +
+                        " if (!depth) return 'depth-unavailable';" +
+                        " depth.value = '8';" +
+                        " if (depth.value !== '8') return 'depth-option-unavailable';" +
+                        " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
+                        " const depthEightSelectable = depth.value === '8';" +
+                        " depth.value = '3';" +
+                        " if (depth.value !== '3') return 'default-depth-unavailable';" +
+                        " depth.dispatchEvent(new Event('change', {bubbles:true}));" +
+                        " button.click();" +
+                        " return depthEightSelectable ? 'clicked:depth8-selectable:search3' : 'depth8-not-selectable';" +
+                        "})()",
+                        value -> {
+                            String probeResult = value == null ? "" : value;
+                            if (!probeResult.contains("waiting-for-game-session")) {
+                                uiClickResult.set(probeResult);
+                            }
+                            uiProbeCompleted.countDown();
+                        }
+                    );
+                });
+                awaitWebViewCallback(
+                    uiProbeCompleted, "verified new-game readiness and best-move click",
+                    activity, uiClickDeadline
+                );
+                if (uiClickResult.get().isEmpty()) Thread.sleep(100);
+            }
+            if (uiClickResult.get().isEmpty()) {
+                uiClickResult.set("timed out waiting for server-confirmed new game");
+            }
             assertTrue("Best-move button was unavailable: " + uiClickResult.get(),
                 uiClickResult.get().contains("clicked:depth8-selectable:search3"));
 
