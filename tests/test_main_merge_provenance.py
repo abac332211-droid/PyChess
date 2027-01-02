@@ -328,7 +328,7 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
         fixture["runs"][0]["head_branch"] = "unrelated-branch"
         self.assert_rejected(
             fixture,
-            "No pull_request workflow runs found for tested SHA",
+            "No matching workflow run found for required workflow: educational-arrows-mvp",
         )
 
     def test_rejects_matching_run_missing_workflow_id_instead_of_falling_back(self):
