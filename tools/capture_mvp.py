@@ -1840,8 +1840,9 @@ def main():
             assert mixed_details["cancel"]["status"] == 200, mixed_details
             assert mixed_details["cancel"]["body"]["requestId"] == mixed_details["studyRequest"]["requestId"], mixed_details
             assert mixed_details["cancel"]["body"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
-            assert mixed_details["cancel"]["payload"]["cancelled"] is True, mixed_details
-            assert mixed_details["cancel"]["payload"]["stale"] is False, mixed_details
+            # Do not force cancelled=true here: when supersede wins the race,
+            # it has already sent the single STOP and this later cancel is correctly
+            # stale. The branch below verifies which operation owns STOP and its trace.
             assert mixed_details["cancel"]["payload"].get("pending") is not True, mixed_details
             diagnostics = mixed_details["diagnosticsAtNextStart"]
             assert diagnostics["lastCancel"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
