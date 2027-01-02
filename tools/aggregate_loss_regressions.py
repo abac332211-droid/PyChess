@@ -88,7 +88,7 @@ def _board_phase_score(board: chess.Board) -> int:
 
 
 def infer_game_phase(fen_before: str, ply: Any) -> str:
-    """Heuristic phase classifier; returns 'unknown' for invalid FEN or invalid ply."""
+    """Conservative material-and-progress phase estimate; ambiguous positions remain unknown."""
     if not _is_int(ply) or ply < 1:
         return "unknown"
     if not isinstance(fen_before, str) or not fen_before.strip():
@@ -97,12 +97,24 @@ def infer_game_phase(fen_before: str, ply: Any) -> str:
         board = chess.Board(fen_before)
     except (ValueError, TypeError):
         return "unknown"
+    if not board.is_valid():
+        return "unknown"
+
     phase = _board_phase_score(board)
-    if phase <= 8:
-        return "endgame"
+    queens_present = bool(board.pieces(chess.QUEEN, chess.WHITE) or board.pieces(chess.QUEEN, chess.BLACK))
+
+    # Opening requires both early progress and near-full non-pawn material.
     if ply <= 16 and phase >= 20:
         return "opening"
-    return "middlegame"
+    # Endgame requires low material, no queens, and enough game progress to
+    # avoid classifying an unusually early queen exchange as a proven endgame.
+    if ply >= 32 and phase <= 8 and not queens_present:
+        return "endgame"
+    # The middle-game band is deliberately narrower; transitional material
+    # configurations are not forced into a phase label.
+    if ply > 16 and phase >= 12:
+        return "middlegame"
+    return "unknown"
 
 
 def _normalize_position_key(fen_before: str) -> str:
@@ -738,32 +750,49 @@ def _atomic_write_pair(items: list[tuple[str, Path]]) -> None:
 
 
 def _logical_game_fingerprint(game: dict[str, Any], moves: list[dict[str, Any]]) -> str:
-    """Fingerprint PGN game content, not source-specific IDs or file positions.
+    """Fingerprint normalized chess content, independent of PGN presentation metadata.
 
-    Analyzer-generated IDs may contain a filename and ordinal, so they change
-    when the same PGN is re-imported from another file. Event/site/date/round
-    tags are also source metadata rather than the played game itself. Omitting
-    them deliberately favors conservative under-counting over counting one
-    re-imported game as independent evidence.
+    The logical key is the canonical initial position plus the ordered UCI move
+    sequence. Player names, result tags, comments, event/site/date/round tags,
+    filenames and analyzer-generated IDs are deliberately excluded because
+    they may change when the same game is re-imported.
+
+    Two separately played games with exactly the same initial position and
+    complete move sequence cannot be distinguished without a trusted external
+    event identifier. They are conservatively grouped as one logical sample;
+    their source records remain separately traceable by record/game IDs.
     """
     headers = game.get("headers") if isinstance(game.get("headers"), dict) else {}
+    raw_start_fen = game.get("start_fen") or headers.get("FEN") or STANDARD_START_FEN
+    if isinstance(raw_start_fen, str):
+        try:
+            start_board = chess.Board(raw_start_fen)
+            start_fen_key = (
+                start_board.fen(en_passant="fen")
+                if start_board.is_valid()
+                else "invalid:" + " ".join(raw_start_fen.split())
+            )
+        except (ValueError, TypeError):
+            start_fen_key = "invalid:" + " ".join(raw_start_fen.split())
+    else:
+        start_fen_key = "invalid:" + repr(raw_start_fen)
 
-    def identity_name(value: Any) -> str:
-        return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+    moves_uci = []
+    for move in moves:
+        token = move.get("played_move_uci")
+        if isinstance(token, str):
+            normalized = token.strip().lower()
+            try:
+                normalized = chess.Move.from_uci(normalized).uci()
+            except (ValueError, TypeError):
+                normalized = "invalid:" + normalized
+            moves_uci.append(normalized)
+        else:
+            moves_uci.append(None)
 
-    result = game.get("result") or headers.get("Result") or "*"
-    result_text = result.strip() if isinstance(result, str) else "*"
-    start_fen = game.get("start_fen") or STANDARD_START_FEN
-    start_fen_text = start_fen.strip() if isinstance(start_fen, str) else STANDARD_START_FEN
     return _canonical_sha256({
-        "white": identity_name(headers.get("White") or game.get("white")),
-        "black": identity_name(headers.get("Black") or game.get("black")),
-        "result": result_text,
-        "start_fen": start_fen_text,
-        "moves_uci": [
-            move.get("played_move_uci") if isinstance(move.get("played_move_uci"), str) else None
-            for move in moves
-        ],
+        "start_fen": start_fen_key,
+        "moves_uci": moves_uci,
     })
 
 
@@ -1483,18 +1512,21 @@ def aggregate_reports(
             "include_collapse_evidence": include_collapse_evidence,
             "deduplication_policy": (
                 "Exact duplicate reports and exact duplicate analytical game records are skipped. "
-                "Different analyses of the same logical game are preserved as records while sharing "
-                "one logical_game_key for independence counts."
+                "Logical game identity is canonical initial FEN plus ordered UCI moves; player/result/"
+                "source metadata is excluded. Different analyses of one logical game remain separate "
+                "analysis records but share one logical_game_key for independence counts. Exact-content "
+                "replays cannot be distinguished without a trusted external game ID and are conservatively "
+                "grouped as one independent sample."
             ),
             "phase_heuristic": (
-                "endgame if non-king phase <= 8; "
-                "opening if 1 <= ply <= 16 and phase >= 20; "
-                "unknown if FEN/ply invalid; else middlegame"
+                "opening if ply <= 16 and non-king phase >= 20; "
+                "endgame if ply >= 32, phase <= 8 and no queens; "
+                "middlegame if ply > 16 and phase >= 12; otherwise unknown"
             ),
             "phase_heuristic_limitations": [
-                "Early queen trades (ply <= 16) drop phase below 20 and classify opening theory as middlegame.",
-                "Closed maneuvering past ply 16 with full material remains classified as middlegame.",
-                "Low-material tactical positions (e.g., R+N vs R+N) with phase <= 8 classify as endgame.",
+                "Phase labels are conservative material/progress heuristics, not authoritative chess annotations.",
+                "Transitional material bands and early queen exchanges may remain unknown rather than being forced into a phase.",
+                "A valid FEN is required; invalid or impossible positions are classified as unknown.",
             ],
             "triage_ranking_disclaimer": (
                 "heuristic_triage_rank_score is a non-statistical sorting index. "

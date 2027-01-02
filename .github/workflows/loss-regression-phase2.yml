@@ -3,7 +3,7 @@ name: PGN loss-regression phase two
 on:
   push:
     branches:
-      - feature/loss-regression-phase2-aggregation-proposals
+      - feature/loss-regression-phase2-main-2027-01-01
   pull_request:
     branches:
       - main

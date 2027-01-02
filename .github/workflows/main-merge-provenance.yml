@@ -53,8 +53,13 @@ jobs:
 
           pr_number="$(jq -r '.number' <<< "$matched_pr")"
           pr_head_sha="$(jq -r '.head.sha' <<< "$matched_pr")"
+          pr_head_branch="$(jq -r '.head.ref' <<< "$matched_pr")"
           pr_title="$(jq -r '.title' <<< "$matched_pr")"
           pr_url="$(jq -r '.html_url' <<< "$matched_pr")"
+          [[ -n "$pr_head_branch" && "$pr_head_branch" != "null" ]] || {
+            echo "::error::Merged PR head branch is missing."
+            exit 1
+          }
 
           merge_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq '.tree.sha')"
           tested_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$pr_head_sha" --jq '.tree.sha')"
@@ -64,32 +69,134 @@ jobs:
             exit 1
           }
 
-          checks="$(gh api "/repos/$GITHUB_REPOSITORY/commits/$pr_head_sha/check-runs?per_page=100")"
-          android_check=""
+          # Resolve Actions evidence by exact tested SHA and event.
+          # GitHub can omit pull_requests[] from generated workflow runs after merge.
+          # The PR number and head SHA were already tied to the pushed merge commit above.
+          workflow_runs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$pr_head_sha&event=pull_request&per_page=100")"
+          run_ids="$(jq -r --arg sha "$pr_head_sha" --arg branch "$pr_head_branch" '
+            [.workflow_runs[]
+              | select(.head_sha == $sha and .head_branch == $branch and .event == "pull_request")
+            ] as $matching
+            | if any($matching[]; ((.workflow_id | type) != "number") or ((.run_number | type) != "number") or ((.run_attempt | type) != "number")) then
+                error("Matching Actions run is missing workflow_id, run_number or run_attempt.")
+              else
+                $matching
+                | sort_by([.run_number, .run_attempt])
+                | reverse
+                | .[].id
+              end
+          ' <<< "$workflow_runs")"
+          [[ -n "$run_ids" ]] || {
+            echo "::error::No pull_request workflow runs found for tested SHA $pr_head_sha and branch $pr_head_branch."
+            exit 1
+          }
+
+          # Bind each required job to the newest run of its owning workflow.
+          # This prevents an older successful run from masking a newer run where
+          # the required job is missing, renamed, failed, or still in progress.
+          declare -A expected_workflows=()
+          declare -A expected_workflow_paths=()
+          expected_workflows["Validate Python 3.11"]="educational-arrows-mvp"
+          expected_workflows["Validate Python 3.12"]="educational-arrows-mvp"
+          expected_workflows["Browser integration and evidence (Python 3.12)"]="educational-arrows-mvp"
+          expected_workflows["Build PyChess APK and test on Android emulator"]="Android APK and emulator validation"
+          expected_workflow_paths["educational-arrows-mvp"]=".github/workflows/educational-arrows-mvp.yml"
+          expected_workflow_paths["Android APK and emulator validation"]=".github/workflows/android-apk.yml"
+          declare -A expected_workflow_ids=()
+          expected_workflow_ids["educational-arrows-mvp"]="445295036"
+          expected_workflow_ids["Android APK and emulator validation"]="446603194"
+
+          declare -A selected_jobs=()
+          declare -A selected_run_status=()
+          declare -A selected_run_conclusions=()
+          declare -A selected_workflow_run_ids=()
+          declare -A selected_workflow_status=()
+          declare -A selected_workflow_conclusions=()
+          declare -A selected_workflow_jobs_json=()
+
           for required in \
             "Validate Python 3.11" \
             "Validate Python 3.12" \
             "Browser integration and evidence (Python 3.12)" \
             "Build PyChess APK and test on Android emulator"
           do
-            check="$(jq -c --arg name "$required" --arg sha "$pr_head_sha" --argjson pr "$pr_number" '
-              [.check_runs[]
-                | select(.name == $name and .head_sha == $sha)
-                | select(any(.pull_requests[]?; .number == $pr))
-              ] | sort_by(.started_at // "") | last // empty
-            ' <<< "$checks")"
-            [[ -n "$check" && "$check" != "null" ]] || {
-              echo "::error::Missing required PR check on tested SHA: $required"
+            expected_workflow="${expected_workflows[$required]}"
+            expected_workflow_path="${expected_workflow_paths[$expected_workflow]}"
+            expected_workflow_id="${expected_workflow_ids[$expected_workflow]}"
+            if [[ -z "${selected_workflow_run_ids[$expected_workflow]+present}" ]]; then
+              selected_run=""
+              while IFS= read -r run_id; do
+                [[ -n "$run_id" ]] || continue
+                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" --arg branch "$pr_head_branch" --argjson workflow_id "$expected_workflow_id" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .head_branch == $branch and .event == "pull_request" and .workflow_id == $workflow_id)' <<< "$workflow_runs")"
+                if [[ -n "$run_record" && "$run_record" != "null" ]]; then
+                  run_name="$(jq -r '.name // ""' <<< "$run_record")"
+                  run_path="$(jq -r '.path // ""' <<< "$run_record")"
+                  if [[ "$run_name" != "$expected_workflow" || "$run_path" != "$expected_workflow_path" ]]; then
+                    echo "::error::Newest run for workflow ID $expected_workflow_id has unexpected name/path: name='$run_name' path='$run_path'."
+                    exit 1
+                  fi
+                  selected_run="$run_record"
+                  selected_workflow_run_ids["$expected_workflow"]="$run_id"
+                  selected_workflow_status["$expected_workflow"]="$(jq -r '.status // ""' <<< "$run_record")"
+                  selected_workflow_conclusions["$expected_workflow"]="$(jq -r '.conclusion // ""' <<< "$run_record")"
+                  break
+                fi
+              done <<< "$run_ids"
+
+              [[ -n "$selected_run" ]] || {
+                echo "::error::No matching workflow run found for required workflow: $expected_workflow"
+                exit 1
+              }
+
+              selected_workflow_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/${selected_workflow_run_ids[$expected_workflow]}/jobs?per_page=100")"
+              selected_workflow_jobs_json["$expected_workflow"]="$selected_workflow_jobs"
+            fi
+
+            matching_jobs="$(jq -c --arg name "$required" '[.jobs[] | select(.name == $name)]' <<< "${selected_workflow_jobs_json[$expected_workflow]}")"
+            matching_job_count="$(jq 'length' <<< "$matching_jobs")"
+            [[ "$matching_job_count" -eq 1 ]] || {
+              echo "::error::Expected exactly one required job, found $matching_job_count: $required (workflow=$expected_workflow run=${selected_workflow_run_ids[$expected_workflow]})"
               exit 1
             }
-            check_status="$(jq -r '.status // ""' <<< "$check")"
-            check_conclusion="$(jq -r '.conclusion // ""' <<< "$check")"
-            [[ "$check_status" == "completed" && "$check_conclusion" == "success" ]] || {
-              echo "::error::Required PR check did not pass: $required ($check_status/$check_conclusion)"
+            job="$(jq -c '.[0]' <<< "$matching_jobs")"
+            [[ -n "$job" && "$job" != "null" ]] || {
+              echo "::error::Required job is missing from the newest matching workflow run: $required (workflow=$expected_workflow run=${selected_workflow_run_ids[$expected_workflow]})"
               exit 1
             }
-            [[ "$required" != "Build PyChess APK and test on Android emulator" ]] || android_check="$check"
+
+            selected_jobs["$required"]="$job"
+            selected_run_status["$required"]="${selected_workflow_status[$expected_workflow]}"
+            selected_run_conclusions["$required"]="${selected_workflow_conclusions[$expected_workflow]}"
           done
+
+          for required in \
+            "Validate Python 3.11" \
+            "Validate Python 3.12" \
+            "Browser integration and evidence (Python 3.12)" \
+            "Build PyChess APK and test on Android emulator"
+          do
+            job="${selected_jobs[$required]:-}"
+            [[ -n "$job" ]] || {
+              echo "::error::Missing required Actions job on tested SHA: $required"
+              exit 1
+            }
+            job_status="$(jq -r '.status // ""' <<< "$job")"
+            job_conclusion="$(jq -r '.conclusion // ""' <<< "$job")"
+            run_status="${selected_run_status[$required]}"
+            run_conclusion="${selected_run_conclusions[$required]}"
+            [[ "$run_status" == "completed" && "$run_conclusion" == "success" &&
+               "$job_status" == "completed" && "$job_conclusion" == "success" ]] || {
+              echo "::error::Required Actions job did not pass on tested SHA: $required (run=$run_status/$run_conclusion job=$job_status/$job_conclusion)"
+              exit 1
+            }
+          done
+
+          android_required="Build PyChess APK and test on Android emulator"
+          android_job="${selected_jobs[$android_required]:-}"
+          [[ -n "$android_job" && "$android_job" != "null" ]] || {
+            echo "::error::Missing Android job from the already validated workflow run."
+            exit 1
+          }
 
           # Verify emulator instrumentation itself for every non-docs PR.
           files_json="$(gh api --paginate "/repos/$GITHUB_REPOSITORY/pulls/$pr_number/files?per_page=100" | jq -s 'add')"
@@ -100,19 +207,13 @@ jobs:
             )
           ' <<< "$files_json")"
 
-          android_details="$(jq -r '.details_url // ""' <<< "$android_check")"
-          android_run_id="$(sed -nE 's#^.*/actions/runs/([0-9]+)/job/.*#\1#p' <<< "$android_details")"
-          [[ -n "$android_run_id" ]] || {
-            echo "::error::Android check does not identify its Actions run."
+          instrumentation_steps="$(jq -c '[.steps[] | select(.name == "Run instrumentation test on Android emulator")]' <<< "$android_job")"
+          instrumentation_step_count="$(jq 'length' <<< "$instrumentation_steps")"
+          [[ "$instrumentation_step_count" -eq 1 ]] || {
+            echo "::error::Expected exactly one Android instrumentation step, found $instrumentation_step_count."
             exit 1
           }
-          android_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$android_run_id/jobs?per_page=100")"
-          android_job="$(jq -c '[.jobs[] | select(.name == "Build PyChess APK and test on Android emulator")] | last // empty' <<< "$android_jobs")"
-          [[ -n "$android_job" && "$android_job" != "null" ]] || {
-            echo "::error::Android job missing from run $android_run_id."
-            exit 1
-          }
-          instrumentation="$(jq -r '[.steps[] | select(.name == "Run instrumentation test on Android emulator")][0].conclusion // ""' <<< "$android_job")"
+          instrumentation="$(jq -r '.[0].conclusion // ""' <<< "$instrumentation_steps")"
 
           if [[ "$docs_only" == "true" ]]; then
             [[ "$instrumentation" == "skipped" || "$instrumentation" == "success" ]] || {

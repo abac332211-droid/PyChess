@@ -50,6 +50,75 @@ button, select { font: inherit; }
   box-shadow: 0 15px 34px rgba(21, 45, 37, .17);
 }
 .board { display: grid; grid-template-rows: repeat(8, minmax(0, 1fr)); width: 100%; height: 100%; direction: ltr; }
+.game-result-overlay {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  width: max-content;
+  min-width: min(72%, 240px);
+  max-width: calc(100% - 26px);
+  padding: 14px 22px;
+  border: 2px solid;
+  border-radius: 16px;
+  box-shadow: 0 12px 34px rgba(12, 28, 20, .28);
+  backdrop-filter: blur(7px);
+  text-align: center;
+  pointer-events: none;
+  animation: game-result-appear .22s ease-out;
+}
+.game-result-overlay[hidden] { display: none; }
+.game-result-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  font-size: 25px;
+  line-height: 1;
+  font-weight: 900;
+}
+.game-result-title {
+  font-size: clamp(18px, 3vw, 25px);
+  line-height: 1.2;
+  font-weight: 900;
+}
+.game-result-detail {
+  font-size: clamp(11px, 1.8vw, 14px);
+  font-weight: 700;
+  line-height: 1.4;
+}
+.game-result-overlay.checkmate {
+  color: #8f1f2b;
+  border-color: #dc6670;
+  background: rgba(255, 244, 245, .96);
+}
+.game-result-overlay.checkmate .game-result-mark {
+  color: #fff;
+  background: #c73546;
+  box-shadow: 0 0 0 4px rgba(199, 53, 70, .14);
+}
+.game-result-overlay.draw {
+  color: #145c39;
+  border-color: #54ad79;
+  background: rgba(241, 255, 246, .96);
+}
+.game-result-overlay.draw .game-result-mark {
+  color: #fff;
+  background: #218653;
+  box-shadow: 0 0 0 4px rgba(33, 134, 83, .14);
+}
+@keyframes game-result-appear {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(.96); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .game-result-overlay { animation: none; }
+}
 .board-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); min-height: 0; }
 .square { position: relative; min-width: 0; min-height: 0; border: 0; border-radius: 0; padding: 0; display: grid; place-items: center; cursor: pointer; }
 .square.dark { background: #73917d; }

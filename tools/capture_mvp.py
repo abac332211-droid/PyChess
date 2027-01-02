@@ -460,32 +460,38 @@ def main():
             migration_page.goto(base_url + "/?test=1", wait_until="networkidle")
             migrated = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
             assert migrated["fen"] == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5", migrated
-            assert migrated["mode"] == "play", migrated
+            assert migrated["mode"] == "teach", migrated
             assert migrated["history"] == ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8"], migrated
-            assert migrated["gameStatus"] == "threefold_repetition", migrated
-            assert migrated["gameClaim"]["claim"] == "threefold_repetition", migrated
-            assert migration_page.locator("#game-moves li").count() == 4
+            assert migrated["playHistoryUnavailable"] is True, migrated
+            assert migrated["gameStatus"] is None, migrated
+            assert migrated["gameClaim"] is None, migrated
+            assert migrated["studyAnalysisEnabled"] is True, migrated
+            assert migration_page.locator("#game-moves li").count() == 1
+            assert "للدراسة والاسترداد" in migration_page.locator("#game-moves li").inner_text()
             legacy_backup = migration_page.evaluate("() => localStorage.getItem('pychess.game.v1')")
             migrated_v2 = migration_page.evaluate("() => JSON.parse(localStorage.getItem('pychess.game.v2'))")
             assert legacy_backup, "Migration deleted the v1 recovery copy"
-            assert migrated_v2["gameStatus"] == "threefold_repetition", migrated_v2
+            assert migrated_v2["playHistoryUnavailable"] is True, migrated_v2
+            assert migrated_v2["gameStatus"] is None, migrated_v2
+            assert migrated_v2["gameClaim"] is None, migrated_v2
             migration_page.reload(wait_until="networkidle")
             migrated_again = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert migrated_again["gameStatus"] == "threefold_repetition", migrated_again
-            assert migrated_again["gameClaim"]["claim"] == "threefold_repetition", migrated_again
-            # A claimed terminal game cannot accept another move after reload.
+            assert migrated_again["mode"] == "teach", migrated_again
+            assert migrated_again["playHistoryUnavailable"] is True, migrated_again
+            assert migrated_again["history"] == migrated["history"], migrated_again
+            assert migrated_again["gameStatus"] is None, migrated_again
+            migration_page.locator("#mode-play").click()
+            assert migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot().mode") == "teach"
+            # The legacy claim is not trusted as a live game result, but the
+            # preserved position and history remain available for study.
             migration_page.locator("#sq-e2").click()
-            claimed_after_click = migration_page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert claimed_after_click["fen"] == migrated_again["fen"], claimed_after_click
-            assert claimed_after_click["history"] == migrated_again["history"], claimed_after_click
-            assert claimed_after_click["gameStatus"] == "threefold_repetition", claimed_after_click
+            migration_page.locator("#move-list .move-option").first.wait_for(timeout=120000)
             evidence["v1_migration"] = {
-                "history": migrated["history"],
-                "reload_status": migrated_again["gameStatus"],
+                "history_preserved": migrated_again["history"],
+                "unverified_claim_locked_to_study": True,
                 "play_blocked_after_reload": True,
-                "game_status": migrated["gameStatus"],
                 "legacy_copy_retained": True,
-                "v2_claim_persisted": True
+                "study_analysis_available": True
             }
             migration_context.close()
 
@@ -1472,6 +1478,10 @@ def main():
             assert reset_snapshot["history"] == [], reset_snapshot
             assert not reset_snapshot["playHistoryUnavailable"], reset_snapshot
             assert reset_snapshot["gameStatus"] is None, reset_snapshot
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatusReady === true",
+                timeout=15000,
+            )
 
             # Hold status revalidation only after the browser has actually issued
             # the request and the server has returned its HTTP response. Recording
@@ -1514,13 +1524,15 @@ def main():
               return {
                 mode: s.mode, fen: s.fen, history: s.history,
                 playHistoryUnavailable: s.playHistoryUnavailable,
-                gameStatus: s.gameStatus
+                gameStatus: s.gameStatus,
+                gameStatusReady: s.gameStatusReady
               };
             }""")
             assert status_before["mode"] == "play", status_before
             assert isinstance(status_before["history"], list), status_before
             assert not status_before["playHistoryUnavailable"], status_before
             assert status_before["gameStatus"] is None, status_before
+            assert status_before["gameStatusReady"] is True, status_before
 
             # Do not return this async operation from page.evaluate: Playwright
             # would await it, while this test deliberately holds its response
@@ -1566,6 +1578,10 @@ def main():
             })""")
             assert status_response["error"] is None, status_response
             assert status_response["status"] == {"status": 200, "ok": True}, status_response
+            readiness_during_refresh = page.evaluate(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatusReady"
+            )
+            assert readiness_during_refresh is True, readiness_during_refresh
             page.locator("#sq-e2").click()
             page.wait_for_function(
                 "() => window.__PYCHESS_TEST__.snapshot().legalMoves.includes('e2e4')",
@@ -1750,15 +1766,42 @@ def main():
             pre_release = page.evaluate("""() => ({
               health: window.__mixedTap.preReleaseHealth,
               attempt: window.__mixedTap.preReleaseSupersedeAttempt,
+              cancel: window.__mixedTap.cancels[0],
               playRequest: window.__mixedTap.playRequest
             })""")
             assert pre_release["health"]["searchBusy"] is True, pre_release
-            assert pre_release["attempt"]["sent"] is False, pre_release
-            assert pre_release["attempt"]["outcome"] == "suppressed_already_sent_for_search", pre_release
             assert pre_release["attempt"]["searchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
             assert pre_release["health"]["testDiagnostics"]["stopCommandCount"] == 1, pre_release
             assert pre_release["health"]["testDiagnostics"]["activeSearchId"] == page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
             assert pre_release["health"]["testDiagnostics"]["lastCompletedSearchId"] != page.evaluate("() => window.__mixedTap.studySearchId"), pre_release
+
+            # The cancel endpoint and the replacement request may race. Both
+            # orders are valid: either explicit cancellation sends the one STOP
+            # and the replacement is suppressed, or the replacement sends the
+            # one STOP and the now-stale cancellation is rejected. The invariant
+            # is exactly one STOP for search A before search B can start.
+            cancel = pre_release["cancel"]
+            assert cancel["status"] == 200, pre_release
+            assert str(cancel["body"]["requestId"]) == pre_release["health"]["testDiagnostics"]["lastCancel"]["requestId"], pre_release
+            assert cancel["payload"].get("pending") is not True, pre_release
+            explicit_cancel_won = (
+                cancel["payload"].get("cancelled") is True
+                and cancel["payload"].get("stale") is False
+                and pre_release["health"]["testDiagnostics"]["lastCancel"]["stopSent"] is True
+            )
+            replacement_won = (
+                cancel["payload"].get("cancelled") is False
+                and cancel["payload"].get("stale") is True
+                and pre_release["health"]["testDiagnostics"]["lastCancel"]["stopSent"] is False
+                and pre_release["attempt"]["sent"] is True
+                and pre_release["attempt"]["outcome"] == "sent_to_uci_stdin"
+            )
+            assert explicit_cancel_won or replacement_won, pre_release
+            if explicit_cancel_won:
+                assert pre_release["attempt"]["sent"] is False, pre_release
+                assert pre_release["attempt"]["outcome"] == "suppressed_already_sent_for_search", pre_release
+            else:
+                assert pre_release["attempt"]["sent"] is True, pre_release
             stop_wait_deadline = time.monotonic() + 5.0
             while time.monotonic() < stop_wait_deadline:
                 if "STOP_WAIT:1" in mock_log_path.read_text(encoding="utf-8").splitlines():
@@ -1797,15 +1840,15 @@ def main():
             assert mixed_details["cancel"]["status"] == 200, mixed_details
             assert mixed_details["cancel"]["body"]["requestId"] == mixed_details["studyRequest"]["requestId"], mixed_details
             assert mixed_details["cancel"]["body"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
-            assert mixed_details["cancel"]["payload"]["cancelled"] is True, mixed_details
-            assert mixed_details["cancel"]["payload"]["stale"] is False, mixed_details
+            # Do not force cancelled=true here: when supersede wins the race,
+            # it has already sent the single STOP and this later cancel is correctly
+            # stale. The branch below verifies which operation owns STOP and its trace.
             assert mixed_details["cancel"]["payload"].get("pending") is not True, mixed_details
             diagnostics = mixed_details["diagnosticsAtNextStart"]
             assert diagnostics["lastCancel"]["clientId"] == mixed_details["studyRequest"]["clientId"], mixed_details
             assert diagnostics["lastCancel"]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
             assert diagnostics["lastCancel"]["pending"] is False, mixed_details
             assert diagnostics["lastCancel"]["searchId"] == mixed_details["studySearchId"], mixed_details
-            assert diagnostics["lastCancel"]["stopSent"] is True, mixed_details
             assert diagnostics["lastStopSearchId"] == mixed_details["studySearchId"], mixed_details
             assert diagnostics["stopCommandCount"] == 1, mixed_details
             stop_trace = mixed_details["stopTrace"]
@@ -1816,15 +1859,26 @@ def main():
             ]
             assert len(sent_stops) == 1, mixed_details
             assert sent_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
-            assert sent_stops[0]["reason"] == "explicit_cancel", mixed_details
-            assert sent_stops[0]["source"] == "cancel_request", mixed_details
-            assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
-            assert len(suppressed_stops) == 1, mixed_details
-            assert suppressed_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
-            assert suppressed_stops[0]["reason"] == "superseded_by_client_request", mixed_details
-            assert suppressed_stops[0]["source"] == "_begin_client_request", mixed_details
-            assert suppressed_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
-            assert suppressed_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
+            if diagnostics["lastCancel"]["stopSent"]:
+                assert mixed_details["cancel"]["payload"]["cancelled"] is True, mixed_details
+                assert mixed_details["cancel"]["payload"]["stale"] is False, mixed_details
+                assert sent_stops[0]["reason"] == "explicit_cancel", mixed_details
+                assert sent_stops[0]["source"] == "cancel_request", mixed_details
+                assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+                assert len(suppressed_stops) == 1, mixed_details
+                assert suppressed_stops[0]["searchId"] == mixed_details["studySearchId"], mixed_details
+                assert suppressed_stops[0]["reason"] == "superseded_by_client_request", mixed_details
+                assert suppressed_stops[0]["source"] == "_begin_client_request", mixed_details
+                assert suppressed_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+                assert suppressed_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
+            else:
+                assert mixed_details["cancel"]["payload"]["cancelled"] is False, mixed_details
+                assert mixed_details["cancel"]["payload"]["stale"] is True, mixed_details
+                assert sent_stops[0]["reason"] == "superseded_by_client_request", mixed_details
+                assert sent_stops[0]["source"] == "_begin_client_request", mixed_details
+                assert sent_stops[0]["requestId"] == str(mixed_details["studyRequest"]["requestId"]), mixed_details
+                assert sent_stops[0]["triggerRequestId"] == str(mixed_details["playRequest"]["requestId"]), mixed_details
+                assert suppressed_stops == [], mixed_details
             assert diagnostics["lastCompletedSearchId"] == mixed_details["studySearchId"], mixed_details
             assert diagnostics["activeSearchId"] == mixed_details["playSearchId"], mixed_details
             assert mixed_details["playSearchId"] != mixed_details["studySearchId"], mixed_details
@@ -2200,6 +2254,9 @@ def main():
                 target_box["y"] + target_box["height"] / 2,
             )
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('كش مات')", timeout=15000)
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "checkmate" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#game-result-overlay .game-result-title").inner_text() == "كش مات"
             assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
             assert page.locator("#busy").is_hidden()
@@ -2225,6 +2282,23 @@ def main():
             reloaded_final_ply = page.locator("#game-moves li").last.inner_text()
             assert reloaded_final_ply == "1. g6g7", reloaded_final_ply
             assert "…" not in reloaded_final_ply
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "checkmate" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#best-move-button").is_disabled()
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              window.__terminalAnalysisProbe = {originalFetch, requests: 0};
+              window.fetch = (...args) => {
+                const input = args[0];
+                const url = new URL(typeof input === "string" ? input : input.url, location.href);
+                if (url.pathname === "/api/best-move") window.__terminalAnalysisProbe.requests += 1;
+                return originalFetch(...args);
+              };
+            }""")
+            direct_search = page.evaluate("() => window.__PYCHESS_TEST__.analyzeBestMove()")
+            assert direct_search is False, direct_search
+            assert page.evaluate("() => window.__terminalAnalysisProbe.requests") == 0
+            page.evaluate("() => { window.fetch = window.__terminalAnalysisProbe.originalFetch; }")
             evidence["checkmate_terminal_state_survives_reload"] = {
                 "status": page.evaluate("() => window.__PYCHESS_TEST__.snapshot().gameStatus"),
                 "piece_analysis_badge": page.locator("#analysis-depth").inner_text(),
@@ -2240,6 +2314,9 @@ def main():
             page.locator("#sq-b6 .legal-dot").wait_for(timeout=15000)
             page.locator("#sq-b6").click()
             page.wait_for_function("() => document.querySelector('#status').textContent.includes('جمود')", timeout=15000)
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "draw" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#game-result-overlay .game-result-title").inner_text() == "تعادل"
             assert page.locator("#analysis-depth").inner_text() == "انتهى اللعب"
             assert page.locator("#move-list").inner_text() == "انتهت المباراة؛ تحليل نقلات القطعة المحددة غير نشط."
             assert page.locator("#busy").is_hidden()
@@ -2282,8 +2359,10 @@ def main():
                 holdPlay: false, playIntercepted: false, releasePlay: null, playReleased: false
               };
               window.fetch = async (...args) => {
-                const response = await originalFetch(...args);
                 const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, window.location.href).pathname;
+                // Keep the claim request in flight before the server sees it.
+                // The newer move must commit first; then the delayed claim is
+                // stale and must not overwrite that newer game state.
                 if (url === '/api/claim' && window.__claimRaceTest.hold) {
                   window.__claimRaceTest.hold = false;
                   window.__claimRaceTest.intercepted = true;
@@ -2292,6 +2371,9 @@ def main():
                   });
                   window.__claimRaceTest.released = true;
                 }
+                const response = await originalFetch(...args);
+                // Hold the completed play response after the server has
+                // accepted the move, but before the browser commits the state.
                 if (url === '/api/play' && window.__claimRaceTest.holdPlay) {
                   window.__claimRaceTest.holdPlay = false;
                   window.__claimRaceTest.playIntercepted = true;
@@ -2477,41 +2559,179 @@ def main():
                 timeout=15000,
             )
             page.locator("#claim-option").select_option("threefold_repetition|")
+            # This test owns the manual request; disable optional background
+            # search so the intercepted request count remains deterministic.
+            current_analysis_flags = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            if current_analysis_flags["playAnalysisEnabled"]:
+                page.locator("#mode-play").click()
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return !s.playAnalysisEnabled && !s.bestMoveBusy && !s.busy; }",
+                timeout=15000
+            )
+            # Keep the full-position response pending while the human claim ends the game.
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              let release;
+              const gate = new Promise(resolve => { release = resolve; });
+              window.__claimSearchRace = {
+                originalFetch, gate, release, intercepted: false, requests: 0
+              };
+              window.fetch = async (...args) => {
+                const input = args[0];
+                const url = new URL(typeof input === "string" ? input : input.url, location.href);
+                if (url.pathname === "/api/best-move") {
+                  window.__claimSearchRace.requests += 1;
+                  window.__claimSearchRace.intercepted = true;
+                  await window.__claimSearchRace.gate;
+                }
+                return originalFetch(...args);
+              };
+            }""")
+            page.locator("#best-move-button").click()
+            page.wait_for_function(
+                "() => window.__claimSearchRace.intercepted === true", timeout=15000
+            )
             page.locator("#claim-draw").click()
             page.wait_for_function(
                 "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'threefold_repetition'",
                 timeout=15000,
             )
-            assert "التكرار الثلاثي" in page.locator("#status").inner_text()
+            page.evaluate("() => window.__claimSearchRace.release()")
+            page.wait_for_function(
+                "() => { const s = window.__PYCHESS_TEST__.snapshot(); return !s.bestMoveBusy && !s.busy; }",
+                timeout=15000
+            )
+            stale_result = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
+            assert stale_result["bestMoveResult"] is None, stale_result
+            assert page.locator("#best-move-layer .best-move-arrow").count() == 0
+            assert page.locator("#best-move-button").is_disabled()
+            direct_search = page.evaluate("() => window.__PYCHESS_TEST__.analyzeBestMove()")
+            assert direct_search is False, direct_search
+            assert page.evaluate("() => window.__claimSearchRace.requests") == 1
+            page.evaluate("() => { window.fetch = window.__claimSearchRace.originalFetch; }")
+            page.wait_for_function(
+                "() => window.__PYCHESS_TEST__.snapshot().gameStatus === 'threefold_repetition'",
+                timeout=15000,
+            )
+            status_text = page.locator("#status").inner_text()
+            result_text = page.locator("#game-result").inner_text()
+            overlay_text = page.locator("#game-result-overlay").inner_text()
+            assert "انتهت المباراة" in status_text, {
+                "status_text": status_text,
+                "snapshot": page.evaluate("() => window.__PYCHESS_TEST__.snapshot()"),
+                "status_outer_html": page.locator("#status").evaluate("(el) => el.outerHTML"),
+                "result_text": result_text,
+                "overlay_text": overlay_text,
+            }
+            assert "تعادل بمطالبة التكرار الثلاثي" in result_text, {
+                "status_text": status_text,
+                "result_text": result_text,
+                "overlay_text": overlay_text,
+            }
+            assert "تعادل بمطالبة التكرار الثلاثي" in overlay_text, {
+                "status_text": status_text,
+                "result_text": result_text,
+                "overlay_text": overlay_text,
+            }
             assert page.locator("#claim-draw").is_hidden()
+            assert page.locator("#game-result-overlay").is_visible()
+            assert "draw" in (page.locator("#game-result-overlay").get_attribute("class") or "")
+            assert page.locator("#best-move-button").is_disabled()
             evidence["ui_threefold_draw_claim"] = {
                 "history_plies": len(repetition_history),
                 "claim_accepted": True,
+                "green_board_banner": True,
                 "history_was_not_inferred_from_fen": True,
             }
 
-            # Undo after an accepted human draw claim must invalidate the saved
-            # claim, restore the earlier full turn, and survive a page reload.
+            # A human claim consumes no move. Undo cancels the claim only;
+            # the exact FEN and complete history remain unchanged.
             assert page.locator("#undo-move").is_enabled()
+            page.evaluate("""() => {
+              const originalFetch = window.fetch.bind(window);
+              let release;
+              const gate = new Promise(resolve => { release = resolve; });
+              window.__undoDuplicateProbe = {
+                originalFetch, gate, release, requests: 0, responseBody: null
+              };
+              window.fetch = async (...args) => {
+                const input = args[0];
+                const url = new URL(typeof input === "string" ? input : input.url, location.href);
+                if (url.pathname === "/api/undo") {
+                  window.__undoDuplicateProbe.requests += 1;
+                  await window.__undoDuplicateProbe.gate;
+                  const response = await originalFetch(...args);
+                  window.__undoDuplicateProbe.responseBody = await response.clone().json();
+                  return response;
+                }
+                return originalFetch(...args);
+              };
+            }""")
             page.locator("#undo-move").click()
             page.wait_for_function(
+                "() => window.__undoDuplicateProbe.requests === 1 && " +
+                "window.__PYCHESS_TEST__.snapshot().undoBusy", timeout=15000
+            )
+            assert page.locator("#undo-move").is_disabled()
+            page.evaluate("() => window.__PYCHESS_TEST__.undoLastTurn()")
+            assert page.evaluate("() => window.__undoDuplicateProbe.requests") == 1
+            page.evaluate("() => window.__undoDuplicateProbe.release()")
+            page.wait_for_function(
                 "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
-                "return s.history.length === 6 && s.gameClaim === null && " +
-                "s.gameStatus === null && !s.undoBusy; }",
+                "return s.history.length === 8 && s.gameClaim === null && " +
+                "s.gameStatus === null && s.gameStatusReady && !s.undoBusy; }",
                 timeout=30000,
             )
             claimed_undo = page.evaluate("() => window.__PYCHESS_TEST__.snapshot()")
-            assert claimed_undo["history"] == repetition_history[:-2], claimed_undo
+            undo_response = page.evaluate("() => window.__undoDuplicateProbe.responseBody")
+            assert undo_response["pliesUndone"] == 0, undo_response
+            assert claimed_undo["fen"] == repetition_fen, claimed_undo
+            assert claimed_undo["history"] == repetition_history, claimed_undo
             assert claimed_undo["gameClaim"] is None, claimed_undo
             assert claimed_undo["gameStatus"] is None, claimed_undo
-            evidence["undo_clears_saved_draw_claim"] = True
+            assert claimed_undo["lastMove"] == {
+                "from": repetition_history[-1][:2],
+                "to": repetition_history[-1][2:4],
+            }, claimed_undo
+            assert any(
+                option["claim"] == "threefold_repetition"
+                for option in claimed_undo["claimOptions"]
+            ), claimed_undo
+            assert page.locator("#game-result-overlay").is_hidden()
+            assert page.locator("#best-move-button").is_enabled()
+            assert "أُلغيت مطالبة التعادل" in page.locator("#status").inner_text()
+            page.evaluate("() => { window.fetch = window.__undoDuplicateProbe.originalFetch; }")
+            evidence["undo_clears_saved_draw_claim"] = {
+                "pliesUndone": undo_response["pliesUndone"],
+                "same_fen": claimed_undo["fen"] == repetition_fen,
+                "same_history": claimed_undo["history"] == repetition_history,
+                "claim_options_recomputed": len(claimed_undo["claimOptions"]) > 0,
+                "game_analysis_enabled_again": page.locator("#best-move-button").is_enabled(),
+                "duplicate_undo_rejected": True,
+            }
+            client_id_before_reload = page.evaluate(
+                "() => localStorage.getItem('pychess.client-id.v1')"
+            )
+            assert client_id_before_reload, "Verified play session must have a persistent client identity"
             page.reload(wait_until="networkidle")
+            client_id_after_reload = page.evaluate(
+                "() => localStorage.getItem('pychess.client-id.v1')"
+            )
+            assert client_id_after_reload == client_id_before_reload, {
+                "client_id_before_reload": client_id_before_reload,
+                "client_id_after_reload": client_id_after_reload,
+            }
             page.wait_for_function(
                 "() => { const s = window.__PYCHESS_TEST__.snapshot(); " +
-                "return s.history.length === 6 && s.gameClaim === null && s.gameStatus === null; }",
+                "return s.history.length === 8 && s.gameClaim === null && s.gameStatus === null && " +
+                "s.gameStatusReady && s.claimOptions.some(option => option.claim === 'threefold_repetition'); }",
                 timeout=30000,
             )
-            evidence["undo_claim_state_survives_reload"] = True
+            evidence["undo_claim_state_survives_reload"] = {
+                "client_identity_preserved": True,
+                "status_revalidated": True,
+                "claim_options_recomputed": True,
+            }
 
             # A fifty-move claim can be made by announcing the legal non-zeroing
             # move which will reach the 100-ply halfmove clock.

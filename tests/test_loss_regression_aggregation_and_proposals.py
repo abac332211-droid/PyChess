@@ -180,6 +180,47 @@ def _valid_category_entry(**overrides) -> dict:
 
 
 class TestAggregationHardening(unittest.TestCase):
+    def test_phase_classifier_keeps_transitional_or_invalid_positions_unknown(self):
+        transitional_fen = "r3k2r/8/8/8/8/8/6N1/R3K2Q w - - 0 20"
+        self.assertTrue(chess.Board(transitional_fen).is_valid())
+        self.assertEqual(infer_game_phase(chess.STARTING_FEN, 1), "opening")
+        self.assertEqual(infer_game_phase(chess.STARTING_FEN, 17), "middlegame")
+        self.assertEqual(infer_game_phase(ENDGAME_WHITE_FEN, 61), "endgame")
+        self.assertEqual(infer_game_phase(transitional_fen, 40), "unknown")
+        self.assertEqual(infer_game_phase("not a FEN", 40), "unknown")
+        self.assertEqual(infer_game_phase(chess.STARTING_FEN, 0), "unknown")
+
+    def test_logical_game_identity_ignores_player_result_and_source_metadata(self):
+        move_a = _make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")
+        move_b = _make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")
+        first = _make_game(
+            "source-a:1", [move_a], result="1-0", white="Alice", black="Bob",
+            headers={"White": "Alice", "Black": "Bob", "Result": "1-0", "Event": "Open A", "Date": "2026.01.01"},
+        )
+        reimported = _make_game(
+            "source-b:9", [move_b], result="0-1", white="Player One", black="Player Two",
+            headers={"White": "Player One", "Black": "Player Two", "Result": "0-1", "Event": "Copied PGN", "Site": "Online"},
+        )
+        agg = aggregate_reports([{"games": [first]}, {"games": [reimported]}])
+        self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 1)
+        self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 1)
+        self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
+
+    def test_independent_games_with_same_result_and_ply_count_remain_distinct(self):
+        first = _make_game(
+            "game-a",
+            [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")],
+            result="1-0",
+        )
+        second = _make_game(
+            "game-b",
+            [_make_move(1, "white", chess.STARTING_FEN, "c2c4", "d2d4", 150, category="missed_tactic")],
+            result="1-0",
+        )
+        agg = aggregate_reports([{"games": [first, second]}])
+        self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 2)
+        self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 2)
+
     def test_same_game_id_across_files_kept_separate_while_exact_duplicate_skipped(self):
         g_a = _make_game("1", [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")], result="0-1")
         g_b = _make_game("1", [_make_move(1, "white", chess.STARTING_FEN, "c2c4", "e2e4", 200, category="missed_tactic")], result="1-0")
