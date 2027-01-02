@@ -102,7 +102,6 @@ jobs:
           expected_workflow_ids["Android APK and emulator validation"]="446603194"
 
           declare -A selected_jobs=()
-          declare -A selected_run_ids=()
           declare -A selected_run_status=()
           declare -A selected_run_conclusions=()
           declare -A selected_workflow_run_ids=()
@@ -161,7 +160,6 @@ jobs:
             }
 
             selected_jobs["$required"]="$job"
-            selected_run_ids["$required"]="${selected_workflow_run_ids[$expected_workflow]}"
             selected_run_status["$required"]="${selected_workflow_status[$expected_workflow]}"
             selected_run_conclusions["$required"]="${selected_workflow_conclusions[$expected_workflow]}"
           done
@@ -188,17 +186,10 @@ jobs:
             }
           done
 
-          android_run_id="${selected_run_ids["Build PyChess APK and test on Android emulator"]}"
-          android_jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$android_run_id/jobs?per_page=100")"
-          android_matching_jobs="$(jq -c '[.jobs[] | select(.name == "Build PyChess APK and test on Android emulator")]' <<< "$android_jobs")"
-          android_job_count="$(jq 'length' <<< "$android_matching_jobs")"
-          [[ "$android_job_count" -eq 1 ]] || {
-            echo "::error::Expected exactly one Android job, found $android_job_count in run $android_run_id."
-            exit 1
-          }
-          android_job="$(jq -c '.[0]' <<< "$android_matching_jobs")"
+          android_required="Build PyChess APK and test on Android emulator"
+          android_job="${selected_jobs[$android_required]:-}"
           [[ -n "$android_job" && "$android_job" != "null" ]] || {
-            echo "::error::Android job missing from workflow run $android_run_id."
+            echo "::error::Missing Android job from the already validated workflow run."
             exit 1
           }
 
