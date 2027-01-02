@@ -796,10 +796,15 @@ def _logical_game_fingerprint(game: dict[str, Any], moves: list[dict[str, Any]])
     })
 
 
-def _analytical_game_fingerprint(game: dict[str, Any], moves: list[dict[str, Any]]) -> str:
-    """Complete game-record digest including analysis telemetry, scores, and classification."""
+def _analytical_game_fingerprint(
+    game: dict[str, Any],
+    moves: list[dict[str, Any]],
+    analysis_provenance: dict[str, Any],
+) -> str:
+    """Digest one game analysis while keeping content identity independent from engine settings."""
     return _canonical_sha256({
         "logical": _logical_game_fingerprint(game, moves),
+        "analysis_provenance": analysis_provenance,
         "record_metadata": {
             "game_id": game.get("game_id"),
             "white": game.get("white"),
@@ -1000,6 +1005,15 @@ def aggregate_reports(
             malformed_reports_skipped += 1
             continue
         raw_games = report.get("games") or []
+        report_input = report.get("input") if isinstance(report.get("input"), dict) else {}
+        report_engine = report.get("engine") if isinstance(report.get("engine"), dict) else {}
+        analysis_provenance = {
+            "configuration": configuration,
+            "engine": report_engine,
+            "pychess_checkout_commit_sha": report.get("pychess_checkout_commit_sha"),
+            "engine_source_commit_sha": report.get("engine_source_commit_sha"),
+            "input_sha256": report_input.get("sha256"),
+        }
 
         prepared_games: list[tuple[str, str, int, dict[str, Any], list[dict[str, Any]]]] = []
         for game_pos, game in enumerate(raw_games):
@@ -1039,7 +1053,7 @@ def aggregate_reports(
                 malformed_games_skipped += 1
                 continue
 
-            a_digest = _analytical_game_fingerprint(game, moves)
+            a_digest = _analytical_game_fingerprint(game, moves, analysis_provenance)
             l_digest = _logical_game_fingerprint(game, moves)
             prepared_games.append((a_digest, l_digest, game_pos, game, moves))
 
@@ -1369,6 +1383,7 @@ def aggregate_reports(
 
                 category_samples[category].append({
                     "source_report": source_label,
+                    "analysis_provenance": analysis_provenance,
                     "unique_record_id": unique_record_id,
                     "logical_game_key": logical_game_key,
                     "game_id": raw_game_id,

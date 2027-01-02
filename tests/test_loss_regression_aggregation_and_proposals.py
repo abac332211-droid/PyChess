@@ -238,10 +238,23 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(cat["independent_games_affected"], 2)
 
     def test_same_game_with_different_analysis_settings_not_dropped_and_not_double_counted(self):
-        g_d8 = _make_game("g1", [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 120, category="missed_tactic")])
-        g_d12 = _make_game("g1", [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 180, category="missed_tactic")])
-        r_d8 = {"configuration": {"depth": 8}, "games": [g_d8]}
-        r_d12 = {"configuration": {"depth": 12}, "games": [g_d12]}
+        identical_move_analysis = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 120, category="missed_tactic"
+        )
+        g_d8 = _make_game("g1", [dict(identical_move_analysis)])
+        g_d12 = _make_game("g1", [dict(identical_move_analysis)])
+        r_d8 = {
+            "configuration": {"depth": 8, "threads": 1, "hash_mb": 32},
+            "engine": {"id": {"name": "Stockfish", "version": "19"}, "options": {"Threads": 1, "Hash": 32}},
+            "input": {"sha256": "same-pgn"},
+            "games": [g_d8],
+        }
+        r_d12 = {
+            "configuration": {"depth": 12, "threads": 1, "hash_mb": 32},
+            "engine": {"id": {"name": "Stockfish", "version": "19"}, "options": {"Threads": 1, "Hash": 32}},
+            "input": {"sha256": "same-pgn"},
+            "games": [g_d12],
+        }
 
         agg = aggregate_reports([r_d8, r_d12])
         self.assertEqual(agg["raw_metrics"]["duplicate_reports_skipped"], 0)
@@ -249,6 +262,12 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 2)
         self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 1)
         self.assertEqual(agg["raw_metrics"]["eligible_logical_games_count"], 1)
+        samples = agg["derived_metrics"]["ranked_categories"][0]["sample_positions"]
+        self.assertEqual(
+            {s["analysis_provenance"]["configuration"]["depth"] for s in samples},
+            {8, 12},
+        )
+        self.assertTrue(all(s["analysis_provenance"]["engine"]["id"]["version"] == "19" for s in samples))
         cat = agg["derived_metrics"]["ranked_categories"][0]
         self.assertEqual(cat["occurrences"], 2)
         self.assertEqual(cat["independent_games_affected"], 1)

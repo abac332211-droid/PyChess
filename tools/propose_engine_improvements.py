@@ -1163,6 +1163,7 @@ def generate_proposals(
         traceability = [
             {
                 "source_report": s.get("source_report"),
+                "analysis_provenance": s.get("analysis_provenance"),
                 "unique_record_id": s.get("unique_record_id"),
                 "logical_game_key": s.get("logical_game_key"),
                 "game_id": s.get("game_id"),
