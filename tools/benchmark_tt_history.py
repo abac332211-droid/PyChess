@@ -9,16 +9,16 @@ import statistics
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+POLICY_ROOT = Path(__file__).resolve().parents[1]
+TARGET_ROOT = Path(os.environ.get("PYCHESS_TARGET_ROOT") or POLICY_ROOT).resolve()
+try:
+    from .benchmark_runtime_guard import require_authorized_measurement
+except ImportError:
+    from benchmark_runtime_guard import require_authorized_measurement
 
-from pychess_engine import search as search_module
-from pychess_engine.position import (
-    Position, move_to_uci, uci_to_move,
-    repetition_context_reset, repetition_context_step,
-)
-from pychess_engine.search import Searcher
-from pychess_engine.tt import TranspositionTable
+# Import the guard from this trusted script directory before exposing target code.
+sys.path.insert(0, str(TARGET_ROOT))
+
 
 HISTORY = (
     "g1f3", "g8f6", "b1c3", "b8c6",
@@ -63,6 +63,16 @@ def ordered_recompute_key(pos, ply=0):
 
 
 def main() -> None:
+    require_authorized_measurement("tt")
+    global search_module, Position, move_to_uci, uci_to_move
+    global repetition_context_reset, repetition_context_step, Searcher, TranspositionTable
+    from pychess_engine import search as search_module
+    from pychess_engine.position import (
+        Position, move_to_uci, uci_to_move,
+        repetition_context_reset, repetition_context_step,
+    )
+    from pychess_engine.search import Searcher
+    from pychess_engine.tt import TranspositionTable
     ordered_key = search_module.transposition_key
     methods = {
         "ordered_full_recompute": ordered_recompute_key,
@@ -102,6 +112,11 @@ def main() -> None:
             "samples": rows,
         }
     print("TT_HISTORY_BENCHMARK=" + json.dumps({
+        "target_sha": os.environ.get("PYCHESS_TARGET_SHA"),
+        "target_tree_sha": os.environ.get("PYCHESS_TARGET_TREE_SHA"),
+        "workflow_source_sha": os.environ.get("PYCHESS_TRUSTED_WORKFLOW_SHA"),
+        "workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "workflow_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "event_sha": os.environ.get("PYCHESS_EVENT_SHA") or os.environ.get("GITHUB_SHA"),
         "checked_out_sha": os.environ.get("PYCHESS_CHECKED_OUT_SHA"),
         "pr_head_sha": os.environ.get("PYCHESS_PR_HEAD_SHA"),

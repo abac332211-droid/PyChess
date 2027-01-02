@@ -9,14 +9,16 @@ import sys
 import time
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+POLICY_ROOT = Path(__file__).resolve().parents[1]
+TARGET_ROOT = Path(os.environ.get("PYCHESS_TARGET_ROOT") or POLICY_ROOT).resolve()
+try:
+    from .benchmark_runtime_guard import require_authorized_measurement
+except ImportError:
+    from benchmark_runtime_guard import require_authorized_measurement
 
-from pychess_engine import eval as eval_mod
-from pychess_engine.position import Position, move_to_uci, uci_to_move
-from pychess_engine.search import SearchConfig, Searcher
-from pychess_engine.tt import TranspositionTable
+# Import the guard from this trusted script directory before exposing target code.
+sys.path.insert(0, str(TARGET_ROOT))
+
 
 
 DEPTH = 5
@@ -62,6 +64,12 @@ def run_one(position_moves, use_see_ordering):
 
 
 def main():
+    require_authorized_measurement("see")
+    global eval_mod, Position, move_to_uci, uci_to_move, SearchConfig, Searcher, TranspositionTable
+    from pychess_engine import eval as eval_mod
+    from pychess_engine.position import Position, move_to_uci, uci_to_move
+    from pychess_engine.search import SearchConfig, Searcher
+    from pychess_engine.tt import TranspositionTable
     methods = {
         "legacy_mvv_lva": False,
         "experimental_selective_see": True,
@@ -90,6 +98,11 @@ def main():
         results[name] = summary
 
     print("SEE_ORDERING_BENCHMARK=" + json.dumps({
+        "target_sha": os.environ.get("PYCHESS_TARGET_SHA") or os.environ.get("GITHUB_SHA"),
+        "target_tree_sha": os.environ.get("PYCHESS_TARGET_TREE_SHA"),
+        "workflow_source_sha": os.environ.get("PYCHESS_TRUSTED_WORKFLOW_SHA"),
+        "workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "workflow_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "event_sha": os.environ.get("GITHUB_SHA"),
         "depth": DEPTH,
         "repeats": REPEATS,
