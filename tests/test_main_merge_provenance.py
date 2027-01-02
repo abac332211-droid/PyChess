@@ -83,6 +83,7 @@ def run_record(
     conclusion: str | None = "success",
     created_at: str = "2026-12-31T08:00:00Z",
     run_started_at: str | None = "2026-12-31T08:01:00Z",
+    head_branch: str = "fix/main-merge-provenance-workflow-runs-2026-12-31",
 ) -> dict:
     return {
         "id": run_id,
@@ -92,6 +93,7 @@ def run_record(
         "run_number": run_number,
         "run_attempt": run_attempt,
         "head_sha": head_sha,
+        "head_branch": head_branch,
         "event": event,
         "status": status,
         "conclusion": conclusion,
@@ -110,7 +112,7 @@ def base_fixture() -> dict:
                 "base": {"ref": "main"},
                 "merged_at": "2026-12-31T09:00:00Z",
                 "merge_commit_sha": MERGE_SHA,
-                "head": {"sha": PR_HEAD_SHA},
+                "head": {"ref": "fix/main-merge-provenance-workflow-runs-2026-12-31", "sha": PR_HEAD_SHA},
             }
         ],
         "trees": {MERGE_SHA: TREE_SHA, PR_HEAD_SHA: TREE_SHA},
@@ -320,6 +322,14 @@ class MainMergeProvenanceWorkflowTests(unittest.TestCase):
         fixture = base_fixture()
         fixture["runs"][0]["event"] = "push"
         self.assert_rejected(fixture, "No matching workflow run found for required workflow")
+
+    def test_rejects_same_sha_from_a_different_head_branch(self):
+        fixture = base_fixture()
+        fixture["runs"][0]["head_branch"] = "unrelated-branch"
+        self.assert_rejected(
+            fixture,
+            "No pull_request workflow runs found for tested SHA",
+        )
 
     def test_rejects_matching_run_missing_workflow_id_instead_of_falling_back(self):
         fixture = base_fixture()

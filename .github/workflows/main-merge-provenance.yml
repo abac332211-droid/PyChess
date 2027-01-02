@@ -53,8 +53,13 @@ jobs:
 
           pr_number="$(jq -r '.number' <<< "$matched_pr")"
           pr_head_sha="$(jq -r '.head.sha' <<< "$matched_pr")"
+          pr_head_branch="$(jq -r '.head.ref' <<< "$matched_pr")"
           pr_title="$(jq -r '.title' <<< "$matched_pr")"
           pr_url="$(jq -r '.html_url' <<< "$matched_pr")"
+          [[ -n "$pr_head_branch" && "$pr_head_branch" != "null" ]] || {
+            echo "::error::Merged PR head branch is missing."
+            exit 1
+          }
 
           merge_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq '.tree.sha')"
           tested_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$pr_head_sha" --jq '.tree.sha')"
@@ -68,9 +73,9 @@ jobs:
           # GitHub can omit pull_requests[] from generated workflow runs after merge.
           # The PR number and head SHA were already tied to the pushed merge commit above.
           workflow_runs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$pr_head_sha&event=pull_request&per_page=100")"
-          run_ids="$(jq -r --arg sha "$pr_head_sha" '
+          run_ids="$(jq -r --arg sha "$pr_head_sha" --arg branch "$pr_head_branch" '
             [.workflow_runs[]
-              | select(.head_sha == $sha and .event == "pull_request")
+              | select(.head_sha == $sha and .head_branch == $branch and .event == "pull_request")
             ] as $matching
             | if any($matching[]; ((.workflow_id | type) != "number") or ((.run_number | type) != "number") or ((.run_attempt | type) != "number")) then
                 error("Matching Actions run is missing workflow_id, run_number or run_attempt.")
@@ -82,7 +87,7 @@ jobs:
               end
           ' <<< "$workflow_runs")"
           [[ -n "$run_ids" ]] || {
-            echo "::error::No pull_request workflow runs found for tested SHA $pr_head_sha."
+            echo "::error::No pull_request workflow runs found for tested SHA $pr_head_sha and branch $pr_head_branch."
             exit 1
           }
 
@@ -122,7 +127,7 @@ jobs:
               selected_run=""
               while IFS= read -r run_id; do
                 [[ -n "$run_id" ]] || continue
-                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" --argjson workflow_id "$expected_workflow_id" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .event == "pull_request" and .workflow_id == $workflow_id)' <<< "$workflow_runs")"
+                run_record="$(jq -c --argjson id "$run_id" --arg sha "$pr_head_sha" --arg branch "$pr_head_branch" --argjson workflow_id "$expected_workflow_id" '.workflow_runs[] | select(.id == $id and .head_sha == $sha and .head_branch == $branch and .event == "pull_request" and .workflow_id == $workflow_id)' <<< "$workflow_runs")"
                 if [[ -n "$run_record" && "$run_record" != "null" ]]; then
                   run_name="$(jq -r '.name // ""' <<< "$run_record")"
                   run_path="$(jq -r '.path // ""' <<< "$run_record")"
