@@ -221,7 +221,10 @@ class TestAggregationHardening(unittest.TestCase):
             "source-b:9", [move_b], result="0-1", white="Player One", black="Player Two",
             headers={"White": "Player One", "Black": "Player Two", "Result": "0-1", "Event": "Copied PGN", "Site": "Online"},
         )
-        agg = aggregate_reports([{"games": [first]}, {"games": [reimported]}])
+        agg = aggregate_reports(
+            [{"games": [first]}, {"games": [reimported]}],
+            report_labels=["source-a.pgn.json", "renamed-copy.pgn.json"],
+        )
         self.assertEqual(agg["raw_metrics"]["games_unique_records_processed"], 1)
         self.assertEqual(agg["raw_metrics"]["duplicate_game_records_skipped"], 1)
         self.assertEqual(agg["raw_metrics"]["reanalyzed_same_game_records"], 0)
@@ -312,6 +315,159 @@ class TestAggregationHardening(unittest.TestCase):
             agg["derived_metrics"]["ranked_categories"][0]["independent_games_affected"],
             1,
         )
+
+    def test_distinct_raw_score_evidence_for_same_analysis_is_not_deduplicated(self):
+        first_move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="missed_tactic",
+        )
+        second_move = json.loads(json.dumps(first_move))
+        second_move["score_before"]["value_cp"] = 600
+        second_move["score_after"]["value_cp"] = 400
+        second_move["analysis_before"]["score"] = second_move["score_before"]
+        second_move["analysis_after"]["score"] = second_move["score_after"]
+
+        game_a = _make_game("source-a:1", [first_move])
+        game_b = _make_game("source-b:9", [second_move])
+        for ordered_games in ([game_a, game_b], [game_b, game_a]):
+            agg = aggregate_reports([{
+                "configuration": {"depth": 10, "threads": 1},
+                "games": ordered_games,
+            }])
+            metrics = agg["raw_metrics"]
+            category = agg["derived_metrics"]["ranked_categories"][0]
+            self.assertEqual(metrics["games_unique_records_processed"], 2)
+            self.assertEqual(metrics["duplicate_game_records_skipped"], 0)
+            self.assertEqual(metrics["reanalyzed_same_game_records"], 1)
+            self.assertEqual(metrics["eligible_logical_games_count"], 1)
+            self.assertEqual(category["independent_games_affected"], 1)
+            self.assertEqual(metrics["data_quality"]["invalid_score_record_count"], 0)
+
+    def test_conflicting_played_or_best_move_facts_reach_validation(self):
+        base_move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="missed_tactic",
+        )
+        forged_variants = (
+            ("played_move_facts", {"move_uci": "e2e4", "capture": True}),
+            ("best_move_facts", {"move_uci": "d2d4", "capture": True}),
+        )
+        for field_name, forged_facts in forged_variants:
+            bad_move = json.loads(json.dumps(base_move))
+            bad_move[field_name] = forged_facts
+            valid_game = _make_game("analysis-valid", [base_move])
+            invalid_game = _make_game("analysis-forged", [bad_move])
+            for ordered_games in ([valid_game, invalid_game], [invalid_game, valid_game]):
+                agg = aggregate_reports([{"games": ordered_games}])
+                metrics = agg["raw_metrics"]
+                self.assertEqual(metrics["games_unique_records_processed"], 2)
+                self.assertEqual(metrics["duplicate_game_records_skipped"], 0)
+                self.assertEqual(metrics["reanalyzed_same_game_records"], 1)
+                self.assertEqual(metrics["eligible_logical_games_count"], 1)
+                self.assertEqual(metrics["data_quality"]["invalid_move_fact_count"], 1)
+                self.assertEqual(metrics["critical_events_total"], 1)
+
+    def test_reply_facts_and_pv_evidence_changes_are_not_silently_deduplicated(self):
+        base_move = _make_move(
+            5, "white", OPENING_WHITE_FEN, "f3g5", "f3e5", 200,
+            category="piece_hanging",
+            played_facts={"move_uci": "f3g5", "capture": False},
+            best_facts={
+                "move_uci": "f3e5",
+                "capture": True,
+                "captured_piece_type": "PAWN",
+            },
+            reply_facts={
+                "move_uci": "d8g5",
+                "capture": True,
+                "captured_piece_type": "KNIGHT",
+            },
+            pv_material_loss=300,
+            best_lines_before=[{"pv_uci": ["f3e5"]}],
+            best_lines_after=[{"pv_uci": ["d8g5", "a2a3"]}],
+        )
+        variants = (
+            (
+                "best_reply_facts",
+                {"best_reply_facts": {
+                    "move_uci": "d8g5",
+                    "capture": True,
+                    "captured_piece_type": "PAWN",
+                }},
+                1,
+            ),
+            (
+                "best_lines_before",
+                {"best_lines_before": [
+                    {"pv_uci": ["f3e5"]},
+                    {"pv_uci": ["f3d4"]},
+                ]},
+                0,
+            ),
+            (
+                "best_lines_after",
+                {"best_lines_after": [{"pv_uci": ["d8g5", "a2a4"]}]},
+                0,
+            ),
+            (
+                "pv_material_loss_cp_after_two_plies",
+                {"pv_material_loss_cp_after_two_plies": 200},
+                1,
+            ),
+        )
+        for changed_field, updates, expected_invalid_count in variants:
+            changed_move = json.loads(json.dumps(base_move))
+            changed_move.update(updates)
+            valid_game = _make_game("analysis-a", [base_move])
+            changed_game = _make_game("analysis-b", [changed_move])
+            for ordered_games in ([valid_game, changed_game], [changed_game, valid_game]):
+                agg = aggregate_reports([{"games": ordered_games}])
+                metrics = agg["raw_metrics"]
+                self.assertEqual(metrics["games_unique_records_processed"], 2, changed_field)
+                self.assertEqual(metrics["duplicate_game_records_skipped"], 0, changed_field)
+                self.assertEqual(metrics["reanalyzed_same_game_records"], 1, changed_field)
+                self.assertEqual(metrics["eligible_logical_games_count"], 1, changed_field)
+                self.assertEqual(
+                    metrics["data_quality"]["invalid_move_fact_count"],
+                    expected_invalid_count,
+                    changed_field,
+                )
+                self.assertEqual(
+                    metrics["critical_events_total"],
+                    2 - expected_invalid_count,
+                    changed_field,
+                )
+                categories = agg["derived_metrics"]["ranked_categories"]
+                self.assertTrue(categories, changed_field)
+                self.assertEqual(categories[0]["independent_games_affected"], 1, changed_field)
+
+    def test_score_perspective_and_draw_claim_evidence_affect_analysis_identity(self):
+        first_move = _make_move(
+            1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 200,
+            category="missed_tactic",
+        )
+        # Absence of this optional field is accepted; its presence is validated.
+        first_move.pop("score_perspective")
+        second_move = json.loads(json.dumps(first_move))
+        second_move["score_perspective"] = "white"
+        second_move["claimable_draws_before"] = ["threefold_repetition"]
+        second_move["claimable_draws_after"] = ["fifty_move_rule"]
+        game_a = _make_game("source-a:1", [first_move])
+        game_b = _make_game("source-b:9", [second_move])
+
+        for ordered_games in ([game_a, game_b], [game_b, game_a]):
+            agg = aggregate_reports([{"games": ordered_games}])
+            metrics = agg["raw_metrics"]
+            self.assertEqual(metrics["games_unique_records_processed"], 2)
+            self.assertEqual(metrics["duplicate_game_records_skipped"], 0)
+            self.assertEqual(metrics["reanalyzed_same_game_records"], 1)
+            self.assertEqual(metrics["eligible_logical_games_count"], 1)
+            self.assertEqual(metrics["data_quality"]["invalid_score_record_count"], 0)
+            self.assertEqual(metrics["critical_events_total"], 2)
+            self.assertEqual(
+                agg["derived_metrics"]["ranked_categories"][0]["independent_games_affected"],
+                1,
+            )
 
     def test_input_order_invariance_across_permutation(self):
         r1 = {"configuration": {"depth": 8}, "games": [_make_game("g1", [_make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")], result="0-1")]}

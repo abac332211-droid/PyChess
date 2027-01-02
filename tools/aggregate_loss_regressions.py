@@ -805,12 +805,57 @@ def _logical_game_fingerprint(game: dict[str, Any], moves: list[dict[str, Any]])
     })
 
 
+_ANALYTICAL_MOVE_FINGERPRINT_FIELDS = (
+    # Position identity and stored derived labels already used by the old digest.
+    "ply",
+    "side",
+    "fen_before",
+    "played_move_uci",
+    "best_move_uci",
+    "cp_loss",
+    "score_delta_cp",
+    "score_transition",
+    "mate_transition",
+    "severity",
+    "analysis_quality",
+    "classification",
+    "is_focus_player",
+    # Raw score evidence and the analysis records that must agree with it.
+    "score_before",
+    "score_after",
+    "analysis_before",
+    "analysis_after",
+    "score_perspective",
+    # Move facts and principal-variation evidence validated against the board.
+    "played_move_facts",
+    "best_move_facts",
+    "best_reply_facts",
+    "best_lines_before",
+    "best_lines_after",
+    "pv_material_loss_cp_after_two_plies",
+    # Draw-claim evidence consumed by conservative classification.
+    "claimable_draws_before",
+    "claimable_draws_after",
+)
+
+
+def _analytical_move_evidence(move: dict[str, Any]) -> dict[str, Any]:
+    """Return the centrally defined analytical payload, preserving field presence."""
+    # Keep absent distinct from explicit null: for example, score_perspective is
+    # optional, but when present it is validated and can invalidate the record.
+    return {
+        field_name: move[field_name]
+        for field_name in _ANALYTICAL_MOVE_FINGERPRINT_FIELDS
+        if field_name in move
+    }
+
+
 def _analytical_game_fingerprint(
     game: dict[str, Any],
     moves: list[dict[str, Any]],
     analysis_provenance: dict[str, Any],
 ) -> str:
-    """Digest one game analysis while keeping content identity independent from engine settings."""
+    """Digest analysis identity plus every raw/derived move field used downstream."""
     return _canonical_sha256({
         "logical": _logical_game_fingerprint(game, moves),
         "analysis_identity": {
@@ -821,22 +866,7 @@ def _analytical_game_fingerprint(
         },
         "status": game.get("status"),
         "collapse": game.get("collapse"),
-        "moves_analysis": [
-            {
-                "ply": m.get("ply"),
-                "side": m.get("side"),
-                "fen_before": m.get("fen_before"),
-                "played_move_uci": m.get("played_move_uci"),
-                "best_move_uci": m.get("best_move_uci"),
-                "cp_loss": m.get("cp_loss"),
-                "mate_transition": m.get("mate_transition"),
-                "severity": m.get("severity"),
-                "analysis_quality": m.get("analysis_quality"),
-                "classification": m.get("classification"),
-                "is_focus_player": m.get("is_focus_player"),
-            }
-            for m in moves
-        ],
+        "moves_analysis": [_analytical_move_evidence(move) for move in moves],
     })
 
 
