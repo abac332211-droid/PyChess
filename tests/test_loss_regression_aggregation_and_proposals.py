@@ -15,7 +15,9 @@ from tools.aggregate_loss_regressions import (
     _atomic_write_pair as agg_atomic_write_pair,
     aggregate_reports,
     infer_game_phase,
+    _normalize_position_key,
     _opening_key,
+    _validate_fen_and_uci,
     _validate_move_evidence,
     _validate_score_evidence,
 )
@@ -189,6 +191,24 @@ class TestAggregationHardening(unittest.TestCase):
         self.assertEqual(infer_game_phase(transitional_fen, 40), "unknown")
         self.assertEqual(infer_game_phase("not a FEN", 40), "unknown")
         self.assertEqual(infer_game_phase(chess.STARTING_FEN, 0), "unknown")
+
+    def test_position_identity_ignores_unusable_en_passant_target(self):
+        pinned_ep = "k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"
+        no_ep = "k3r3/8/8/3pP3/8/8/8/4K3 w - - 0 1"
+        board = chess.Board(pinned_ep)
+        self.assertTrue(board.is_valid())
+        self.assertFalse(board.has_legal_en_passant())
+        self.assertEqual(_normalize_position_key(pinned_ep), _normalize_position_key(no_ep))
+
+    def test_move_evidence_rejects_board_missing_opponent_king(self):
+        invalid_fen = "8/8/8/8/8/8/4P3/4K3 w - - 0 1"
+        fen_ok, uci_ok, _piece = _validate_fen_and_uci(invalid_fen, "e2e4")
+        self.assertFalse(fen_ok)
+        self.assertFalse(uci_ok)
+        self.assertFalse(_validate_move_evidence(
+            invalid_fen,
+            {"side": "white", "played_move_uci": "e2e4"},
+        ))
 
     def test_logical_game_identity_ignores_player_result_and_source_metadata(self):
         move_a = _make_move(1, "white", chess.STARTING_FEN, "e2e4", "d2d4", 150, category="missed_tactic")
